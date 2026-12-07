@@ -37,7 +37,8 @@
   </section>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview">市场总览</button>
+    <button class="tab active" data-tab="event-study">新闻×K线对照研究</button>
+    <button class="tab" data-tab="overview">盘后市场总览</button>
     <button class="tab" data-tab="themes">题材详情与时间轴</button>
     <button class="tab" data-tab="security">个股多题材归因</button>
     <button class="tab" data-tab="hypotheses">结构化假设</button>
@@ -46,8 +47,170 @@
   </nav>
 
   <main class="container">
+    <!-- Tab 0: Historical News x K-Line Event Study -->
+    <section id="tab-event-study" class="panel active">
+      <div class="panel-header">
+        <h2>历史新闻 × K线热点炒作逻辑对照研究</h2>
+        <div class="inline-actions">
+          <label class="muted">研究区间
+            <select id="studySelect"></select>
+          </label>
+          <button id="reloadStudyBtn" class="btn btn-primary">刷新研究</button>
+        </div>
+      </div>
+
+      <div id="studyKpiGrid" class="kpi-grid"></div>
+
+      <div class="card">
+        <h3>核心检验结论与统计边界</h3>
+        <ul id="studyFindingsList" class="findings-list"></ul>
+        <div id="studyDisclosures" class="muted" style="margin-top:0.5rem"></div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>分组对照曲线（T-5 ~ T+10 相对大盘累计超额收益）与统计矩阵</h3>
+          <div class="inline-actions" id="sliceDimBtns">
+            <button class="btn btn-sm active-dim" data-dim="by_timing">发布时点(盘中/盘后)</button>
+            <button class="btn btn-sm" data-dim="by_pre_runup">消息前抢跑程度</button>
+            <button class="btn btn-sm" data-dim="by_event_kind">消息类别(含龙虎榜/澄清)</button>
+            <button class="btn btn-sm" data-dim="by_t0_reaction">首日K线反应</button>
+            <button class="btn btn-sm" data-dim="by_theme_breadth">单股 vs 板块共振</button>
+            <button class="btn btn-sm" data-dim="by_industry_streak">题材连续天数</button>
+          </div>
+        </div>
+        <div id="eventCurveChart" class="chart-wrap"></div>
+        <div class="table-wrap" style="margin-top:0.85rem">
+          <table id="sliceMatrixTable">
+            <thead>
+              <tr>
+                <th>分组维度</th>
+                <th>样本数 (占比)</th>
+                <th>T0超额(中位)</th>
+                <th>T0跳空 / 实体</th>
+                <th>T+1超额</th>
+                <th>T+3超额</th>
+                <th>T+5超额(胜率)</th>
+                <th>T+10超额</th>
+                <th>延续发酵率</th>
+                <th>追高套人率</th>
+                <th>哑火失败率</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>M4 样本外基线对照（纯K线 vs 纯新闻 vs 新闻+K线 vs 完整热点逻辑）</h3>
+          <div class="inline-actions">
+            <span id="studyGateBadge"></span>
+            <button id="viewStudyMdBtn" class="btn btn-sm hidden">展开 M4 Markdown 报告</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="studyM4Table">
+            <thead>
+              <tr>
+                <th>预测目标</th>
+                <th>基线模型</th>
+                <th>状态</th>
+                <th>样本外核心指标</th>
+                <th>相对B0提升 (95% CI)</th>
+                <th>Holm 校正 p 值</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <pre id="studyMdBox" class="code-box hidden"></pre>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>历史案例逐条复盘（新闻时点锚定 × T-5~T+10 日K线蜡烛图）</h3>
+          <span id="caseCountMeta" class="muted"></span>
+        </div>
+        <div class="filter-bar">
+          <input id="caseQueryInput" type="text" placeholder="搜索股票代码/简称/行业/新闻标题..." />
+          <select id="caseTimingFilter">
+            <option value="">全部发布时点</option>
+            <option value="pre_open">开盘前 (00:00-09:30)</option>
+            <option value="intraday">盘中 (09:30-15:00)</option>
+            <option value="after_close_next_day">收盘后 (15:00+→次日)</option>
+            <option value="weekend_holiday">休市/周末 (→节后)</option>
+          </select>
+          <select id="caseKindFilter">
+            <option value="">全部消息类别</option>
+            <option value="ma_restructuring">并购/重组/股权</option>
+            <option value="order_contract">中标/订单/合同</option>
+            <option value="earnings">业绩预告/财报</option>
+            <option value="capacity_product">扩产/投产/新品</option>
+            <option value="policy_regulation">政策/监管</option>
+            <option value="general_catalyst">常规公司快讯</option>
+            <option value="market_recap">事后龙虎榜/复盘</option>
+            <option value="clarification_risk">澄清/风险/减持</option>
+          </select>
+          <select id="caseOutcomeFilter">
+            <option value="">全部结果(含失败样本)</option>
+            <option value="sustained_rally">延续发酵 (5日超额>=+3%)</option>
+            <option value="fade_trap">追高套人 (首日冲高→5日回落)</option>
+            <option value="silent_no_reaction">哑火无反应 (失败样本)</option>
+            <option value="clarification_drop">澄清风险下跌</option>
+            <option value="mixed_or_mild">温和/中性</option>
+          </select>
+          <select id="casePreFilter">
+            <option value="">消息前走势(全部)</option>
+            <option value="pullback_lt_neg3">前3日回调 (&lt;-3%)</option>
+            <option value="flat_neg3_to_pos3">前3日横盘 (-3%~+3%)</option>
+            <option value="early_move_pos3_to_10">前3日先动 (+3%~+10%)</option>
+            <option value="front_run_ge_10">前3日抢跑 (&gt;=+10%)</option>
+          </select>
+          <select id="caseSortSelect">
+            <option value="date_desc">按日期倒序</option>
+            <option value="t0_desc">按T0超额最高</option>
+            <option value="fwd5_desc">按5日超额最高(大牛案例)</option>
+            <option value="fwd5_asc">按5日超额最惨(套人案例)</option>
+          </select>
+          <button id="searchCasesBtn" class="btn btn-primary">筛选</button>
+        </div>
+
+        <div class="case-explorer-grid">
+          <div>
+            <div class="table-wrap">
+              <table id="casesTable">
+                <thead>
+                  <tr>
+                    <th>T0日期</th>
+                    <th>标的 / 行业</th>
+                    <th>时点 &amp; 类别</th>
+                    <th>前3日</th>
+                    <th>T0超额</th>
+                    <th>5日超额</th>
+                    <th>结局</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="pager">
+              <button id="casePrevBtn" class="btn btn-sm">上一页</button>
+              <span id="casePageMeta" class="muted"></span>
+              <button id="caseNextBtn" class="btn btn-sm">下一页</button>
+            </div>
+          </div>
+
+          <div id="caseDetailPane" class="case-detail-pane">
+            <p class="muted">点击左侧任意一条 2025 历史新闻案例，即可在此查看 <strong>T-5 ~ T+10 日K线蜡烛图 + 成交量 + 相对大盘超额曲线 + 新闻时点标注</strong>，以及同期同类反例对照。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Tab 1: Market Overview -->
-    <section id="tab-overview" class="panel active">
+    <section id="tab-overview" class="panel">
       <div class="panel-header">
         <h2>盘后市场快照总览</h2>
         <div class="inline-actions">

@@ -108,25 +108,54 @@ impl M4Repository for PgStore {
         .execute(&mut *tx)
         .await?;
 
-        for s in &artifact.samples {
+        for chunk in artifact.samples.chunks(1000) {
+            let ordinals: Vec<i32> = chunk.iter().map(|s| s.ordinal as i32).collect();
+            let obs_keys: Vec<&str> = chunk.iter().map(|s| s.observation_key.as_str()).collect();
+            let splits: Vec<&str> = chunk.iter().map(|s| s.split.as_str()).collect();
+            let as_ofs: Vec<DateTime<Utc>> = chunk.iter().map(|s| s.as_of).collect();
+            let outcome_ats: Vec<Option<DateTime<Utc>>> =
+                chunk.iter().map(|s| s.outcome_available_at).collect();
+            let episode_ids: Vec<&str> = chunk.iter().map(|s| s.episode_id.as_str()).collect();
+            let dep_ids: Vec<&str> = chunk
+                .iter()
+                .map(|s| s.dependency_group_id.as_str())
+                .collect();
+            let eligibles: Vec<bool> = chunk.iter().map(|s| s.research_eligible).collect();
+            let features: Vec<serde_json::Value> = chunk
+                .iter()
+                .map(|s| serde_json::to_value(&s.features).unwrap())
+                .collect();
+            let targets: Vec<serde_json::Value> = chunk
+                .iter()
+                .map(|s| serde_json::to_value(&s.targets).unwrap())
+                .collect();
+            let reasons: Vec<Option<&str>> = chunk
+                .iter()
+                .map(|s| s.exclusion_reason.as_deref())
+                .collect();
+
             sqlx::query(
                 "INSERT INTO research_sample(
                     experiment_id, ordinal, observation_key, split, as_of, outcome_available_at,
                     episode_id, dependency_group_id, research_eligible, features, targets, exclusion_reason
-                 ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+                 )
+                 SELECT $1, * FROM UNNEST(
+                    $2::int4[], $3::text[], $4::text[], $5::timestamptz[], $6::timestamptz[],
+                    $7::text[], $8::text[], $9::bool[], $10::jsonb[], $11::jsonb[], $12::text[]
+                 )",
             )
             .bind(artifact.id)
-            .bind(s.ordinal as i32)
-            .bind(&s.observation_key)
-            .bind(s.split.as_str())
-            .bind(s.as_of)
-            .bind(s.outcome_available_at)
-            .bind(&s.episode_id)
-            .bind(&s.dependency_group_id)
-            .bind(s.research_eligible)
-            .bind(serde_json::to_value(&s.features).unwrap())
-            .bind(serde_json::to_value(&s.targets).unwrap())
-            .bind(&s.exclusion_reason)
+            .bind(&ordinals)
+            .bind(&obs_keys)
+            .bind(&splits)
+            .bind(&as_ofs)
+            .bind(&outcome_ats)
+            .bind(&episode_ids)
+            .bind(&dep_ids)
+            .bind(&eligibles)
+            .bind(&features)
+            .bind(&targets)
+            .bind(&reasons)
             .execute(&mut *tx)
             .await?;
         }
@@ -184,18 +213,25 @@ impl M4Repository for PgStore {
 
             // Append every evaluated Test observation to the immutable holdout_exposure ledger!
             if b.status == BaselineFitStatus::Fitted {
-                for pred in &b.predictions {
+                for chunk in b.predictions.chunks(1000) {
+                    let ids: Vec<Uuid> = (0..chunk.len()).map(|_| Uuid::new_v4()).collect();
+                    let obs_keys: Vec<&str> =
+                        chunk.iter().map(|p| p.observation_key.as_str()).collect();
+                    let as_ofs: Vec<DateTime<Utc>> = chunk.iter().map(|p| p.as_of).collect();
                     sqlx::query(
                         "INSERT INTO holdout_exposure(
                             id, experiment_id, target_key, observation_key, as_of
-                         ) VALUES($1,$2,$3,$4,$5)
+                         )
+                         SELECT u.id, $1, $2, u.obs_key, u.as_of
+                         FROM UNNEST($3::uuid[], $4::text[], $5::timestamptz[])
+                           AS u(id, obs_key, as_of)
                          ON CONFLICT (experiment_id, target_key, observation_key) DO NOTHING",
                     )
-                    .bind(Uuid::new_v4())
                     .bind(artifact.id)
                     .bind(&b.target_key)
-                    .bind(&pred.observation_key)
-                    .bind(pred.as_of)
+                    .bind(&ids)
+                    .bind(&obs_keys)
+                    .bind(&as_ofs)
                     .execute(&mut *tx)
                     .await?;
                 }

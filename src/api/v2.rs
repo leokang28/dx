@@ -13,7 +13,9 @@ use crate::{
         m5_snapshot::PublishSnapshotRequest,
         time::Mode,
     },
-    infrastructure::{facts::PgStore, m4_execution::M4ExecutionRepository},
+    infrastructure::{
+        event_study::EventStudyCaseQuery, facts::PgStore, m4_execution::M4ExecutionRepository,
+    },
 };
 use axum::{
     Json, Router,
@@ -95,7 +97,7 @@ async fn list_dates(
     let q = query_ok(q)?;
     let mode = q.mode.as_deref().map(|m| parse_mode(Some(m))).transpose()?;
     let items = store
-        .list_snapshot_dates(mode, q.limit.unwrap_or(60))
+        .list_snapshot_dates(mode, q.limit.unwrap_or(300))
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -426,6 +428,52 @@ async fn get_simulation(
     Ok(Json(serde_json::to_value(sim).unwrap()))
 }
 
+#[derive(Deserialize)]
+struct StudyKeyQuery {
+    study_key: Option<String>,
+}
+
+async fn list_event_studies(
+    State(store): State<PgStore>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let items = store.list_event_studies().await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn event_study_overview(
+    State(store): State<PgStore>,
+    q: Result<Query<StudyKeyQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let overview = store
+        .get_event_study_overview(q.study_key.as_deref())
+        .await?;
+    Ok(Json(serde_json::to_value(overview).unwrap()))
+}
+
+async fn event_study_cases(
+    State(store): State<PgStore>,
+    q: Result<Query<EventStudyCaseQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let page = store.query_event_study_cases(&q).await?;
+    Ok(Json(serde_json::to_value(page).unwrap()))
+}
+
+async fn event_study_case_detail(
+    State(store): State<PgStore>,
+    case_key: Result<Path<String>, PathRejection>,
+    q: Result<Query<StudyKeyQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(case_key) = case_key
+        .map_err(|_| ApiError(DomainError::invalid("case_key", "invalid case_key").into()))?;
+    let q = query_ok(q)?;
+    let detail = store
+        .get_event_study_case_detail(q.study_key.as_deref(), &case_key)
+        .await?;
+    Ok(Json(serde_json::to_value(detail).unwrap()))
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
@@ -465,4 +513,11 @@ pub(super) fn routes() -> Router<PgStore> {
             get(list_simulations).post(create_simulation),
         )
         .route("/api/v2/simulations/{id}", get(get_simulation))
+        .route("/api/v2/event-study/list", get(list_event_studies))
+        .route("/api/v2/event-study/overview", get(event_study_overview))
+        .route("/api/v2/event-study/cases", get(event_study_cases))
+        .route(
+            "/api/v2/event-study/cases/{case_key}",
+            get(event_study_case_detail),
+        )
 }

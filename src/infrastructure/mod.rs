@@ -12,6 +12,7 @@ mod episode_history;
 pub mod episode_inputs;
 pub mod episode_queries;
 pub mod episode_runs;
+pub mod event_study;
 pub mod explanations;
 pub mod facts;
 pub mod finish;

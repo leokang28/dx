@@ -5,6 +5,13 @@ const state = {
   date: null,
   dates: [],
   snapshot: null,
+  studyKey: null,
+  studyOverview: null,
+  studyDim: 'by_timing',
+  caseOffset: 0,
+  caseLimit: 25,
+  caseTotal: 0,
+  selectedCaseKey: null,
 };
 
 function esc(value) {
@@ -52,7 +59,7 @@ function setBannerMeta(snap) {
 async function loadDates() {
   const sel = document.getElementById('dateSelect');
   try {
-    const data = await api(`/api/v2/dates?mode=${encodeURIComponent(state.mode)}&limit=90`);
+    const data = await api(`/api/v2/dates?mode=${encodeURIComponent(state.mode)}&limit=300`);
     state.dates = data.items || [];
     sel.innerHTML = '';
     if (state.dates.length === 0) {
@@ -375,11 +382,488 @@ async function loadResearchAndSims() {
 }
 
 async function refreshAll() {
+  await loadEventStudies();
   await loadDates();
   await loadSnapshot();
   await loadHypotheses();
   await loadChangesAndShadow();
   await loadResearchAndSims();
+}
+
+function fmtPct(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+  const num = Number(v) * 100;
+  const sign = num > 0 ? '+' : '';
+  return `${sign}${num.toFixed(digits)}%`;
+}
+
+function retSpan(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '<span class="muted">-</span>';
+  const cls = Number(v) > 0 ? 'ret-up' : Number(v) < 0 ? 'ret-down' : '';
+  return `<span class="${cls}">${esc(fmtPct(v, digits))}</span>`;
+}
+
+function outcomeBadge(tag) {
+  const map = {
+    sustained_rally: ['badge-ok', '延续发酵'],
+    fade_trap: ['badge-danger', '追高套人'],
+    silent_no_reaction: ['badge-warn', '哑火失败'],
+    clarification_drop: ['badge-danger', '澄清下跌'],
+    mixed_or_mild: ['badge-info', '温和/中性'],
+  };
+  const [cls, label] = map[tag] || ['badge-info', tag];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
+function timingShort(t) {
+  const map = {
+    pre_open: '盘前',
+    intraday: '盘中',
+    after_close_next_day: '盘后→次日',
+    weekend_holiday: '休市→节后',
+  };
+  return map[t] || t;
+}
+
+function kindShort(k) {
+  const map = {
+    clarification_risk: '澄清/风险',
+    market_recap: '龙虎榜/复盘',
+    ma_restructuring: '并购重组',
+    order_contract: '中标订单',
+    earnings: '业绩财报',
+    capacity_product: '扩产新品',
+    policy_regulation: '政策监管',
+    general_catalyst: '常规快讯',
+  };
+  return map[k] || k;
+}
+
+async function loadEventStudies() {
+  const sel = document.getElementById('studySelect');
+  try {
+    const data = await api('/api/v2/event-study/list');
+    const items = data.items || [];
+    sel.innerHTML = '';
+    if (items.length === 0) {
+      sel.innerHTML = '<option value="">(尚未运行历史事件研究)</option>';
+      document.getElementById('studyKpiGrid').innerHTML =
+        '<div class="card muted">尚无历史新闻×K线事件研究数据。请运行 <code>dx event-study-run --from 2025-01-01 --to 2025-12-31</code>。</div>';
+      return;
+    }
+    for (const it of items) {
+      const opt = document.createElement('option');
+      opt.value = it.study_key;
+      opt.textContent = `${it.study_key} (${it.from_date} ~ ${it.to_date}, ${it.total_cases}案例)`;
+      sel.appendChild(opt);
+    }
+    if (!state.studyKey || !items.some(i => i.study_key === state.studyKey)) {
+      state.studyKey = items[0].study_key;
+    }
+    sel.value = state.studyKey;
+    await loadStudyOverview();
+    state.caseOffset = 0;
+    await loadStudyCases();
+  } catch (e) {
+    document.getElementById('studyKpiGrid').innerHTML =
+      `<div class="card muted">事件研究加载失败: ${esc(e.message)}</div>`;
+  }
+}
+
+async function loadStudyOverview() {
+  if (!state.studyKey) return;
+  const ov = await api(`/api/v2/event-study/overview?study_key=${encodeURIComponent(state.studyKey)}`);
+  state.studyOverview = ov;
+  const s = ov.summary;
+  const all = s.overall_stats;
+
+  document.getElementById('studyKpiGrid').innerHTML = [
+    ['覆盖交易日', `${s.trading_days} 天`],
+    ['扫描新闻总数', s.total_articles_scanned.toLocaleString()],
+    ['有效个股事件', s.total_cases.toLocaleString()],
+    ['T0 当日平均超额', retSpan(all.t0_mean_excess)],
+    ['T0收盘后 5日平均超额', retSpan(all.fwd_5d_mean_excess)],
+    ['真正延续发酵率', `<span class="ret-up">${(all.sustained_rally_rate * 100).toFixed(1)}%</span>`],
+    ['冲高套人率 / 哑火率', `<span class="ret-down">${(all.fade_trap_rate * 100).toFixed(1)}%</span> / <span class="muted">${(all.silent_rate * 100).toFixed(1)}%</span>`],
+  ].map(([label, val]) => `<div class="kpi"><div class="label">${esc(label)}</div><div class="value" style="font-size:1.25rem">${val}</div></div>`).join('');
+
+  document.getElementById('studyFindingsList').innerHTML =
+    (s.findings_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
+  document.getElementById('studyDisclosures').innerHTML =
+    '<strong>诚实披露：</strong>' + (s.disclosures || []).map(d => `<code>${esc(d)}</code>`).join(' · ');
+
+  renderSliceDimension(state.studyDim);
+  renderStudyM4Table(ov);
+}
+
+function renderSliceDimension(dimKey) {
+  state.studyDim = dimKey;
+  document.querySelectorAll('#sliceDimBtns button').forEach(btn => {
+    btn.classList.toggle('active-dim', btn.dataset.dim === dimKey);
+  });
+  const ov = state.studyOverview;
+  if (!ov) return;
+  const rows = ov.summary[dimKey] || [];
+  renderEventCurveSvg(rows);
+
+  const tbody = document.querySelector('#sliceMatrixTable tbody');
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="11" class="muted">暂无分组数据</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${esc(r.label)}</strong></td>
+      <td>${r.count.toLocaleString()} <span class="muted">(${(r.pct_of_total * 100).toFixed(1)}%)</span></td>
+      <td>${retSpan(r.t0_mean_excess)} <span class="muted">(${esc(fmtPct(r.t0_median_excess))})</span></td>
+      <td>${retSpan(r.t0_gap_mean)} / ${retSpan(r.t0_intraday_body_mean)}</td>
+      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'})</span></td>
+      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
+      <td>${(r.sustained_rally_rate * 100).toFixed(1)}%</td>
+      <td>${(r.fade_trap_rate * 100).toFixed(1)}%</td>
+      <td>${(r.silent_rate * 100).toFixed(1)}%</td>
+    </tr>`).join('');
+}
+
+function renderEventCurveSvg(rows) {
+  const wrap = document.getElementById('eventCurveChart');
+  const palette = ['#38bdf8', '#f59e0b', '#f87171', '#4ade80', '#c084fc', '#fb7185', '#2dd4bf', '#94a3b8'];
+  const series = rows.filter(r => r.curve && r.curve.length > 0);
+  if (series.length === 0) {
+    wrap.innerHTML = '<p class="muted">暂无轨迹曲线数据</p>';
+    return;
+  }
+  let minY = -0.01, maxY = 0.01;
+  for (const s of series) {
+    for (const pt of s.curve) {
+      if (pt.mean_cum_excess < minY) minY = pt.mean_cum_excess;
+      if (pt.mean_cum_excess > maxY) maxY = pt.mean_cum_excess;
+    }
+  }
+  const padY = Math.max(0.005, (maxY - minY) * 0.12);
+  minY -= padY;
+  maxY += padY;
+
+  const W = 880, H = 260, L = 58, R = 24, T = 20, B = 32;
+  const xOf = rel => L + ((rel + 5) / 15) * (W - L - R);
+  const yOf = val => T + ((maxY - val) / (maxY - minY)) * (H - T - B);
+
+  let grid = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = minY + (i / 4) * (maxY - minY);
+    const y = yOf(v).toFixed(1);
+    grid += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#1f2a37" stroke-width="1"/>`;
+    grid += `<text x="${L - 6}" y="${Number(y) + 4}" text-anchor="end" fill="#93a4b8" font-size="11">${(v * 100).toFixed(1)}%</text>`;
+  }
+  const yZero = yOf(0).toFixed(1);
+  grid += `<line x1="${L}" y1="${yZero}" x2="${W - R}" y2="${yZero}" stroke="#475569" stroke-dasharray="4,3" stroke-width="1"/>`;
+
+  const xT0 = xOf(0).toFixed(1);
+  grid += `<rect x="${L}" y="${T}" width="${(xOf(-1) - L).toFixed(1)}" height="${H - T - B}" fill="rgba(148,163,184,0.05)"/>`;
+  grid += `<line x1="${xT0}" y1="${T}" x2="${xT0}" y2="${H - B}" stroke="#f59e0b" stroke-dasharray="5,3" stroke-width="1.5"/>`;
+  grid += `<text x="${Number(xT0) + 4}" y="${T + 12}" fill="#fcd34d" font-size="11">T0 消息首反日</text>`;
+
+  for (let rel = -5; rel <= 10; rel++) {
+    const x = xOf(rel).toFixed(1);
+    const lbl = rel === 0 ? 'T0' : (rel > 0 ? `+${rel}` : `${rel}`);
+    grid += `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="${rel === 0 ? '#fcd34d' : '#93a4b8'}" font-size="11">${lbl}</text>`;
+  }
+
+  let paths = '';
+  let legend = '';
+  series.forEach((s, idx) => {
+    const col = palette[idx % palette.length];
+    const pts = s.curve.map(pt => `${xOf(pt.rel_day).toFixed(1)},${yOf(pt.mean_cum_excess).toFixed(1)}`).join(' ');
+    paths += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${pts}"/>`;
+    for (const pt of s.curve) {
+      paths += `<circle cx="${xOf(pt.rel_day).toFixed(1)}" cy="${yOf(pt.mean_cum_excess).toFixed(1)}" r="2.6" fill="${col}"><title>${esc(s.label)} T${pt.rel_day >= 0 ? '+' + pt.rel_day : pt.rel_day}: ${fmtPct(pt.mean_cum_excess)}</title></circle>`;
+    }
+    legend += `<span><i class="legend-dot" style="background:${col}"></i>${esc(s.label)} (n=${s.count})</span>`;
+  });
+
+  wrap.innerHTML = `
+    <div class="chart-legend">${legend}</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:270px;display:block">
+      ${grid}
+      ${paths}
+    </svg>`;
+}
+
+function renderStudyM4Table(ov) {
+  const badgeEl = document.getElementById('studyGateBadge');
+  const mdBtn = document.getElementById('viewStudyMdBtn');
+  const mdBox = document.getElementById('studyMdBox');
+  mdBox.classList.add('hidden');
+  badgeEl.innerHTML = ov.release_gate_status
+    ? `<span class="badge ${badgeClass(ov.release_gate_status)}">Gate: ${esc(ov.release_gate_status)}</span>`
+    : '';
+  if (ov.summary && ov.summary.experiment_id) {
+    mdBtn.classList.remove('hidden');
+    mdBtn.onclick = async () => {
+      if (!mdBox.classList.contains('hidden')) {
+        mdBox.classList.add('hidden');
+        return;
+      }
+      const res = await fetch(`/api/v2/experiments/${encodeURIComponent(ov.summary.experiment_id)}/report`);
+      mdBox.textContent = await res.text();
+      mdBox.classList.remove('hidden');
+    };
+  } else {
+    mdBtn.classList.add('hidden');
+  }
+
+  const tbody = document.querySelector('#studyM4Table tbody');
+  const rows = ov.baselines || [];
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无关联的 M4 样本外模型对比记录</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(b => {
+    let metricStr = '-';
+    if (b.metrics && b.metrics.calibrated_test) {
+      const m = b.metrics.calibrated_test;
+      metricStr = `PR-AUC=${Number(m.pr_auc).toFixed(4)} · LogLoss=${Number(m.log_loss).toFixed(4)} · ECE=${Number(m.ece).toFixed(4)}`;
+    } else if (b.metrics && b.metrics.test) {
+      const m = b.metrics.test;
+      metricStr = `R²=${Number(m.r2).toFixed(4)} · RMSE=${Number(m.rmse).toFixed(4)} · MAE=${Number(m.mae).toFixed(4)}`;
+    }
+    let impStr = '-';
+    let pStr = '-';
+    if (b.paired_tests && b.paired_tests.observed_improvement !== undefined) {
+      const p = b.paired_tests;
+      impStr = `${Number(p.observed_improvement) >= 0 ? '+' : ''}${Number(p.observed_improvement).toFixed(5)} [${Number(p.ci_low_95).toFixed(5)}, ${Number(p.ci_high_95).toFixed(5)}]`;
+      pStr = p.holm_adjusted_p_value !== null && p.holm_adjusted_p_value !== undefined
+        ? Number(p.holm_adjusted_p_value).toFixed(4)
+        : Number(p.raw_p_value).toFixed(4);
+    }
+    return `
+      <tr>
+        <td><code>${esc(b.target_key)}</code></td>
+        <td><strong>${esc(b.baseline_label)}</strong></td>
+        <td><span class="badge ${badgeClass(b.status === 'fitted' ? 'complete' : 'warning')}">${esc(b.status)}</span></td>
+        <td>${esc(metricStr)}</td>
+        <td>${esc(impStr)}</td>
+        <td>${esc(pStr)}</td>
+      </tr>`;
+  }).join('');
+}
+
+async function loadStudyCases() {
+  if (!state.studyKey) return;
+  const params = new URLSearchParams({
+    study_key: state.studyKey,
+    limit: String(state.caseLimit),
+    offset: String(state.caseOffset),
+    sort: document.getElementById('caseSortSelect').value || 'date_desc',
+  });
+  const q = document.getElementById('caseQueryInput').value.trim();
+  const timing = document.getElementById('caseTimingFilter').value;
+  const kind = document.getElementById('caseKindFilter').value;
+  const outcome = document.getElementById('caseOutcomeFilter').value;
+  const pre = document.getElementById('casePreFilter').value;
+  if (q) params.set('q', q);
+  if (timing) params.set('timing', timing);
+  if (kind) params.set('kind', kind);
+  if (outcome) params.set('outcome', outcome);
+  if (pre) params.set('pre_runup', pre);
+
+  const page = await api(`/api/v2/event-study/cases?${params.toString()}`);
+  state.caseTotal = page.total;
+  const items = page.items || [];
+  document.getElementById('caseCountMeta').textContent = `命中 ${page.total.toLocaleString()} 条案例`;
+  const start = page.total === 0 ? 0 : page.offset + 1;
+  const end = Math.min(page.total, page.offset + items.length);
+  document.getElementById('casePageMeta').textContent = `第 ${start}-${end} / ${page.total.toLocaleString()} 条`;
+  document.getElementById('casePrevBtn').disabled = page.offset <= 0;
+  document.getElementById('caseNextBtn').disabled = page.offset + items.length >= page.total;
+
+  const tbody = document.querySelector('#casesTable tbody');
+  if (items.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">没有符合筛选条件的历史案例</td></tr>';
+    return;
+  }
+  tbody.innerHTML = items.map(c => `
+    <tr class="case-row ${state.selectedCaseKey === c.case_key ? 'selected' : ''}" data-key="${esc(c.case_key)}">
+      <td>${esc(c.effective_session)}</td>
+      <td>
+        <strong>${esc(c.security_name)}</strong> <span class="muted">${esc(c.security_id)}</span>
+        <div class="muted" style="font-size:0.78rem">${esc(c.industry || '-')} · ${esc(c.title.slice(0, 34))}</div>
+      </td>
+      <td>
+        <div>${esc(timingShort(c.timing_bucket))}</div>
+        <div class="muted" style="font-size:0.76rem">${esc(kindShort(c.event_kind))}</div>
+      </td>
+      <td>${retSpan(c.pre_ret_3d, 1)}</td>
+      <td>${retSpan(c.t0_excess_ret, 1)}</td>
+      <td>${retSpan(c.fwd_5d_excess, 1)}</td>
+      <td>${outcomeBadge(c.outcome_tag)}</td>
+    </tr>`).join('');
+
+  tbody.querySelectorAll('.case-row').forEach(row => {
+    row.addEventListener('click', () => loadCaseDetail(row.dataset.key));
+  });
+  if (items.length > 0 && (!state.selectedCaseKey || !items.some(i => i.case_key === state.selectedCaseKey))) {
+    await loadCaseDetail(items[0].case_key);
+  }
+}
+
+async function loadCaseDetail(caseKey) {
+  state.selectedCaseKey = caseKey;
+  document.querySelectorAll('#casesTable tbody tr').forEach(r => {
+    r.classList.toggle('selected', r.dataset.key === caseKey);
+  });
+  const pane = document.getElementById('caseDetailPane');
+  pane.innerHTML = '<p class="muted">正在加载历史 K 线与新闻详情...</p>';
+  try {
+    const detail = await api(`/api/v2/event-study/cases/${encodeURIComponent(caseKey)}?study_key=${encodeURIComponent(state.studyKey)}`);
+    const c = detail.case;
+    const peers = detail.contrasting_peers || [];
+
+    const metrics = [
+      ['消息前3日', retSpan(c.pre_ret_3d)],
+      ['T0 跳空', retSpan(c.t0_gap_ret)],
+      ['T0 实体', retSpan(c.t0_intraday_body)],
+      ['T0 超额', retSpan(c.t0_excess_ret)],
+      ['T0 量比', c.t0_amount_ratio != null ? `${Number(c.t0_amount_ratio).toFixed(2)}x` : '-'],
+      ['T+1 超额', retSpan(c.fwd_1d_excess)],
+      ['T+3 超额', retSpan(c.fwd_3d_excess)],
+      ['T+5 超额', retSpan(c.fwd_5d_excess)],
+      ['T+10 超额', retSpan(c.fwd_10d_excess)],
+      ['同行业异动', `${c.industry_anomaly_breadth}股 / 连续${c.industry_streak_days}天`],
+    ].map(([l, v]) => `<div class="mini-metric"><div class="label">${esc(l)}</div><div class="val">${v}</div></div>`).join('');
+
+    const extras = (c.extra_titles || []).length
+      ? `<div class="muted" style="margin-top:0.4rem">同日其余相关电报：${c.extra_titles.map(t => `<div>· ${esc(t)}</div>`).join('')}</div>`
+      : '';
+
+    const peersHtml = peers.length === 0
+      ? '<p class="muted">暂无同期反例对照</p>'
+      : `<div class="feed">${peers.map(p => `
+        <div class="peer-chip" data-key="${esc(p.case_key)}">
+          <div>
+            <strong>${esc(p.security_name)}</strong> <span class="muted">${esc(p.effective_session)} · ${esc(p.title.slice(0, 30))}</span>
+          </div>
+          <div style="white-space:nowrap">T0 ${retSpan(p.t0_excess_ret, 1)} · 5日 ${retSpan(p.fwd_5d_excess, 1)} ${outcomeBadge(p.outcome_tag)}</div>
+        </div>`).join('')}</div>`;
+
+    pane.innerHTML = `
+      <div class="feed-item-head">
+        <div>
+          <strong style="font-size:1.05rem">${esc(c.security_name)} (${esc(c.security_id)})</strong>
+          <span class="badge badge-info">${esc(c.industry || '未分类')}</span>
+          ${outcomeBadge(c.outcome_tag)}
+        </div>
+        <span class="muted">T0=${esc(c.effective_session)} · ${esc(timingShort(c.timing_bucket))}</span>
+      </div>
+      <div class="news-quote">
+        <div><strong>${esc(c.title)}</strong></div>
+        <div class="muted" style="margin:0.25rem 0">发布时间(上海)：<code>${esc(c.published_at_shanghai)}</code> · 类别：${esc(kindShort(c.event_kind))} · 匹配：${esc(c.matched_by)} · 当日相关电报 ${c.article_count} 条</div>
+        <div>${esc(c.content_excerpt)}</div>
+        ${extras}
+      </div>
+      <div class="chart-wrap">${buildKlineSvg(c)}</div>
+      <div class="mini-metrics">${metrics}</div>
+      <h4 style="margin:0.8rem 0 0.4rem;font-size:0.9rem">同期同类反例对照（防幸存者偏差 · 点击切换K线）</h4>
+      ${peersHtml}
+    `;
+
+    pane.querySelectorAll('.peer-chip').forEach(chip => {
+      chip.addEventListener('click', () => loadCaseDetail(chip.dataset.key));
+    });
+  } catch (e) {
+    pane.innerHTML = `<p class="muted">加载案例详情失败: ${esc(e.message)}</p>`;
+  }
+}
+
+function buildKlineSvg(c) {
+  const bars = (c.kline_window || []).filter(b => b.open != null && b.high != null && b.low != null && b.close != null);
+  if (bars.length === 0) return '<p class="muted">暂无K线窗口数据</p>';
+
+  const W = 680, H = 290;
+  const L = 52, R = 48, T = 24, K_H = 155, V_TOP = 192, V_H = 62;
+  let minP = Infinity, maxP = -Infinity, maxVol = 1;
+  let minEx = -0.02, maxEx = 0.02;
+  for (const b of bars) {
+    if (b.low < minP) minP = b.low;
+    if (b.high > maxP) maxP = b.high;
+    if ((b.amount || b.volume) > maxVol) maxVol = b.amount || b.volume;
+    if (b.cum_excess_from_t_minus_1 != null) {
+      if (b.cum_excess_from_t_minus_1 < minEx) minEx = b.cum_excess_from_t_minus_1;
+      if (b.cum_excess_from_t_minus_1 > maxEx) maxEx = b.cum_excess_from_t_minus_1;
+    }
+  }
+  const padP = Math.max(0.05, (maxP - minP) * 0.1);
+  minP -= padP;
+  maxP += padP;
+  const padEx = Math.max(0.01, (maxEx - minEx) * 0.12);
+  minEx -= padEx;
+  maxEx += padEx;
+
+  const step = (W - L - R) / Math.max(1, bars.length);
+  const bw = Math.max(6, Math.min(20, step * 0.58));
+  const xCenter = i => L + step * (i + 0.5);
+  const yPrice = p => T + ((maxP - p) / (maxP - minP)) * K_H;
+  const yEx = e => T + ((maxEx - e) / (maxEx - minEx)) * K_H;
+
+  let svg = '';
+  // Price grid lines (left axis) & Excess return labels (right axis)
+  for (let g = 0; g <= 3; g++) {
+    const p = minP + (g / 3) * (maxP - minP);
+    const e = minEx + (g / 3) * (maxEx - minEx);
+    const y = yPrice(p).toFixed(1);
+    svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#1f2a37" stroke-width="1"/>`;
+    svg += `<text x="${L - 5}" y="${Number(y) + 4}" text-anchor="end" fill="#93a4b8" font-size="10">${p.toFixed(2)}</text>`;
+    svg += `<text x="${W - R + 5}" y="${Number(y) + 4}" text-anchor="start" fill="#38bdf8" font-size="10">${(e * 100).toFixed(0)}%</text>`;
+  }
+
+  let exPoints = [];
+  bars.forEach((b, i) => {
+    const cx = xCenter(i);
+    if (b.rel_day === 0) {
+      svg += `<rect x="${(cx - step / 2).toFixed(1)}" y="${T}" width="${step.toFixed(1)}" height="${V_TOP + V_H - T}" fill="rgba(245,158,11,0.12)"/>`;
+      svg += `<line x1="${cx.toFixed(1)}" y1="${T}" x2="${cx.toFixed(1)}" y2="${V_TOP + V_H}" stroke="#f59e0b" stroke-dasharray="4,3" stroke-width="1.3"/>`;
+      svg += `<text x="${cx.toFixed(1)}" y="14" text-anchor="middle" fill="#fcd34d" font-size="10" font-weight="700">T0 新闻首反 (${esc(b.session_date.slice(5))})</text>`;
+    }
+    const isUp = b.close >= b.open;
+    const col = !b.traded ? '#64748b' : (isUp ? '#ef4444' : '#22c55e');
+    const yH = yPrice(b.high);
+    const yL = yPrice(b.low);
+    const yO = yPrice(b.open);
+    const yC = yPrice(b.close);
+    const top = Math.min(yO, yC);
+    const bodyH = Math.max(1.5, Math.abs(yC - yO));
+    const tip = `${b.session_date} (T${b.rel_day >= 0 ? '+' + b.rel_day : b.rel_day}) O:${b.open} H:${b.high} L:${b.low} C:${b.close} 日涨跌:${fmtPct(b.daily_ret)} 超额:${fmtPct(b.excess_ret)}`;
+
+    svg += `<line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1.3"/>`;
+    svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${col}" stroke="${col}"><title>${esc(tip)}</title></rect>`;
+
+    // Volume/amount bar
+    const vVal = b.amount || b.volume || 0;
+    const vh = Math.max(1, (vVal / maxVol) * V_H);
+    svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(V_TOP + V_H - vh).toFixed(1)}" width="${bw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" opacity="0.55"><title>成交额/量: ${Math.round(vVal).toLocaleString()}</title></rect>`;
+
+    if (b.cum_excess_from_t_minus_1 != null) {
+      exPoints.push(`${cx.toFixed(1)},${yEx(b.cum_excess_from_t_minus_1).toFixed(1)}`);
+    }
+
+    const lbl = b.rel_day === 0 ? 'T0' : (b.rel_day > 0 ? `+${b.rel_day}` : `${b.rel_day}`);
+    svg += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="${b.rel_day === 0 ? '#fcd34d' : '#93a4b8'}" font-size="10">${lbl}</text>`;
+  });
+
+  if (exPoints.length > 1) {
+    svg += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${exPoints.join(' ')}"/>`;
+  }
+
+  return `
+    <div class="chart-legend" style="margin-bottom:0.25rem">
+      <span><i class="legend-dot" style="background:#ef4444"></i>阳线(涨)</span>
+      <span><i class="legend-dot" style="background:#22c55e"></i>阴线(跌)</span>
+      <span><i class="legend-dot" style="background:#38bdf8"></i>右轴：相对大盘累计超额(以T-1=0%)</span>
+      <span><i class="legend-dot" style="background:#f59e0b"></i>T0 消息首反日</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px;display:block">${svg}</svg>`;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -412,6 +896,47 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('severityFilter').addEventListener('change', loadChangesAndShadow);
   document.getElementById('reloadResearchBtn').addEventListener('click', loadResearchAndSims);
   document.getElementById('reloadSimBtn').addEventListener('click', loadResearchAndSims);
+
+  document.getElementById('studySelect').addEventListener('change', async (e) => {
+    state.studyKey = e.target.value || null;
+    state.caseOffset = 0;
+    state.selectedCaseKey = null;
+    await loadStudyOverview();
+    await loadStudyCases();
+  });
+  document.getElementById('reloadStudyBtn').addEventListener('click', loadEventStudies);
+  document.querySelectorAll('#sliceDimBtns button').forEach(btn => {
+    btn.addEventListener('click', () => renderSliceDimension(btn.dataset.dim));
+  });
+  document.getElementById('searchCasesBtn').addEventListener('click', () => {
+    state.caseOffset = 0;
+    state.selectedCaseKey = null;
+    loadStudyCases();
+  });
+  document.getElementById('caseQueryInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.caseOffset = 0;
+      state.selectedCaseKey = null;
+      loadStudyCases();
+    }
+  });
+  ['caseTimingFilter', 'caseKindFilter', 'caseOutcomeFilter', 'casePreFilter', 'caseSortSelect'].forEach(id => {
+    document.getElementById(id).addEventListener('change', () => {
+      state.caseOffset = 0;
+      state.selectedCaseKey = null;
+      loadStudyCases();
+    });
+  });
+  document.getElementById('casePrevBtn').addEventListener('click', () => {
+    state.caseOffset = Math.max(0, state.caseOffset - state.caseLimit);
+    loadStudyCases();
+  });
+  document.getElementById('caseNextBtn').addEventListener('click', () => {
+    if (state.caseOffset + state.caseLimit < state.caseTotal) {
+      state.caseOffset += state.caseLimit;
+      loadStudyCases();
+    }
+  });
 
   document.getElementById('publishSnapshotBtn').addEventListener('click', async () => {
     const d = document.getElementById('publishDateInput').value || state.date;

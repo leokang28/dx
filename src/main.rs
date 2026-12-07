@@ -451,6 +451,17 @@ enum Command {
     SimulateShow {
         id: uuid::Uuid,
     },
+    /// 历史新闻×K线事件研究：从只读源库批量拉取区间新闻与日K线，完成时点对齐、M4样本外检验与M5每日快照封存。
+    EventStudyRun {
+        #[arg(long, default_value = ".env")]
+        env_file: std::path::PathBuf,
+        #[arg(long)]
+        from: chrono::NaiveDate,
+        #[arg(long)]
+        to: chrono::NaiveDate,
+        #[arg(long, default_value = "2025-full-year")]
+        study_key: String,
+    },
 }
 
 #[tokio::main]
@@ -1571,6 +1582,18 @@ async fn main() -> anyhow::Result<()> {
             let store = PgStore::new(pool);
             let sim = store.get_simulation(id).await?;
             println!("{}", serde_json::to_string_pretty(&sim)?);
+        }
+        Command::EventStudyRun {
+            env_file,
+            from,
+            to,
+            study_key,
+        } => {
+            let store = PgStore::new(pool);
+            let res = store
+                .run_historical_event_study(&env_file, &study_key, from, to)
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
         }
     }
     Ok(())

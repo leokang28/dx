@@ -8,6 +8,7 @@ pub mod episode_projection;
 pub mod episode_request;
 pub mod episode_tracking;
 pub mod error;
+pub mod event_study;
 pub mod history_outcome_plan;
 pub mod history_request;
 pub mod history_rules;
