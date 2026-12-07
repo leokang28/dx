@@ -47,8 +47,8 @@ async fn history_capacity_real_candidates_cross_1024_micro_steps_and_resume_one_
         assert_eq!(inserted, 270);
         let selected = next_day(&pool, &store, &sources, &base, 1, false).await;
         let calendar: serde_json::Value = sqlx::query_scalar(
-            "SELECT request.payload->'calendar' FROM theme_evidence_run evidence
-             JOIN candidate_report_intent request ON request.job_id=evidence.report_id WHERE evidence.id=$1",
+            "SELECT request.request_payload->'calendar' FROM theme_evidence_run evidence
+             JOIN job request ON request.id=evidence.report_id WHERE evidence.id=$1",
         )
         .bind(selected.evidence_run_id)
         .fetch_one(&pool)
@@ -126,7 +126,7 @@ async fn history_capacity_real_candidates_cross_1024_micro_steps_and_resume_one_
                 );
                 assert_eq!(progress.cursor.day_index, 0, "{diagnostic}");
                 let sealed_days: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM theme_history_day WHERE parent_id=$1",
+                    "SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day'",
                 )
                 .bind(parent.id)
                 .fetch_one(&pool)
@@ -200,7 +200,7 @@ async fn history_capacity_real_candidates_cross_1024_micro_steps_and_resume_one_
         assert!(progress.job.generation > resume_generation.unwrap(), "{diagnostic}");
         let child_id = resumed_child.unwrap();
         assert_eq!(store.m1_job(child_id).await.unwrap().state, "succeeded");
-        let child_attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_attempt WHERE job_id=$1")
+        let child_attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_attempt WHERE job_id=$1")
             .bind(child_id).fetch_one(&pool).await.unwrap();
         assert_eq!(child_attempts, 1);
 
@@ -218,24 +218,24 @@ async fn history_capacity_real_candidates_cross_1024_micro_steps_and_resume_one_
         assert_eq!(progress.registered_work, expected_work);
         assert_eq!(progress.completed_work, expected_work);
         let inventory: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM theme_history_work WHERE parent_id=$1),
-                    (SELECT count(*) FROM theme_history_child WHERE parent_id=$1),
-                    (SELECT count(*) FROM theme_history_child_result WHERE parent_id=$1),
-                    (SELECT count(*) FROM theme_history_micro_receipt WHERE parent_id=$1),
-                    (SELECT count(*) FROM m1_committed_unit WHERE job_id=$1),
-                    (SELECT count(*) FROM theme_history_day WHERE parent_id=$1)",
+            "SELECT (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work'),
+                    (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_child'),
+                    (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_result'),
+                    (SELECT (progress_state#>>'{cursor,micro_steps}')::bigint FROM job WHERE id=$1),
+                    (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day'),
+                    (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day')",
         ).bind(parent.id).fetch_one(&pool).await.unwrap();
         assert_eq!(inventory, (expected_work as i64, expected_work as i64, expected_work as i64,
             progress.cursor.micro_steps as i64, 1, 1), "{diagnostic}");
         let children: (i64, i64, i64) = sqlx::query_as(
             "SELECT count(*),count(DISTINCT child.id),count(*) FILTER(WHERE child.state<>'succeeded')
-             FROM theme_history_work work JOIN m1_job child ON child.intent_key=work.child_intent_key
-             WHERE work.parent_id=$1",
+             FROM job_unit_receipt c JOIN job child ON child.id=c.child_job_id
+             WHERE c.job_id=$1 AND c.unit_kind='history_child'",
         ).bind(parent.id).fetch_one(&pool).await.unwrap();
         assert_eq!(children, (expected_work as i64, expected_work as i64, 0));
         let attempts: (i64, i64, i64) = sqlx::query_as(
             "SELECT count(*),count(*) FILTER(WHERE outcome='waiting'),count(*) FILTER(WHERE outcome='succeeded')
-             FROM m1_attempt WHERE job_id=$1",
+             FROM job_attempt WHERE job_id=$1",
         ).bind(parent.id).fetch_one(&pool).await.unwrap();
         assert_eq!(attempts, (progress.job.generation, progress.job.generation-1, 1));
         assert!(attempts.1 > i64::from(request.retry.max_attempts));

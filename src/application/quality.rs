@@ -87,7 +87,7 @@ pub fn news_quality(input: &CapturedInput) -> NewsQuality {
     let start =
         input.context.as_of - Duration::seconds(i64::from(policy.content.news_window_seconds));
     for source in &policy.content.news_sources {
-        let batch = input
+        let mut matching: Vec<_> = input
             .batches
             .iter()
             .filter(|b| {
@@ -97,24 +97,43 @@ pub fn news_quality(input: &CapturedInput) -> NewsQuality {
                     && (input.context.mode != Mode::StrictLive
                         || b.captured_at <= input.context.as_of)
             })
-            .max_by_key(|b| (b.captured_at, b.id));
-        let (collection, accepted, duplicate, quarantined) = match batch {
-            None => (CollectionState::NotCollected, 0, 0, 0),
-            Some(b) => {
-                if b.coverage_limitation.is_some() {
-                    report.reasons.push("source_coverage_unverified".into());
-                }
-                let state = if b.status == "failed" {
-                    CollectionState::Failed
-                } else if b.status != "complete" || !b.starts_traversal || !b.exhausted {
-                    CollectionState::Partial
-                } else if b.accepted + b.duplicate == 0 {
-                    CollectionState::Empty
-                } else {
-                    CollectionState::Collected
-                };
-                (state, b.accepted, b.duplicate, b.quarantined)
+            .collect();
+        matching.sort_by_key(|b| (b.captured_at, b.id));
+        let (collection, accepted, duplicate, quarantined) = if matching.is_empty() {
+            (CollectionState::NotCollected, 0, 0, 0)
+        } else {
+            // Aggregate pages belonging to the latest traversal (from the most recent
+            // starts_traversal batch through the latest page) so multi-page complete
+            // captures are not misclassified as Partial.
+            let traversal_start = matching
+                .iter()
+                .rposition(|b| b.starts_traversal)
+                .unwrap_or(0);
+            let run = &matching[traversal_start..];
+            if run.iter().any(|b| b.coverage_limitation.is_some()) {
+                report.reasons.push("source_coverage_unverified".into());
             }
+            let accepted: i32 = run
+                .iter()
+                .fold(0i32, |acc, b| acc.saturating_add(b.accepted));
+            let duplicate: i32 = run
+                .iter()
+                .fold(0i32, |acc, b| acc.saturating_add(b.duplicate));
+            let quarantined: i32 = run
+                .iter()
+                .fold(0i32, |acc, b| acc.saturating_add(b.quarantined));
+            let starts = run.first().is_some_and(|b| b.starts_traversal);
+            let exhausted = run.last().is_some_and(|b| b.exhausted);
+            let state = if run.iter().any(|b| b.status == "failed") {
+                CollectionState::Failed
+            } else if !starts || !exhausted || run.last().is_none_or(|b| b.status != "complete") {
+                CollectionState::Partial
+            } else if accepted + duplicate == 0 {
+                CollectionState::Empty
+            } else {
+                CollectionState::Collected
+            };
+            (state, accepted, duplicate, quarantined)
         };
         report.sources.push(NewsSourceQuality {
             source: source.clone(),
@@ -156,6 +175,8 @@ pub fn news_quality(input: &CapturedInput) -> NewsQuality {
         report.reasons.push("required_news_body_missing".into());
         report.status = QualityState::Insufficient;
     }
+    report.reasons.sort();
+    report.reasons.dedup();
     report
 }
 use crate::domain::{
@@ -279,6 +300,8 @@ fn observed_daily_quality(
         report
             .reasons
             .push("observed_daily_scope_requires_exploratory".into());
+        report.reasons.sort();
+        report.reasons.dedup();
         return report;
     }
     let calendars = input.calendars();
@@ -286,6 +309,8 @@ fn observed_daily_quality(
     let mut expected = 0;
     let Some(first_day) = scope.days.values().next() else {
         report.reasons.push("missing_observed_daily_scope".into());
+        report.reasons.sort();
+        report.reasons.dedup();
         return report;
     };
     for exchange in first_day.keys() {
@@ -310,10 +335,14 @@ fn observed_daily_quality(
             report
                 .reasons
                 .push("missing_completed_calendar_session".into());
+            report.reasons.sort();
+            report.reasons.dedup();
             return report;
         };
         let Some(securities) = scope.days.get(&date).and_then(|day| day.get(exchange)) else {
             report.reasons.push("missing_observed_daily_scope".into());
+            report.reasons.sort();
+            report.reasons.dedup();
             return report;
         };
         expected += securities.len() as u32;

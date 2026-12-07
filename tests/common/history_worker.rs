@@ -68,10 +68,10 @@ async fn old_products(pool: &PgPool) -> BTreeMap<(String, Uuid), String> {
 
 async fn inventory(pool: &PgPool, parent: Uuid) -> (i64, i64, i64, i64) {
     sqlx::query_as(
-        "SELECT (SELECT count(*) FROM theme_history_work WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_child WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_child_result WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_micro_receipt WHERE parent_id=$1)",
+        "SELECT (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work'),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_child'),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_result'),
+                (SELECT (progress_state#>>'{cursor,micro_steps}')::bigint FROM job WHERE id=$1)",
     )
     .bind(parent)
     .fetch_one(pool)
@@ -246,12 +246,17 @@ async fn assert_complete(
     );
     let children: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*),count(DISTINCT j.id),count(*) FILTER (WHERE j.state<>'succeeded')
-         FROM theme_history_work w JOIN m1_job j ON j.intent_key=w.child_intent_key WHERE w.parent_id=$1",
-    ).bind(parent).fetch_one(pool).await.unwrap();
+         FROM job_unit_receipt c JOIN job j ON j.id=c.child_job_id
+         WHERE c.job_id=$1 AND c.unit_kind='history_child'",
+    )
+    .bind(parent)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(children, (expected_work as i64, expected_work as i64, 0));
     let attempts: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*),count(*) FILTER (WHERE outcome='waiting'),count(*) FILTER (WHERE outcome='succeeded')
-         FROM m1_attempt WHERE job_id=$1",
+         FROM job_attempt WHERE job_id=$1",
     ).bind(parent).fetch_one(pool).await.unwrap();
     assert_eq!(
         attempts,
@@ -384,12 +389,12 @@ async fn history_worker_recovers_waiting_and_sealed_child_before_parent_confirma
         sealed.content_hash
     );
     let originals: (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM m1_job WHERE intent_key=$3),
-                (SELECT count(*) FROM theme_history_child WHERE parent_id=$1 AND work_key=$2),
-                (SELECT count(*) FROM theme_history_child_result WHERE parent_id=$1 AND work_key=$2)",
+        "SELECT (SELECT count(*) FROM job WHERE intent_key=$3),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_child' AND step_key=$2),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_result' AND step_key=$2)",
     ).bind(parent.id).bind(&work_key).bind(&child_intent).fetch_one(&pool).await.unwrap();
     assert_eq!(originals, (1, 1, 1));
-    let executions: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_attempt WHERE job_id=$1")
+    let executions: i64 = sqlx::query_scalar("SELECT count(*) FROM job_attempt WHERE job_id=$1")
         .bind(child_id)
         .fetch_one(&pool)
         .await

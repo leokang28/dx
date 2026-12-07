@@ -77,7 +77,7 @@ async fn blocked(pool: &PgPool) {
     timeout(Duration::from_secs(10),async{loop{if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND wait_event='advisory')").fetch_one(pool).await.unwrap(){break;}sleep(Duration::from_millis(20)).await;}}).await.expect("deterministic report boundary");
 }
 async fn expire(pool: &PgPool, id: Uuid) {
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(id)
         .execute(pool)
         .await
@@ -105,7 +105,15 @@ async fn sigkill_before_and_after_component_commit_and_two_process_recovery(pool
         let mut first = spawn(&pool, &env, job.id);
         blocked(&pool).await;
         assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, index);
-        let committed:Vec<String>=sqlx::query_scalar("SELECT n.content_hash FROM m1_committed_unit u JOIN news_discovery_run n ON n.id=u.news_run_id WHERE u.job_id=$1").bind(job.id).fetch_all(&pool).await.unwrap();
+        let committed: Vec<String> = sqlx::query_scalar(
+            "SELECT n.content_hash FROM job_unit_receipt u
+             JOIN news_discovery_run n ON n.id=u.artifact_id
+             WHERE u.job_id=$1 AND u.unit_kind='news_run'",
+        )
+        .bind(job.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         first.0.kill().unwrap();
         first.0.wait().unwrap();
         barrier.rollback().await.unwrap();
@@ -125,7 +133,7 @@ async fn sigkill_before_and_after_component_commit_and_two_process_recovery(pool
             assert_eq!(committed, vec![report.summary.news_content_hash]);
         }
         let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
+            sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
                 .bind(job.id)
                 .fetch_one(&pool)
                 .await
@@ -141,7 +149,7 @@ async fn sigkill_before_and_after_component_commit_and_two_process_recovery(pool
         .unwrap();
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM news_event")
+        sqlx::query_scalar::<_, i64>("SELECT count(DISTINCT event_id) FROM news_event")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -152,7 +160,7 @@ async fn sigkill_before_and_after_component_commit_and_two_process_recovery(pool
 async fn live_process_cancellation_and_expired_generation_cannot_publish(pool: PgPool) {
     let (store, _, request) = fixture::fixture(&pool).await;
     let env = SourceEnv::new(&pool);
-    sqlx::raw_sql("CREATE FUNCTION test_stage_pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7677);RETURN NEW;END;$$;CREATE TRIGGER test_stage_pause AFTER INSERT ON news_run_candidate FOR EACH ROW EXECUTE FUNCTION test_stage_pause();").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION test_stage_pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7677);RETURN NEW;END;$$;CREATE TRIGGER test_stage_pause AFTER INSERT ON news_event FOR EACH ROW EXECUTE FUNCTION test_stage_pause();").execute(&pool).await.unwrap();
     for cancel in [true, false] {
         let job = store
             .create_report_job(&dx::domain::daily_report::DailyReportRequest {
@@ -190,7 +198,7 @@ async fn live_process_cancellation_and_expired_generation_cannot_publish(pool: P
             assert_eq!(store.m1_job(job.id).await.unwrap().state, "succeeded");
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT count(*) FROM m1_committed_unit WHERE job_id=$1 AND generation=1"
+                    "SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND generation=1"
                 )
                 .bind(job.id)
                 .fetch_one(&pool)
@@ -258,7 +266,7 @@ async fn sigterm_finishes_current_component_then_releases_for_resume(pool: PgPoo
     let (store, _, request) = fixture::fixture(&pool).await;
     let env = SourceEnv::new(&pool);
     let job = store.create_report_job(&request).await.unwrap();
-    sqlx::raw_sql("CREATE FUNCTION test_term_pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7678);RETURN NEW;END;$$;CREATE TRIGGER test_term_pause AFTER INSERT ON news_run_candidate FOR EACH ROW EXECUTE FUNCTION test_term_pause();").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION test_term_pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7678);RETURN NEW;END;$$;CREATE TRIGGER test_term_pause AFTER INSERT ON news_event FOR EACH ROW EXECUTE FUNCTION test_term_pause();").execute(&pool).await.unwrap();
     let mut barrier = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(7678)")
         .execute(&mut *barrier)

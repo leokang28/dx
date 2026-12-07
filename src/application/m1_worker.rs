@@ -15,13 +15,6 @@ pub trait M1JobRepository:
     + super::state_runs::StateRepository
     + super::outcome_runs::OutcomeRepository
     + super::history_runs::HistoryRepository
-    + super::research_runs::ResearchRepository
-    + super::research_persistence::ResearchPersistenceRepository
-    + super::comparison_prediction_publication::ComparisonPredictionReadRepository
-    + super::comparison_statistics_persistence::ComparisonStatisticsRepository
-    + super::comparison_model_persistence::ComparisonModelRepository
-    + super::comparison_prediction_persistence::ComparisonPredictionRepository
-    + super::comparison_summary_persistence::ComparisonSummaryRepository
 {
     fn create_capture_job(
         &self,
@@ -85,38 +78,13 @@ async fn execute(
     mut lease: M1Lease,
     stop: watch::Receiver<bool>,
 ) -> Result<M1Job> {
-    let mut research = None;
-    let mut comparison = super::comparison_worker::State::default();
     loop {
         if *stop.borrow() {
             return store.end_m1(&lease, None).await;
         }
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(u64::from(lease.job.retry.unit_timeout_seconds)),
-            async {
-                if lease.job.kind == "research_comparison" {
-                    Box::pin(super::comparison_worker::step(
-                        store,
-                        &lease,
-                        &mut comparison,
-                        stop.clone(),
-                    ))
-                    .await
-                } else if lease.job.kind == "research_experiment" {
-                    Box::pin(super::research_worker::step(
-                        store,
-                        &lease,
-                        &mut research,
-                        stop.clone(),
-                    ))
-                    .await
-                } else {
-                    // Bound the dispatcher's poll frame as more job kinds are
-                    // added. This is still an owned future: timeout/cancellation
-                    // drops the step, without detaching work from its lease.
-                    Box::pin(execute_step(store, sources, &lease, &stop)).await
-                }
-            },
+            Box::pin(execute_step(store, sources, &lease, &stop)),
         )
         .await
         .unwrap_or(Err(AppError::WorkTimeout));
@@ -306,10 +274,11 @@ async fn execute_step(
             }
         }
         1 => {
-            let (run, output) = super::market_discovery::prepare_market(
+            let (run, output) = super::market_discovery::prepare_market_with_stop(
                 store,
                 sources,
                 request.market_request(lease.job.id),
+                stop.clone(),
             )
             .await?;
             M1Commit::MarketRun {

@@ -217,11 +217,15 @@ pub fn calculate_observations(
         let positive_total = total.filter(|amount| *amount > Decimal::ZERO);
         let hhi = positive_total
             .map(|total| {
+                // Divide before squaring so large turnover (>30B CNY) never overflows Decimal.
                 let squared = amounts
                     .iter()
-                    .map(|(amount, _)| n::product(*amount, *amount))
+                    .map(|(amount, _)| {
+                        let share = n::divide(*amount, total)?;
+                        n::product(share, share)
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                n::divide(n::sum(squared)?, n::product(total, total)?)
+                n::sum(squared)
             })
             .transpose()?;
         let core_value = if let (Some(core), Some(total), Some(stamp)) =

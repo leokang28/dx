@@ -16,11 +16,26 @@ async fn uncommitted_version_cannot_enter_captured_membership(pool: PgPool) {
     let source_id = Uuid::new_v4();
     let revision_id = Uuid::new_v4();
     let record = common::news("2");
-    sqlx::query("INSERT INTO source_fact_version(id,source,fact_kind,logical_fact_id,source_revision_key,raw_media_type,raw_payload,raw_hash,ingested_at,provenance_kind) VALUES($1,'TEST.news','news','TEST.article','2','text/plain',$2,$3,$4,'synthetic')")
-        .bind(source_id).bind(&record.raw_payload.text).bind(raw_hash(record.raw_payload.text.as_bytes())).bind(record.times.ingested_at).execute(&mut *writer).await.unwrap();
-    sqlx::query("INSERT INTO fact_revision(id,source_version_id,parser_version,content_hash,source_order,source_order_evidence,operation,version_published_at,publication_trusted,first_seen_trusted,normalized_evidence) VALUES($1,$2,'test-v1',$3,2,'fixture','upsert',$4,true,false,$5)")
-        .bind(revision_id).bind(source_id).bind(content_hash(&record).unwrap()).bind(record.times.version_published_at.at()).bind(serde_json::to_value(&record).unwrap()).execute(&mut *writer).await.unwrap();
-    sqlx::query("INSERT INTO news_version(revision_id,title,body,title_only,body_version_id,backfilled) VALUES($1,'test','body 2',false,'TEST.body.2',false)").bind(revision_id).execute(&mut *writer).await.unwrap();
+    sqlx::query(
+        "INSERT INTO fact_version(
+            id,source_version_id,source,fact_kind,logical_fact_id,source_revision_key,
+            parser_version,provenance_kind,raw_media_type,raw_payload,raw_hash,content_hash,
+            source_order,source_order_evidence,operation,version_published_at,
+            publication_trusted,first_seen_trusted,ingested_at,normalized_evidence
+         ) VALUES($1,$2,'TEST.news','news','TEST.article','2','test-v1','synthetic',
+            'text/plain',$3,$4,$5,2,'fixture','upsert',$6,true,false,$7,$8)",
+    )
+    .bind(revision_id)
+    .bind(source_id)
+    .bind(&record.raw_payload.text)
+    .bind(raw_hash(record.raw_payload.text.as_bytes()))
+    .bind(content_hash(&record).unwrap())
+    .bind(record.times.version_published_at.at())
+    .bind(record.times.ingested_at)
+    .bind(serde_json::to_value(&record).unwrap())
+    .execute(&mut *writer)
+    .await
+    .unwrap();
     let request = SealRequest {
         policies: common::policies(),
         provenance: Provenance::Synthetic,
@@ -54,15 +69,17 @@ async fn sealed_membership_survives_backfill_and_refuses_omitted_tombstone(pool:
         "incomplete_version_chain"
     );
     assert!(
-        sqlx::query("INSERT INTO dataset_member(dataset_id,revision_id) VALUES($1,$2)")
-            .bind(old.id)
-            .bind(new.revision_id)
-            .execute(&pool)
-            .await
-            .is_err()
+        sqlx::query(
+            "UPDATE dataset_manifest SET member_ids=array_append(member_ids,$2) WHERE id=$1"
+        )
+        .bind(old.id)
+        .bind(new.revision_id)
+        .execute(&pool)
+        .await
+        .is_err()
     );
     assert!(
-        sqlx::query("DELETE FROM dataset_member WHERE dataset_id=$1")
+        sqlx::query("DELETE FROM dataset_manifest WHERE id=$1")
             .bind(old.id)
             .execute(&pool)
             .await

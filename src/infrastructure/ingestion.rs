@@ -51,6 +51,7 @@ impl BatchRepository for PgStore {
             errors: vec![],
             checkpoint: page.next_cursor.clone(),
         };
+        let mut quarantine_items = Vec::new();
         let mut tx = self.pool.begin().await?;
         let validation = page
             .validate_cursor()
@@ -78,7 +79,6 @@ impl BatchRepository for PgStore {
                 let mut unit = tx.begin().await?;
                 let stored = match parsed {
                     Ok(record) => {
-                        let supplied = record.times.ingested_at;
                         if record.source != page.source {
                             Err(
                                 DomainError::invalid("source", "record source differs from page")
@@ -87,16 +87,13 @@ impl BatchRepository for PgStore {
                         } else if let Err(e) = self.validate_provenance(&record) {
                             Err(e)
                         } else {
-                            persist_common(&mut unit, record)
-                                .await
-                                .map(|v| (v, supplied))
+                            persist_common(&mut unit, record).await
                         }
                     }
                     Err(error) => Err(error.into()),
                 };
                 match stored {
-                    Ok((stored, supplied)) => {
-                        sqlx::query("INSERT INTO batch_revision(batch_id,ordinal,revision_id,supplied_ingested_at) VALUES($1,$2,$3,$4)").bind(batch_id).bind(ordinal as i32).bind(stored.revision_id).bind(supplied).execute(&mut *unit).await?;
+                    Ok(stored) => {
                         unit.commit().await?;
                         result.revision_ids.push(stored.revision_id);
                         if stored.duplicate {
@@ -107,7 +104,13 @@ impl BatchRepository for PgStore {
                     }
                     Err(AppError::Domain(error)) => {
                         unit.rollback().await?;
-                        sqlx::query("INSERT INTO quarantine(batch_id,ordinal,code,field,reason,raw_record) VALUES($1,$2,$3,$4,$5,$6)").bind(batch_id).bind(ordinal as i32).bind(&error.code).bind(&error.field).bind(&error.reason).bind(raw.to_string()).execute(&mut *tx).await?;
+                        quarantine_items.push(serde_json::json!({
+                            "ordinal": ordinal,
+                            "code": error.code,
+                            "field": error.field,
+                            "reason": error.reason,
+                            "raw_record": raw.to_string(),
+                        }));
                         result.quarantined += 1;
                         result.errors.push(IngestError {
                             code: error.code,
@@ -133,8 +136,31 @@ impl BatchRepository for PgStore {
                 .fetch_one(&mut *tx)
                 .await?
         };
-        sqlx::query("INSERT INTO ingestion_batch(id,source,cursor_before,cursor_after,exhausted,coverage_start,coverage_end,status,accepted,duplicate,quarantined,error_code,captured_at,coverage_limitation) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
-            .bind(batch_id).bind(&page.source).bind(serde_json::to_value(&page.cursor).unwrap()).bind(serde_json::to_value(&result.checkpoint).unwrap()).bind(result.exhausted).bind(page.coverage_start).bind(page.coverage_end).bind(&result.status).bind(result.accepted as i32).bind(result.duplicate as i32).bind(result.quarantined as i32).bind(result.errors.first().map(|e|e.code.as_str())).bind(captured_at).bind(&page.coverage_limitation).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO ingestion_batch(
+                id,source,cursor_before,cursor_after,exhausted,coverage_start,coverage_end,
+                status,accepted,duplicate,quarantined,error_code,captured_at,coverage_limitation,
+                revision_ids,quarantine_items
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+        )
+        .bind(batch_id)
+        .bind(&page.source)
+        .bind(serde_json::to_value(&page.cursor).unwrap())
+        .bind(serde_json::to_value(&result.checkpoint).unwrap())
+        .bind(result.exhausted)
+        .bind(page.coverage_start)
+        .bind(page.coverage_end)
+        .bind(&result.status)
+        .bind(result.accepted as i32)
+        .bind(result.duplicate as i32)
+        .bind(result.quarantined as i32)
+        .bind(result.errors.first().map(|e| e.code.as_str()))
+        .bind(captured_at)
+        .bind(&page.coverage_limitation)
+        .bind(&result.revision_ids)
+        .bind(serde_json::Value::Array(quarantine_items))
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(result)
     }

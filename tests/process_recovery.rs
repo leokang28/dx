@@ -59,10 +59,12 @@ async fn two_real_worker_processes_share_one_attempt_and_result(pool: PgPool) {
     assert_eq!(job.state, "succeeded");
     assert_eq!(job.attempt_count, 1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM input_snapshot")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM job_unit_receipt WHERE unit_kind='input_snapshot'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         1
     );
 }
@@ -71,7 +73,7 @@ async fn two_real_worker_processes_share_one_attempt_and_result(pool: PgPool) {
 async fn sigkill_during_snapshot_transaction_rolls_back_and_next_process_recovers(pool: PgPool) {
     let store = PgStore::for_fixtures(pool.clone());
     let job = common::create_job(&store, "kill-before-commit").await;
-    sqlx::raw_sql("CREATE FUNCTION test_pause_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END; $$; CREATE TRIGGER test_pause_snapshot AFTER INSERT ON input_snapshot FOR EACH ROW EXECUTE FUNCTION test_pause_snapshot();").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION test_pause_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END; $$; CREATE TRIGGER test_pause_snapshot AFTER INSERT ON job_unit_receipt FOR EACH ROW EXECUTE FUNCTION test_pause_snapshot();").execute(&pool).await.unwrap();
     let mut barrier = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(4242)")
         .execute(&mut *barrier)
@@ -83,20 +85,20 @@ async fn sigkill_during_snapshot_transaction_rolls_back_and_next_process_recover
     worker.0.wait().unwrap(); // SIGKILL; no application cleanup
     barrier.rollback().await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM input_snapshot")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM job_unit_receipt WHERE unit_kind='input_snapshot'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         0
     );
     assert_eq!(store.job(job.id).await.unwrap().checkpoint, 0);
-    sqlx::query(
-        "UPDATE replay_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
-    )
-    .bind(job.id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+        .bind(job.id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut replacement = spawn(&pool);
     success(&mut replacement).await;
     let done = store.job(job.id).await.unwrap();
@@ -104,10 +106,12 @@ async fn sigkill_during_snapshot_transaction_rolls_back_and_next_process_recover
     assert_eq!(done.attempt_count, 2);
     assert_eq!(done.checkpoint, 1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM input_snapshot")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM job_unit_receipt WHERE unit_kind='input_snapshot'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         1
     );
 }
@@ -116,7 +120,7 @@ async fn sigkill_during_snapshot_transaction_rolls_back_and_next_process_recover
 async fn sigkill_after_unit_commit_preserves_snapshot_and_resumes_finalization(pool: PgPool) {
     let store = PgStore::for_fixtures(pool.clone());
     let job = common::create_job(&store, "kill-after-commit").await;
-    sqlx::raw_sql("CREATE FUNCTION test_pause_finish() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='succeeded' THEN PERFORM pg_advisory_xact_lock(4243); END IF; RETURN NEW; END; $$; CREATE TRIGGER test_pause_finish BEFORE UPDATE ON replay_job FOR EACH ROW EXECUTE FUNCTION test_pause_finish();").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION test_pause_finish() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='succeeded' THEN PERFORM pg_advisory_xact_lock(4243); END IF; RETURN NEW; END; $$; CREATE TRIGGER test_pause_finish BEFORE UPDATE ON job FOR EACH ROW EXECUTE FUNCTION test_pause_finish();").execute(&pool).await.unwrap();
     let mut barrier = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(4243)")
         .execute(&mut *barrier)
@@ -125,32 +129,32 @@ async fn sigkill_after_unit_commit_preserves_snapshot_and_resumes_finalization(p
     let mut worker = spawn(&pool);
     blocked(&pool).await;
     assert_eq!(store.job(job.id).await.unwrap().checkpoint, 1);
-    let hash: String =
-        sqlx::query_scalar("SELECT content_hash FROM input_snapshot WHERE run_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='input_snapshot'",
+    )
+    .bind(job.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     worker.0.kill().unwrap();
     worker.0.wait().unwrap();
     barrier.rollback().await.unwrap();
-    sqlx::query(
-        "UPDATE replay_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
-    )
-    .bind(job.id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+        .bind(job.id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut replacement = spawn(&pool);
     success(&mut replacement).await;
     let done = store.job(job.id).await.unwrap();
     assert_eq!(done.state, "succeeded");
     assert_eq!(done.attempt_count, 2);
-    let hashes: Vec<String> =
-        sqlx::query_scalar("SELECT content_hash FROM input_snapshot WHERE run_id=$1")
-            .bind(job.id)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT content_hash FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='input_snapshot'",
+    )
+    .bind(job.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(hashes, vec![hash]);
 }

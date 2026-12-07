@@ -5,7 +5,10 @@ use crate::domain::{
     member_pools::tests::fixture as member_fixture,
     member_reference::{ReferenceKind, ReferenceMember, tests::feature},
     member_result::{MemberCounts, MemberFrozenContext, MemberSummary},
-    member_window::tests::{market, residual},
+    member_window::{
+        align_window,
+        tests::{market, residual},
+    },
 };
 pub(crate) fn refresh(input: &mut RoleInputs) {
     for row in &mut input.members {

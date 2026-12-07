@@ -89,37 +89,56 @@ async fn day_result(
     index: &HistoryDayIndex,
     remaining: &mut usize,
 ) -> Result<HistoryDayResult> {
-    let metadata = sqlx::query("SELECT octet_length(d.content::text)::bigint AS bytes,p.episode_run_id,p.episode_hash,e.sealed,e.content_hash,e.as_of,e.source_run_id,e.rule_hash,e.build_fingerprint,e.policy_hash=s.content->>'policy_hash' AS same_policy,s.evidence_run_id FROM theme_history_day d JOIN theme_history_day_plan p ON p.parent_id=d.parent_id AND p.day_index=d.day_index JOIN episode_run e ON e.id=p.episode_run_id JOIN theme_history_source s ON s.job_id=d.parent_id AND s.ordinal=d.day_index WHERE d.parent_id=$1 AND d.day_index=$2")
-        .bind(view.context.parent_id).bind(index.day_index as i32).fetch_optional(&mut **tx).await?.ok_or_else(|| conflict("history_query_day_inventory"))?;
+    let metadata = sqlx::query(
+        "SELECT octet_length(d.content::text)::bigint AS bytes,
+                p.artifact_id AS episode_run_id,
+                p.content->>'episode_hash' AS episode_hash,
+                e.sealed,e.content_hash,e.as_of,e.source_run_id,e.rule_hash,
+                e.policy_hash=(j.request_payload#>'{frozen_input,days}'->d.ordinal->>'policy_hash') AS same_policy,
+                (j.request_payload#>'{frozen_input,days}'->d.ordinal->>'evidence_run_id')::uuid AS evidence_run_id
+         FROM job_unit_receipt d
+         JOIN job_unit_receipt p
+           ON p.job_id=d.job_id AND p.unit_kind='history_day_plan' AND p.ordinal=d.ordinal
+         JOIN episode_run e ON e.id=p.artifact_id
+         JOIN job j ON j.id=d.job_id
+         WHERE d.job_id=$1 AND d.unit_kind='history_day' AND d.ordinal=$2",
+    )
+    .bind(view.context.parent_id)
+    .bind(index.day_index as i32)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| conflict("history_query_day_inventory"))?;
     charge(
         remaining,
         metadata.try_get("bytes")?,
         HistoryRules::baseline().maximum_day_output_bytes * 2,
     )?;
     if !metadata.try_get::<bool, _>("sealed")?
-        || metadata
-            .try_get::<Option<String>, _>("content_hash")?
-            .as_deref()
-            != Some(metadata.try_get::<String, _>("episode_hash")?.as_str())
+        || metadata.try_get::<Option<String>, _>("content_hash")?
+            != metadata.try_get::<Option<String>, _>("episode_hash")?
         || metadata.try_get::<DateTime<Utc>, _>("as_of")? != index.as_of
         || metadata.try_get::<Uuid, _>("source_run_id")?
             != metadata.try_get::<Uuid, _>("evidence_run_id")?
         || metadata.try_get::<String, _>("rule_hash")? != view.context.rule_hashes.episode
-        || metadata.try_get::<String, _>("build_fingerprint")? != view.build_fingerprint
         || metadata.try_get::<Option<bool>, _>("same_policy")? != Some(true)
     {
         return Err(conflict("history_query_episode").into());
     }
-    let row =
-        sqlx::query("SELECT content FROM theme_history_day WHERE parent_id=$1 AND day_index=$2")
-            .bind(view.context.parent_id)
-            .bind(index.day_index as i32)
-            .fetch_one(&mut **tx)
-            .await?;
+    let row = sqlx::query(
+        "SELECT content FROM job_unit_receipt
+         WHERE job_id=$1 AND unit_kind='history_day' AND ordinal=$2",
+    )
+    .bind(view.context.parent_id)
+    .bind(index.day_index as i32)
+    .fetch_one(&mut **tx)
+    .await?;
     let result: HistoryDayResult = typed(row.try_get("content")?)?;
     validate_result(&result, view, index)?;
     if result.episode.receipt.child_id != metadata.try_get::<Uuid, _>("episode_run_id")?
-        || result.episode.receipt.result_hash != metadata.try_get::<String, _>("episode_hash")?
+        || Some(result.episode.receipt.result_hash.as_str())
+            != metadata
+                .try_get::<Option<String>, _>("episode_hash")?
+                .as_deref()
     {
         return Err(conflict("history_query_episode_receipt").into());
     }
@@ -141,8 +160,33 @@ async fn state_reference(
         .ok_or_else(|| conflict("history_state_window"))?;
     let first = selected_day(view, window.window_start_index)?;
     let rows = index.day_index - window.window_start_index + 1;
-    let r = sqlx::query("SELECT r.sealed,r.content_hash AS run_hash,r.prepared_hash,r.episode_id,r.mode,r.provenance,r.policy_hash,r.build_fingerprint,r.rule_version,r.rule_hash,r.input_hash,(r.result->>'input_hash')=r.input_hash AS same_input,r.first_as_of,r.last_as_of,r.expected_snapshots,i.prior_member_run_id,i.previous_run_id,i.previous_as_of,i.frozen_input#>>'{previous,content_hash}' AS window_previous_hash,s.ordinal,s.as_of,s.source_episode_run_id,s.episode_id AS snapshot_episode,s.state,s.state_status,s.changed_at,s.content_hash AS snapshot_hash,octet_length(s.content::text)::bigint AS bytes,s.content IS NOT DISTINCT FROM (r.result->'snapshots'->s.ordinal) AS matches_result,CASE WHEN s.ordinal=0 THEN i.frozen_input#>>'{previous,content_hash}' ELSE (SELECT previous.content_hash FROM theme_state_snapshot previous WHERE previous.run_id=r.id AND previous.ordinal=s.ordinal-1) END AS previous_hash,e.session_date,e.sealed AS episode_sealed,e.as_of AS episode_as_of,e.policy_hash AS episode_policy_hash FROM theme_state_run r JOIN theme_state_intent i ON i.job_id=r.id JOIN theme_state_snapshot s ON s.run_id=r.id AND s.as_of=r.last_as_of JOIN episode_run e ON e.id=s.source_episode_run_id WHERE r.id=$1")
-        .bind(reference.receipt.child_id).fetch_optional(&mut **tx).await?.ok_or_else(|| conflict("history_query_state"))?;
+    let r = sqlx::query(
+        "SELECT r.sealed,r.content_hash AS run_hash,r.prepared_hash,r.episode_id,r.mode,
+                r.provenance,r.policy_hash,r.rule_version,r.rule_hash,r.input_hash,
+                (r.result->>'input_hash')=r.input_hash AS same_input,
+                r.first_as_of,r.last_as_of,r.expected_snapshots,
+                r.prior_member_run_id,r.previous_run_id,r.previous_as_of,
+                j.request_payload#>>'{frozen_input,previous,content_hash}' AS window_previous_hash,
+                s.ordinal,s.as_of,s.source_episode_run_id,s.episode_id AS snapshot_episode,
+                s.state,s.state_status,s.changed_at,s.content_hash AS snapshot_hash,
+                octet_length(s.content::text)::bigint AS bytes,
+                s.content IS NOT DISTINCT FROM (r.result->'snapshots'->s.ordinal) AS matches_result,
+                CASE WHEN s.ordinal=0 THEN j.request_payload#>>'{frozen_input,previous,content_hash}'
+                     ELSE (SELECT previous.content_hash FROM theme_state_snapshot previous
+                           WHERE previous.run_id=r.id AND previous.ordinal=s.ordinal-1)
+                END AS previous_hash,
+                e.session_date,e.sealed AS episode_sealed,e.as_of AS episode_as_of,
+                e.policy_hash AS episode_policy_hash
+         FROM theme_state_run r
+         JOIN job j ON j.id=r.id
+         JOIN theme_state_snapshot s ON s.run_id=r.id AND s.as_of=r.last_as_of
+         JOIN episode_run e ON e.id=s.source_episode_run_id
+         WHERE r.id=$1",
+    )
+    .bind(reference.receipt.child_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| conflict("history_query_state"))?;
     let rules = StateRules::registered(&r.try_get::<String, _>("rule_version")?)?;
     charge(
         remaining,
@@ -166,7 +210,6 @@ async fn state_reference(
         || r.try_get::<String, _>("snapshot_episode")? != r.try_get::<String, _>("episode_id")?
         || r.try_get::<String, _>("rule_hash")? != view.context.rule_hashes.state
         || rules.content_hash()? != view.context.rule_hashes.state
-        || r.try_get::<String, _>("build_fingerprint")? != view.build_fingerprint
         || r.try_get::<Option<Uuid>, _>("prior_member_run_id")? != window.prior_member_run_id
         || r.try_get::<Option<Uuid>, _>("previous_run_id")?
             != window
@@ -239,8 +282,23 @@ pub(super) async fn day_detail(
 ) -> Result<HistoryDayDetail> {
     let context = &view.context;
     let index = selected_day(view, day)?;
-    let metadata = sqlx::query("SELECT octet_length(s.content::text)::bigint AS source_bytes,octet_length(p.content::text)::bigint AS plan_bytes,s.evidence_run_id,s.report_id,s.as_of,s.content_hash AS source_hash,p.content_hash AS plan_hash,p.episode_run_id,p.episode_hash,s.content IS NOT DISTINCT FROM (i.frozen_input->'days'->s.ordinal) AS matches_frozen FROM theme_history_source s JOIN theme_history_intent i ON i.job_id=s.job_id JOIN theme_history_day_plan p ON p.parent_id=s.job_id AND p.day_index=s.ordinal WHERE s.job_id=$1 AND s.ordinal=$2")
-    .bind(context.parent_id).bind(day as i32).fetch_optional(&mut **tx).await?.ok_or_else(|| conflict("history_query_day_detail"))?;
+    let metadata = sqlx::query(
+        "SELECT octet_length((j.request_payload#>'{frozen_input,days}'->$2)::text)::bigint AS source_bytes,
+                octet_length(p.content::text)::bigint AS plan_bytes,
+                j.request_payload->'source_hashes'->>$2 AS source_hash,
+                p.content_hash AS plan_hash,
+                p.artifact_id AS episode_run_id,
+                p.content->>'episode_hash' AS episode_hash
+         FROM job j
+         JOIN job_unit_receipt p
+           ON p.job_id=j.id AND p.unit_kind='history_day_plan' AND p.ordinal=$2
+         WHERE j.id=$1 AND j.kind='theme_history'",
+    )
+    .bind(context.parent_id)
+    .bind(day as i32)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| conflict("history_query_day_detail"))?;
     charge(
         remaining,
         metadata.try_get("source_bytes")?,
@@ -252,20 +310,32 @@ pub(super) async fn day_detail(
         HistoryRules::baseline().maximum_day_output_bytes * 2,
     )?;
     let result = day_result(tx, view, index, remaining).await?;
-    let row = sqlx::query("SELECT s.content AS source,p.content AS plan FROM theme_history_source s JOIN theme_history_day_plan p ON p.parent_id=s.job_id AND p.day_index=s.ordinal WHERE s.job_id=$1 AND s.ordinal=$2")
-    .bind(context.parent_id).bind(day as i32).fetch_one(&mut **tx).await?;
+    let row = sqlx::query(
+        "SELECT j.request_payload#>'{frozen_input,days}'->$2 AS source,
+                p.content AS plan
+         FROM job j
+         JOIN job_unit_receipt p
+           ON p.job_id=j.id AND p.unit_kind='history_day_plan' AND p.ordinal=$2
+         WHERE j.id=$1 AND j.kind='theme_history'",
+    )
+    .bind(context.parent_id)
+    .bind(day as i32)
+    .fetch_one(&mut **tx)
+    .await?;
     let source: HistoryDaySource = typed(row.try_get("source")?)?;
     let plan: HistoryDayPlan = typed(row.try_get("plan")?)?;
-    if source.evidence_run_id != metadata.try_get::<Uuid, _>("evidence_run_id")?
-        || source.report_id != metadata.try_get::<Uuid, _>("report_id")?
-        || source.as_of != metadata.try_get::<DateTime<Utc>, _>("as_of")?
-        || source.as_of != index.as_of
-        || !metadata.try_get::<bool, _>("matches_frozen")?
-        || metadata.try_get::<String, _>("source_hash")? != index.source_hash
+    if source.as_of != index.as_of
+        || metadata
+            .try_get::<Option<String>, _>("source_hash")?
+            .as_deref()
+            != Some(index.source_hash.as_str())
         || plan.content_hash != metadata.try_get::<String, _>("plan_hash")?
         || plan.content_hash != index.day_plan_hash
         || plan.episode_run_id != metadata.try_get::<Uuid, _>("episode_run_id")?
-        || plan.episode_hash != metadata.try_get::<String, _>("episode_hash")?
+        || Some(plan.episode_hash.as_str())
+            != metadata
+                .try_get::<Option<String>, _>("episode_hash")?
+                .as_deref()
         || plan.targets.retirements.len() != index.retirements
     {
         return Err(conflict("history_query_day_detail").into());

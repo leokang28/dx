@@ -1,4 +1,4 @@
-use super::{datasets::freeze, facts::PgStore};
+use super::facts::PgStore;
 use crate::{
     application::{
         direct_inputs::DirectInputRepository,
@@ -16,6 +16,7 @@ use crate::{
 };
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
+
 fn json<T: serde::Serialize>(v: &T) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(v)
         .map_err(|_| DomainError::invalid("json", "cannot encode market result"))?)
@@ -38,6 +39,7 @@ fn run(r: &PgRow) -> Result<MarketRun> {
         content_hash: r.try_get("content_hash")?,
     })
 }
+
 impl MarketRepository for PgStore {
     async fn seal_prepared_market(
         &self,
@@ -59,17 +61,47 @@ impl MarketRepository for PgStore {
         let rules = Frozen::new(r.rules.version.clone(), r.rules.clone())?;
         let returns = Frozen::new(r.return_policy.version.clone(), r.return_policy.clone())?;
         let calendar = Frozen::new(r.calendar.version.clone(), r.calendar.clone())?;
-        freeze(&mut tx, "m1_market_rules", &rules).await?;
-        freeze(&mut tx, "m1_return_policy", &returns).await?;
-        freeze(&mut tx, "m1_market_calendar", &calendar).await?;
-        let count:i64=sqlx::query_scalar("SELECT count(DISTINCT m.source_key->'key'->>'code') FROM direct_input_member m JOIN direct_input_unit u ON u.id=m.unit_id WHERE u.manifest_id=$1 AND u.state='sealed' AND m.source_key->>'kind'='market'").bind(input.id).fetch_one(&mut *tx).await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT m.source_key->'key'->>'code')
+             FROM direct_input_member m
+             JOIN direct_input_unit u ON u.id=m.unit_id
+             WHERE u.manifest_id=$1 AND u.state='sealed' AND m.source_key->>'kind'='market'",
+        )
+        .bind(input.id)
+        .fetch_one(&mut *tx)
+        .await?;
         if count > 10000 {
             return Err(
                 DomainError::new("capacity_exceeded", "market", "too many securities").into(),
             );
         }
-        sqlx::query("INSERT INTO market_discovery_run(id,intent_key,request_hash,input_manifest_id,session_date,as_of,mode,rule_version,rule_hash,return_version,return_hash,calendar_version,calendar_hash,numeric_environment,build_fingerprint,expected_securities) VALUES($1,$2,$3,$4,$5,$6,'exploratory',$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(intent_key) DO NOTHING")
-        .bind(Uuid::new_v4()).bind(&r.intent_key).bind(&hash).bind(input.id).bind(r.session_date).bind(r.as_of).bind(&rules.version).bind(&rules.hash).bind(&returns.version).bind(&returns.hash).bind(&calendar.version).bind(&calendar.hash).bind(&r.numeric_environment).bind(env!("DX_BUILD_FINGERPRINT")).bind(count as i32).execute(&mut *tx).await?;
+        let mode_val = json(&r.mode)?;
+        sqlx::query(
+            "INSERT INTO market_discovery_run(
+                id,intent_key,request_hash,input_manifest_id,session_date,as_of,mode,
+                rule_version,rule_hash,return_version,return_hash,calendar_version,calendar_hash,
+                numeric_environment,build_fingerprint,expected_securities
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ON CONFLICT(intent_key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&r.intent_key)
+        .bind(&hash)
+        .bind(input.id)
+        .bind(r.session_date)
+        .bind(r.as_of)
+        .bind(mode_val.as_str().unwrap())
+        .bind(&rules.version)
+        .bind(&rules.hash)
+        .bind(&returns.version)
+        .bind(&returns.hash)
+        .bind(&calendar.version)
+        .bind(&calendar.hash)
+        .bind(&r.numeric_environment)
+        .bind(env!("DX_BUILD_FINGERPRINT"))
+        .bind(count as i32)
+        .execute(&mut *tx)
+        .await?;
         let row = sqlx::query("SELECT * FROM market_discovery_run WHERE intent_key=$1")
             .bind(&r.intent_key)
             .fetch_one(&mut *tx)
@@ -131,7 +163,13 @@ impl MarketRepository for PgStore {
             .iter()
             .map(|f| f.security_id.clone())
             .collect::<Vec<_>>();
-        let rows=sqlx::query("SELECT security_id,content_hash FROM daily_security_feature WHERE run_id=$1 AND security_id=ANY($2)").bind(id).bind(codes).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT security_id,content_hash FROM daily_security_feature WHERE run_id=$1 AND security_id=ANY($2)",
+        )
+        .bind(id)
+        .bind(codes)
+        .fetch_all(&mut *tx)
+        .await?;
         let hashes = rows
             .iter()
             .map(|r| {
@@ -188,7 +226,16 @@ impl MarketRepository for PgStore {
                 .await?;
             let left = page.iter().map(|e| e.left.clone()).collect::<Vec<_>>();
             let right = page.iter().map(|e| e.right.clone()).collect::<Vec<_>>();
-            let hashes:Vec<String>=sqlx::query_scalar("SELECT e.content_hash FROM unnest($2::text[],$3::text[]) WITH ORDINALITY k(l,r,n) JOIN candidate_edge e ON e.run_id=$1 AND e.left_security=k.l AND e.right_security=k.r ORDER BY k.n").bind(id).bind(left).bind(right).fetch_all(&mut *tx).await?;
+            let hashes: Vec<String> = sqlx::query_scalar(
+                "SELECT e.content_hash FROM unnest($2::text[],$3::text[]) WITH ORDINALITY k(l,r,n)
+                 JOIN candidate_edge e ON e.run_id=$1 AND e.left_security=k.l AND e.right_security=k.r
+                 ORDER BY k.n",
+            )
+            .bind(id)
+            .bind(left)
+            .bind(right)
+            .fetch_all(&mut *tx)
+            .await?;
             if hashes != values.iter().map(|(_, _, h)| h.clone()).collect::<Vec<_>>() {
                 return Err(conflict("edge"));
             }
@@ -197,7 +244,19 @@ impl MarketRepository for PgStore {
         for g in &graph.groups {
             let mut tx = self.pool.begin().await?;
             let hash = content_hash(g)?;
-            sqlx::query("INSERT INTO candidate_group(run_id,id,status,expected_members,content,content_hash) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(id).bind(&g.id).bind(&g.status).bind(g.members.len() as i32).bind(json(g)?).bind(&hash).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO candidate_group(run_id,id,status,expected_members,members,content,content_hash)
+                 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(&g.id)
+            .bind(&g.status)
+            .bind(g.members.len() as i32)
+            .bind(&g.members)
+            .bind(json(g)?)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await?;
             let old: String = sqlx::query_scalar(
                 "SELECT content_hash FROM candidate_group WHERE run_id=$1 AND id=$2",
             )
@@ -208,7 +267,6 @@ impl MarketRepository for PgStore {
             if old != hash {
                 return Err(conflict("group"));
             }
-            sqlx::query("INSERT INTO candidate_member(run_id,group_id,security_id) SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING").bind(id).bind(&g.id).bind(&g.members).execute(&mut *tx).await?;
             tx.commit().await?;
         }
         Ok(())
@@ -232,10 +290,20 @@ impl MarketRepository for PgStore {
             .fetch_optional(&self.pool)
             .await?
             .ok_or(AppError::NotFound)?;
-        let values:Vec<serde_json::Value>=sqlx::query_scalar("SELECT content FROM daily_security_feature WHERE run_id=$1 ORDER BY security_id COLLATE \"C\"").bind(id).fetch_all(&self.pool).await?;
+        let values: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT content FROM daily_security_feature WHERE run_id=$1 ORDER BY security_id COLLATE \"C\"",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
         let mut features: serde_json::Value = row.try_get("feature_summary")?;
         features["features"] = json(&values)?;
-        let edges:Vec<serde_json::Value>=sqlx::query_scalar("SELECT content FROM candidate_edge WHERE run_id=$1 ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\"").bind(id).fetch_all(&self.pool).await?;
+        let edges: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT content FROM candidate_edge WHERE run_id=$1 ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\"",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
         let mut groups: Vec<CandidateGroup> = sqlx::query_scalar::<_, serde_json::Value>(
             "SELECT content FROM candidate_group WHERE run_id=$1",
         )
@@ -279,8 +347,18 @@ pub(crate) async fn seal_market_run_tx(
         }
         return Ok(());
     }
-    let features:Vec<String>=sqlx::query_scalar("SELECT content_hash FROM daily_security_feature WHERE run_id=$1 ORDER BY security_id COLLATE \"C\"").bind(id).fetch_all(&mut **tx).await?;
-    let edges:Vec<String>=sqlx::query_scalar("SELECT content_hash FROM candidate_edge WHERE run_id=$1 ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\"").bind(id).fetch_all(&mut **tx).await?;
+    let features: Vec<String> = sqlx::query_scalar(
+        "SELECT content_hash FROM daily_security_feature WHERE run_id=$1 ORDER BY security_id COLLATE \"C\"",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let edges: Vec<String> = sqlx::query_scalar(
+        "SELECT content_hash FROM candidate_edge WHERE run_id=$1 ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\"",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
     let groups: Vec<String> = sqlx::query_scalar(
         "SELECT content_hash FROM candidate_group WHERE run_id=$1 ORDER BY id COLLATE \"C\"",
     )
@@ -293,6 +371,20 @@ pub(crate) async fn seal_market_run_tx(
     {
         return Err(conflict("market_output"));
     }
-    sqlx::query("UPDATE market_discovery_run SET edge_count=$2,group_count=$3,feature_summary=$4,graph_summary=$5,capabilities=$6,content_hash=$7,sealed=true WHERE id=$1").bind(id).bind(edges.len() as i32).bind(groups.len() as i32).bind(json(&output.feature_summary)?).bind(json(&output.graph_summary)?).bind(json(&output.capabilities)?).bind(hash).execute(&mut **tx).await?;
+    sqlx::query(
+        "UPDATE market_discovery_run
+         SET edge_count=$2,group_count=$3,feature_summary=$4,graph_summary=$5,
+             capabilities=$6,content_hash=$7,sealed=true
+         WHERE id=$1",
+    )
+    .bind(id)
+    .bind(edges.len() as i32)
+    .bind(groups.len() as i32)
+    .bind(json(&output.feature_summary)?)
+    .bind(json(&output.graph_summary)?)
+    .bind(json(&output.capabilities)?)
+    .bind(hash)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }

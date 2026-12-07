@@ -457,54 +457,64 @@ fn groups(
     Ok(output.into_values().collect())
 }
 fn bridge_count(members: &[String], edges: &[&CandidateEdge]) -> usize {
-    struct Search {
-        adj: Vec<Vec<usize>>,
-        entered: Vec<usize>,
-        low: Vec<usize>,
-        clock: usize,
-        bridges: usize,
-    }
-    impl Search {
-        fn visit(&mut self, v: usize, parent: usize) {
-            self.clock += 1;
-            self.entered[v] = self.clock;
-            self.low[v] = self.clock;
-            for next in self.adj[v].clone() {
-                if next == parent {
-                    continue;
-                }
-                if self.entered[next] == 0 {
-                    self.visit(next, v);
-                    self.low[v] = self.low[v].min(self.low[next]);
-                    if self.low[next] > self.entered[v] {
-                        self.bridges += 1;
-                    }
-                } else {
-                    self.low[v] = self.low[v].min(self.entered[next]);
-                }
-            }
-        }
+    if members.is_empty() {
+        return 0;
     }
     let ids = members
         .iter()
         .enumerate()
         .map(|(i, s)| (s, i))
         .collect::<BTreeMap<_, _>>();
-    let mut s = Search {
-        adj: vec![vec![]; members.len()],
-        entered: vec![0; members.len()],
-        low: vec![0; members.len()],
-        clock: 0,
-        bridges: 0,
-    };
+    let mut adj = vec![vec![]; members.len()];
     for e in edges {
         let a = ids[&e.left];
         let b = ids[&e.right];
-        s.adj[a].push(b);
-        s.adj[b].push(a);
+        adj[a].push(b);
+        adj[b].push(a);
     }
-    s.visit(0, usize::MAX);
-    s.bridges
+    let mut entered = vec![0usize; members.len()];
+    let mut low = vec![0usize; members.len()];
+    let mut clock = 0usize;
+    let mut bridges = 0usize;
+    // Iterative Tarjan DFS prevents stack overflow on deep chain graphs.
+    let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+    for root in 0..members.len() {
+        if entered[root] != 0 {
+            continue;
+        }
+        clock += 1;
+        entered[root] = clock;
+        low[root] = clock;
+        stack.push((root, usize::MAX, 0));
+        while let Some((v, parent, idx)) = stack.last_mut() {
+            let v = *v;
+            let parent = *parent;
+            if *idx < adj[v].len() {
+                let next = adj[v][*idx];
+                *idx += 1;
+                if next == parent {
+                    continue;
+                }
+                if entered[next] == 0 {
+                    clock += 1;
+                    entered[next] = clock;
+                    low[next] = clock;
+                    stack.push((next, v, 0));
+                } else {
+                    low[v] = low[v].min(entered[next]);
+                }
+            } else {
+                stack.pop();
+                if parent != usize::MAX {
+                    low[parent] = low[parent].min(low[v]);
+                    if low[v] > entered[parent] {
+                        bridges += 1;
+                    }
+                }
+            }
+        }
+    }
+    bridges
 }
 
 #[cfg(test)]
@@ -800,5 +810,23 @@ mod tests {
         assert_eq!(null.null.completed, 0);
         assert_eq!(null.null.pair_comparisons, 4096);
         assert!(null.edges.iter().all(|e| e.max_statistic_tail.is_none()));
+    }
+    #[test]
+    fn iterative_bridge_count_handles_deep_chain_without_stack_overflow() {
+        let n = 2500;
+        let members: Vec<String> = (0..n).map(|i| format!("{i:06}.SZ")).collect();
+        let owned: Vec<CandidateEdge> = (0..n - 1)
+            .map(|i| CandidateEdge {
+                left: members[i].clone(),
+                right: members[i + 1].clone(),
+                correlation: "0.9".into(),
+                common_observations: 20,
+                threshold_status: "above_cutoff".into(),
+                max_statistic_tail: None,
+                status: "unvalidated_candidate".into(),
+            })
+            .collect();
+        let refs: Vec<&CandidateEdge> = owned.iter().collect();
+        assert_eq!(bridge_count(&members, &refs), n - 1);
     }
 }

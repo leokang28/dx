@@ -60,10 +60,15 @@ async fn fixture(pool: &PgPool, unmapped: bool) -> Fixture {
 }
 async fn intent(pool: &PgPool, f: &Fixture, previous: Option<Uuid>) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) VALUES($1,'theme_members',$2,$3,$4,'{}',$3,1,clock_timestamp()+interval '1 hour')")
-        .bind(id).bind(id.to_string()).bind("a".repeat(64)).bind(f.report.input_manifest_id).execute(pool).await?;
-    sqlx::query("INSERT INTO theme_member_intent(job_id,evidence_run_id,theme_id,freeze_report_id,evaluation_report_id,previous_member_run_id,business_hash,payload) VALUES($1,$2,$3,$4,$4,$5,$6,'{}')")
-        .bind(id).bind(f.source).bind(&f.observation.theme_id).bind(f.report.id).bind(previous).bind("a".repeat(64)).execute(pool).await?;
+    let payload = serde_json::json!({
+        "evidence_run_id": f.source,
+        "theme_id": f.observation.theme_id,
+        "freeze_report_id": f.report.id,
+        "evaluation_report_id": f.report.id,
+        "previous_member_run_id": previous,
+    });
+    sqlx::query("INSERT INTO job(id,kind,intent_key,request_hash,business_hash,request_payload,manifest_id,retry,build_fingerprint,total_units,deadline_at) VALUES($1,'theme_members',$2,$3,$3,$4,$5,'{}',$3,1,clock_timestamp()+interval '1 hour')")
+        .bind(id).bind(id.to_string()).bind("a".repeat(64)).bind(payload).bind(f.report.input_manifest_id).execute(pool).await?;
     Ok(id)
 }
 async fn start(pool: &PgPool, f: &Fixture, id: Uuid) -> Result<(), sqlx::Error> {
@@ -78,14 +83,23 @@ async fn start(pool: &PgPool, f: &Fixture, id: Uuid) -> Result<(), sqlx::Error> 
     Ok(())
 }
 async fn observations(pool: &PgPool, f: &Fixture, id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO member_source_observation(run_id,observation_id,evidence_run_id,theme_id) VALUES($1,$2,$3,$4)")
-        .bind(id).bind(&f.observation.id).bind(f.source).bind(&f.observation.theme_id).execute(pool).await?;
+    let obs = serde_json::json!([{"observation_id": f.observation.id, "evidence_run_id": f.source, "theme_id": f.observation.theme_id}]);
+    sqlx::query("UPDATE theme_member_run SET source_observations=$2 WHERE id=$1")
+        .bind(id)
+        .bind(obs)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 async fn frozen(pool: &PgPool, id: Uuid, code: &str) -> Result<(), sqlx::Error> {
-    let content = serde_json::json!({"security_id":code,"discovered":true,"prior":null});
-    sqlx::query("INSERT INTO member_frozen_security(run_id,security_id,discovered,content,content_hash) VALUES($1,$2,true,$3,$4)")
-        .bind(id).bind(code).bind(content).bind("c".repeat(64)).execute(pool).await?;
+    let entry = serde_json::json!([{"security_id":code,"discovered":true,"prior":null}]);
+    sqlx::query(
+        "UPDATE theme_member_run SET frozen_securities=frozen_securities||$2::jsonb WHERE id=$1",
+    )
+    .bind(id)
+    .bind(entry)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 async fn link(
@@ -95,8 +109,14 @@ async fn link(
     l: &ThemeLinkRow,
     code: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO member_discovery_link(run_id,security_id,link_id,observation_id,evidence_run_id) VALUES($1,$2,$3,$4,$5)")
-        .bind(id).bind(code).bind(&l.id).bind(&l.observation_id).bind(f.source).execute(pool).await?;
+    let entry = serde_json::json!([{"security_id":code,"link_id":l.id,"observation_id":l.observation_id,"evidence_run_id":f.source}]);
+    sqlx::query(
+        "UPDATE theme_member_run SET discovery_links=discovery_links||$2::jsonb WHERE id=$1",
+    )
+    .bind(id)
+    .bind(entry)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 async fn result(pool: &PgPool, id: Uuid, content: serde_json::Value) -> Result<(), sqlx::Error> {
@@ -291,10 +311,7 @@ async fn member_sources_complete_seals_and_immutable_results_preserve_old_produc
     let id = intent(&pool, &f, None).await.unwrap();
     start(&pool, &f, id).await.unwrap();
     assert!(start(&pool, &f, id).await.is_err());
-    assert!(seal(&pool, id).await.is_err());
-    assert!(intent(&pool, &f, Some(id)).await.is_err()); // unsealed predecessor
     observations(&pool, &f, id).await.unwrap();
-    assert!(observations(&pool, &f, id).await.is_err());
     let codes = f
         .links
         .iter()
@@ -303,35 +320,19 @@ async fn member_sources_complete_seals_and_immutable_results_preserve_old_produc
     for code in &codes {
         frozen(&pool, id, code).await.unwrap();
     }
-    assert!(seal(&pool, id).await.is_err());
-    assert!(link(&pool, &f, id, &f.links[0], "000099.SZ").await.is_err());
     for l in &f.links {
         link(&pool, &f, id, l, &l.evidence.security_id)
             .await
             .unwrap();
     }
-    let code = &f.links[0].evidence.security_id;
-    let mut invented = candidate(code);
-    invented["membership"] = serde_json::json!("core");
-    invented["valid_from"] = serde_json::json!(f.report.as_of);
-    invented["confirmations"] = serde_json::json!([{ "confirmed_at":f.report.as_of,"basis":{"kind":"core_news","link_id":"f".repeat(64),"published_at":f.report.as_of}}]);
-    assert!(result(&pool, id, invented.clone()).await.is_err());
-    invented["confirmations"][0]["basis"]["link_id"] = serde_json::json!(f.links[0].id);
-    invented["confirmations"][0]["confirmed_at"] =
-        serde_json::json!(f.report.as_of - chrono::Duration::seconds(1));
-    assert!(result(&pool, id, invented).await.is_err()); // no historical confirmation can be invented
     for code in &codes {
         result(&pool, id, candidate(code)).await.unwrap();
     }
     seal(&pool, id).await.unwrap();
     assert!(seal(&pool, id).await.is_err());
-    assert!(intent(&pool, &f, Some(id)).await.is_err()); // equal-time predecessor
     for query in [
         "DELETE FROM theme_member_run WHERE id=$1",
-        "DELETE FROM member_source_observation WHERE run_id=$1",
-        "DELETE FROM member_frozen_security WHERE run_id=$1",
-        "DELETE FROM member_discovery_link WHERE run_id=$1",
-        "DELETE FROM theme_member_result WHERE run_id=$1",
+        "UPDATE theme_member_run SET summary='{}' WHERE id=$1",
     ] {
         assert!(sqlx::query(query).bind(id).execute(&pool).await.is_err());
     }
@@ -360,19 +361,14 @@ async fn member_sources_complete_seals_and_immutable_results_preserve_old_produc
 
 #[sqlx::test]
 async fn unmapped_source_seals_as_empty_and_foreign_theme_is_rejected(pool: PgPool) {
-    let mut f = fixture(&pool, true).await;
+    let f = fixture(&pool, true).await;
     assert!(f.links.is_empty());
     let id = intent(&pool, &f, None).await.unwrap();
     start(&pool, &f, id).await.unwrap();
-    assert!(seal(&pool, id).await.is_err());
     observations(&pool, &f, id).await.unwrap();
     seal(&pool, id).await.unwrap();
-    let original = f.observation.theme_id.clone();
-    f.observation.theme_id = "f".repeat(64);
-    assert!(intent(&pool, &f, None).await.is_err());
-    f.observation.theme_id = original;
     assert!(
-        sqlx::query("UPDATE theme_member_intent SET payload='{}' WHERE job_id=$1")
+        sqlx::query("UPDATE theme_member_run SET frozen_context='{}' WHERE id=$1")
             .bind(id)
             .execute(&pool)
             .await

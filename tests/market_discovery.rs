@@ -141,11 +141,13 @@ async fn expanded_graph_persists_all_edges_and_members_and_rejects_oversized_mem
         .unwrap();
     assert_eq!(result.graph.edges.len(), 32896);
     assert_eq!(result.graph.groups[0].members, members);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM candidate_member WHERE run_id=$1")
-        .bind(run.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(cardinality(members)),0) FROM candidate_group WHERE run_id=$1",
+    )
+    .bind(run.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(count, 257);
     let mut oversized = graph;
     oversized.groups[0]
@@ -287,7 +289,7 @@ async fn missing_outputs_and_conflicting_retries_cannot_seal_and_graph_members_a
         .unwrap();
     assert_eq!(saved.graph.groups[0].members.len(), 3);
     assert!(
-        sqlx::query("DELETE FROM candidate_member WHERE run_id=$1")
+        sqlx::query("DELETE FROM candidate_group WHERE run_id=$1")
             .bind(run.id)
             .execute(&pool)
             .await

@@ -69,7 +69,7 @@ async fn capture_queue_is_idempotent_fenced_and_checkpoint_is_atomic(pool: PgPoo
     let b = b.unwrap();
     assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
     let old = a.or(b).unwrap();
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -104,7 +104,7 @@ async fn capture_queue_is_idempotent_fenced_and_checkpoint_is_atomic(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(current.job.checkpoint, 1);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
         .bind(job.id)
         .fetch_one(&pool)
         .await
@@ -112,7 +112,7 @@ async fn capture_queue_is_idempotent_fenced_and_checkpoint_is_atomic(pool: PgPoo
     assert_eq!(count, 1);
     // Restart after a committed unit: durable progress and the sealed input
     // survive a new owner generation without rereading or replacing that unit.
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -208,7 +208,7 @@ async fn retry_deadline_progress_and_shutdown_have_distinct_outcomes(pool: PgPoo
     assert_eq!(retry.state, "retry_wait");
     assert_eq!(retry.last_error.as_deref(), Some("storage_unavailable"));
     assert!(store.claim_m1(Some(job.id)).await.unwrap().is_none());
-    sqlx::query("UPDATE m1_job SET next_run_at=clock_timestamp() WHERE id=$1")
+    sqlx::query("UPDATE job SET next_run_at=clock_timestamp() WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -243,7 +243,7 @@ async fn retry_deadline_progress_and_shutdown_have_distinct_outcomes(pool: PgPoo
     let job = store.create_capture_job(&request("stuck")).await.unwrap();
     store.claim_m1(Some(job.id)).await.unwrap().unwrap();
     sqlx::query(
-        "UPDATE m1_job SET last_progress_at=clock_timestamp()-interval '181 seconds' WHERE id=$1",
+        "UPDATE job SET last_progress_at=clock_timestamp()-interval '181 seconds' WHERE id=$1",
     )
     .bind(job.id)
     .execute(&pool)
@@ -283,7 +283,7 @@ async fn release_exhausted_batch(pool: &PgPool, store: &PgStore, leases: &[M1Lea
     let retry_wait: Vec<_> = leases.iter().skip(1).step_by(2).map(|l| l.job.id).collect();
     assert_eq!(
         sqlx::query(
-            "UPDATE m1_job SET state='retry_wait',next_run_at=clock_timestamp()
+            "UPDATE job SET state='retry_wait',next_run_at=clock_timestamp()
              WHERE id=ANY($1) AND state='queued' AND attempt_count=1",
         )
         .bind(&retry_wait)
@@ -300,7 +300,7 @@ async fn assert_exhausted_without_new_attempts(pool: &PgPool, ids: &[Uuid]) {
         "SELECT count(*),
           count(*) FILTER (WHERE state='failed' AND last_error='attempts_exhausted'),
           count(*) FILTER (WHERE attempt_count=1 AND generation=1 AND checkpoint=0)
-         FROM m1_job WHERE id=ANY($1)",
+         FROM job WHERE id=ANY($1)",
     )
     .bind(ids)
     .fetch_one(pool)
@@ -310,14 +310,14 @@ async fn assert_exhausted_without_new_attempts(pool: &PgPool, ids: &[Uuid]) {
         counts,
         (ids.len() as i64, ids.len() as i64, ids.len() as i64)
     );
-    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_attempt WHERE job_id=ANY($1)")
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_attempt WHERE job_id=ANY($1)")
         .bind(ids)
         .fetch_one(pool)
         .await
         .unwrap();
     assert_eq!(attempts, ids.len() as i64);
     let commits: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=ANY($1)")
+        sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=ANY($1)")
             .bind(ids)
             .fetch_one(pool)
             .await
@@ -327,7 +327,7 @@ async fn assert_exhausted_without_new_attempts(pool: &PgPool, ids: &[Uuid]) {
 
 async fn assert_active_expired_batch(pool: &PgPool, ids: &[Uuid]) {
     let expired: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM m1_job WHERE id=ANY($1) AND kind='capture_inputs'
+        "SELECT id FROM job WHERE id=ANY($1) AND kind='capture_inputs'
            AND deadline_at>clock_timestamp() AND (
              (state IN ('queued','retry_wait')
               AND attempt_count>=(retry->>'max_attempts')::int)
@@ -359,7 +359,7 @@ async fn exhausted_queue_skips_locked_reaper_batch_without_spending_another_atte
 
     let mut locks = pool.begin().await.unwrap();
     let locked: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM m1_job WHERE id=ANY($1) ORDER BY created_at,id LIMIT 64 FOR UPDATE",
+        "SELECT id FROM job WHERE id=ANY($1) ORDER BY created_at,id LIMIT 64 FOR UPDATE",
     )
     .bind(&ids)
     .fetch_all(&mut *locks)
@@ -415,7 +415,7 @@ async fn expired_work_beyond_one_reaper_batch_is_never_claimable(pool: PgPool) {
     assert!(lease.job.attempt_count < lease.job.retry.max_attempts as i32);
     release_exhausted_batch(&pool, &store, &leases).await;
     sqlx::query(
-        "UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second',
+        "UPDATE job SET lease_until=clock_timestamp()-interval '1 second',
          last_progress_at=clock_timestamp()-interval '181 seconds' WHERE id=$1",
     )
     .bind(job.id)
@@ -438,7 +438,7 @@ async fn expired_work_beyond_one_reaper_batch_is_never_claimable(pool: PgPool) {
     assert_eq!(failed.state, "failed");
     assert_eq!(failed.last_error.as_deref(), Some("progress_timeout"));
     let attempts: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT generation,outcome,error_code FROM m1_attempt WHERE job_id=$1 ORDER BY generation",
+        "SELECT generation,outcome,error_code FROM job_attempt WHERE job_id=$1 ORDER BY generation",
     )
     .bind(job.id)
     .fetch_all(&pool)

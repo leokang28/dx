@@ -543,22 +543,19 @@ async fn history_query_rejects_mixed_context_cursor_bounds_and_missing_coordinat
 
 async fn overwrite_window(pool: &PgPool, run: Uuid, content: &serde_json::Value, hash: &str) {
     // Corruption is deliberately injected only into this synthetic sqlx database.
-    // Production immutability and hash checks remain enabled and unchanged.
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
+    assert_eq!(
+        sqlx::query(
+            "UPDATE outcome_window SET content=$2,content_hash=$3 WHERE run_id=$1 AND ordinal=0"
+        )
+        .bind(run)
+        .bind(content)
+        .bind(hash)
+        .execute(pool)
         .await
-        .unwrap();
-    assert_eq!(sqlx::query("UPDATE theme_outcome_window SET content=$2,content_hash=$3 WHERE run_id=$1 AND ordinal=0").bind(run).bind(content).bind(hash).execute(&mut *tx).await.unwrap().rows_affected(), 1);
-    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+        .unwrap()
+        .rows_affected(),
+        1
+    );
 }
 
 #[sqlx::test]
@@ -593,14 +590,14 @@ async fn history_query_single_connection_rejects_rehashed_window_and_missing_pub
     };
     let run = reference.receipt.child_id;
     let (original, hash): (serde_json::Value, String) = sqlx::query_as(
-        "SELECT content,content_hash FROM theme_outcome_window WHERE run_id=$1 AND ordinal=0",
+        "SELECT content,content_hash FROM outcome_window WHERE run_id=$1 AND ordinal=0",
     )
     .bind(run)
     .fetch_one(&single)
     .await
     .unwrap();
     let sealed: serde_json::Value =
-        sqlx::query_scalar("SELECT result FROM theme_outcome_run WHERE id=$1")
+        sqlx::query_scalar("SELECT result FROM outcome_run WHERE id=$1")
             .bind(run)
             .fetch_one(&single)
             .await
@@ -621,13 +618,11 @@ async fn history_query_single_connection_rejects_rehashed_window_and_missing_pub
     )
     .await;
     assert_eq!(
-        sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT result FROM theme_outcome_run WHERE id=$1"
-        )
-        .bind(run)
-        .fetch_one(&single)
-        .await
-        .unwrap(),
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT result FROM outcome_run WHERE id=$1")
+            .bind(run)
+            .fetch_one(&single)
+            .await
+            .unwrap(),
         sealed
     );
     assert_eq!(
@@ -641,53 +636,37 @@ async fn history_query_single_connection_rejects_rehashed_window_and_missing_pub
         bytes(&page)
     );
 
-    let mut tx = single.begin().await.unwrap();
-    sqlx::query("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
     assert_eq!(
-        sqlx::query("DELETE FROM theme_outcome_window WHERE run_id=$1 AND ordinal=3")
+        sqlx::query("DELETE FROM outcome_window WHERE run_id=$1 AND ordinal=3")
             .bind(run)
-            .execute(&mut *tx)
+            .execute(&single)
             .await
             .unwrap()
             .rows_affected(),
         1
     );
-    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     domain(
         store.history_page(&query).await.unwrap_err(),
         "context_conflict",
         "history_outcome_window_inventory",
     );
     let mut tx = single.begin().await.unwrap();
-    sqlx::query("ALTER TABLE theme_history_day DISABLE TRIGGER USER")
+    sqlx::query("ALTER TABLE job_unit_receipt DISABLE TRIGGER USER")
         .execute(&mut *tx)
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query("DELETE FROM theme_history_day WHERE parent_id=$1 AND day_index=0")
-            .bind(parent)
-            .execute(&mut *tx)
-            .await
-            .unwrap()
-            .rows_affected(),
-        1
-    );
-    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+        sqlx::query(
+            "DELETE FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day' AND ordinal=0"
+        )
+        .bind(parent)
         .execute(&mut *tx)
         .await
-        .unwrap();
-    sqlx::query("ALTER TABLE theme_history_day ENABLE TRIGGER USER")
+        .unwrap()
+        .rows_affected(),
+        1
+    );
+    sqlx::query("ALTER TABLE job_unit_receipt ENABLE TRIGGER USER")
         .execute(&mut *tx)
         .await
         .unwrap();

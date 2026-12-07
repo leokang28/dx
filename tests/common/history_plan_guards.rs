@@ -122,9 +122,9 @@ impl Fixture {
 
 async fn counts(pool: &PgPool, parent: Uuid) -> (i64, i64, i64) {
     sqlx::query_as(
-        "SELECT (SELECT count(*) FROM theme_history_work WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_micro_receipt WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_day WHERE parent_id=$1)",
+        "SELECT (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work'),
+                (SELECT (progress_state#>>'{cursor,micro_steps}')::bigint FROM job WHERE id=$1),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day')",
     )
     .bind(parent)
     .fetch_one(pool)

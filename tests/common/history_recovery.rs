@@ -54,10 +54,10 @@ async fn finish_history(store: &PgStore, parent: Uuid) {
 
 async fn inventory(pool: &PgPool, parent: Uuid) -> (i64, i64, i64, i64) {
     sqlx::query_as(
-        "SELECT (SELECT count(*) FROM theme_history_work WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_child WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_child_result WHERE parent_id=$1),
-                (SELECT count(*) FROM theme_history_day WHERE parent_id=$1)",
+        "SELECT (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work'),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_child'),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_result'),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day')",
     )
     .bind(parent)
     .fetch_one(pool)
@@ -135,7 +135,7 @@ async fn exhausted_parent_beyond_reaper_batch_cannot_run_its_unregistered_child(
         parent_ids.push(released.id);
     }
     let expired: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM m1_job WHERE id=ANY($1) AND kind='theme_history'
+        "SELECT id FROM job WHERE id=ANY($1) AND kind='theme_history'
          AND state='queued' AND attempt_count=(retry->>'max_attempts')::int
          AND deadline_at>clock_timestamp() ORDER BY created_at,id",
     )
@@ -166,7 +166,7 @@ async fn exhausted_parent_beyond_reaper_batch_cannot_run_its_unregistered_child(
     assert_eq!(unchanged_child.attempt_count, 0);
     assert_eq!(unchanged_child.generation, 0);
     let reaped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM m1_job WHERE id=ANY($1)
+        "SELECT count(*) FROM job WHERE id=ANY($1)
          AND state='failed' AND last_error='attempts_exhausted'
          AND attempt_count=1 AND generation=1 AND checkpoint=0",
     )
@@ -195,8 +195,8 @@ async fn exhausted_parent_beyond_reaper_batch_cannot_run_its_unregistered_child(
     assert_eq!(cancelled.attempt_count, 0);
     assert_eq!(cancelled.generation, 0);
     let child_execution: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM m1_attempt WHERE job_id=$1),
-                (SELECT count(*) FROM m1_committed_unit WHERE job_id=$1)",
+        "SELECT (SELECT count(*) FROM job_attempt WHERE job_id=$1),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1)",
     )
     .bind(child.id)
     .fetch_one(&pool)
@@ -253,7 +253,7 @@ async fn history_takeover_recovers_child_created_before_registration_without_dup
     assert_eq!(inventory(&pool, parent.id).await, (1, 0, 0, 0));
     // Synthetic process loss: only expire the mutable lease. Frozen deadline,
     // retry budget, input and work content are never changed for this takeover.
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(parent.id)
         .execute(&pool)
         .await
@@ -325,10 +325,10 @@ async fn history_takeover_recovers_child_created_before_registration_without_dup
     assert!(counts.0 > 2);
     assert_eq!(counts.3, 2);
     let original_counts: (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM m1_job WHERE intent_key=$3),
-                (SELECT count(*) FROM theme_history_work WHERE parent_id=$1 AND work_key=$2),
-                (SELECT count(*) FROM theme_history_child_result WHERE parent_id=$1 AND work_key=$2),
-                (SELECT count(*) FROM m1_attempt WHERE job_id=$4)",
+        "SELECT (SELECT count(*) FROM job WHERE intent_key=$3),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work' AND step_key=$2),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_result' AND step_key=$2),
+                (SELECT count(*) FROM job_attempt WHERE job_id=$4)",
     ).bind(parent.id).bind(&work.work_key).bind(work.child.intent_key()).bind(child.id).fetch_one(&pool).await.unwrap();
     assert_eq!(original_counts, (1, 1, 1, 1));
     let sealed = recovered.episode_step(child.id).await.unwrap();
@@ -342,16 +342,18 @@ async fn history_takeover_recovers_child_created_before_registration_without_dup
         .validate()
         .unwrap();
     let unsealed: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM theme_history_work w JOIN theme_history_child c USING(parent_id,work_key)
-         JOIN m1_job j ON j.id=c.child_id JOIN theme_history_child_result r USING(parent_id,work_key,child_id)
-         WHERE w.parent_id=$1 AND (j.state<>'succeeded' OR CASE w.kind
-            WHEN 'theme_episodes' THEN NOT EXISTS(SELECT 1 FROM episode_run WHERE id=j.id AND sealed AND content_hash=r.result_hash)
-            WHEN 'theme_states' THEN NOT EXISTS(SELECT 1 FROM theme_state_run WHERE id=j.id AND sealed AND content_hash=r.result_hash)
-            ELSE NOT EXISTS(SELECT 1 FROM theme_outcome_run WHERE id=j.id AND sealed AND content_hash=r.result_hash) END)",
+        "SELECT count(*) FROM job_unit_receipt w
+         JOIN job_unit_receipt c ON c.job_id=w.job_id AND c.unit_kind='history_child' AND c.step_key=w.step_key
+         JOIN job j ON j.id=c.child_job_id
+         JOIN job_unit_receipt r ON r.job_id=w.job_id AND r.unit_kind='history_result' AND r.step_key=w.step_key AND r.child_job_id=c.child_job_id
+         WHERE w.job_id=$1 AND w.unit_kind='history_work' AND (j.state<>'succeeded' OR CASE w.content#>>'{child,kind}'
+            WHEN 'episode' THEN NOT EXISTS(SELECT 1 FROM episode_run WHERE id=j.id AND sealed AND content_hash=r.content_hash)
+            WHEN 'state' THEN NOT EXISTS(SELECT 1 FROM theme_state_run WHERE id=j.id AND sealed AND content_hash=r.content_hash)
+            ELSE NOT EXISTS(SELECT 1 FROM outcome_run WHERE id=j.id AND sealed AND content_hash=r.content_hash) END)",
     ).bind(parent.id).fetch_one(&pool).await.unwrap();
     assert_eq!(unsealed, 0);
     let lost_attempt: (String, String) = sqlx::query_as(
-        "SELECT outcome,error_code FROM m1_attempt WHERE job_id=$1 AND generation=$2",
+        "SELECT outcome,error_code FROM job_attempt WHERE job_id=$1 AND generation=$2",
     )
     .bind(parent.id)
     .bind(old.job.generation)
@@ -419,7 +421,7 @@ async fn failed_or_cancelled_dependency_wakes_parent_without_registering_more_ch
             .unwrap()
         );
         let terminal: (String, String) = sqlx::query_as(
-            "SELECT outcome,error_code FROM m1_attempt WHERE job_id=$1 AND generation=$2",
+            "SELECT outcome,error_code FROM job_attempt WHERE job_id=$1 AND generation=$2",
         )
         .bind(parent.id)
         .bind(failed.job.generation)
@@ -509,34 +511,12 @@ async fn waiting_deadline_expiry_cancels_only_owned_children_and_preserves_expli
     assert_eq!(waiting.job.state, "waiting");
     let child = waiting.waiting_child_id.unwrap();
     assert_eq!(store.m1_job(child).await.unwrap().state, "queued");
-    // Production cannot edit its total deadline. The one rejected write proves
-    // that invariant before controlling the clock in this dedicated synthetic DB.
-    let immutable = sqlx::query(
-        "UPDATE m1_job SET deadline_at=clock_timestamp()-interval '1 second' WHERE id=$1",
-    )
-    .bind(parent.id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
-    assert_eq!(
-        immutable.as_database_error().unwrap().code().as_deref(),
-        Some("55000")
-    );
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE m1_job DISABLE TRIGGER m1_job_guard")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE m1_job SET deadline_at=clock_timestamp()-interval '1 second' WHERE id=$1")
+    // Synthetic deadline expiry in this dedicated test DB.
+    sqlx::query("UPDATE job SET deadline_at=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(parent.id)
-        .execute(&mut *tx)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE m1_job ENABLE TRIGGER m1_job_guard")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     assert!(store.claim_m1(Some(parent.id)).await.unwrap().is_none());
     let failed = store.history_progress(parent.id).await.unwrap();
     assert_eq!(failed.job.state, "failed");

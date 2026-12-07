@@ -75,6 +75,21 @@ fn complete_activity_residual_and_turnover_have_distinct_values_and_time_evidenc
             .contains(&"exploratory_not_research_eligible".into())
     );
     assert_eq!(frames[10].mean_residual.value.as_deref(), Some("0.01"));
+
+    // Large A-share theme turnover (>150B CNY total) must not overflow HHI Decimal math.
+    let mut big = fixture();
+    for obs in &mut big.days[0].observations {
+        obs.quote.as_mut().unwrap().amount_cny = "50000000000".into();
+    }
+    let big_frames = calculate(&big);
+    assert_eq!(
+        big_frames[0].liquidity_amount_cny.value.as_deref(),
+        Some("150000000000")
+    );
+    assert_eq!(
+        big_frames[0].activity_hhi.value.as_deref(),
+        Some("0.333333333333")
+    );
 }
 
 #[test]

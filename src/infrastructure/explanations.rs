@@ -211,8 +211,21 @@ impl ExplanationRepository for PgStore {
                 discovery,
             });
         }
-        let market_valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode='exploratory' AND content_hash=$5)")
-            .bind(report.market_run_id).bind(report.input_manifest_id).bind(report.as_of).bind(report.session_date).bind(&report.summary.market_content_hash).fetch_one(&mut *tx).await?;
+        let mode_str = serde_json::to_value(report.mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let market_valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode=$5 AND content_hash=$6)",
+        )
+        .bind(report.market_run_id)
+        .bind(report.input_manifest_id)
+        .bind(report.as_of)
+        .bind(report.session_date)
+        .bind(&mode_str)
+        .bind(&report.summary.market_content_hash)
+        .fetch_one(&mut *tx)
+        .await?;
         if !market_valid {
             return Err(conflict("market_run"));
         }

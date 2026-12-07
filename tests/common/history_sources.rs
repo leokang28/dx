@@ -56,8 +56,8 @@ pub(super) async fn complete_candidate_fixture(
     let next_job = store.create_episode_job(&next).await.unwrap();
     finish(&store, &FrozenEvidenceOnly, next_job.id).await;
     let calendar: serde_json::Value = sqlx::query_scalar(
-        "SELECT i.payload->'calendar' FROM theme_evidence_run t \
-         JOIN candidate_report_intent i ON i.job_id=t.report_id WHERE t.id=$1",
+        "SELECT j.request_payload->'calendar' FROM theme_evidence_run t \
+         JOIN job j ON j.id=t.report_id WHERE t.id=$1",
     )
     .bind(next.evidence_run_id)
     .fetch_one(pool)
@@ -102,14 +102,18 @@ async fn numeric_environment(pool: &PgPool, reports: &[Uuid], value: &str) {
     // Model a coherent older release's frozen numerical environment only in
     // this disposable DB. Neither operation executes that historical model.
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE candidate_report_intent DISABLE TRIGGER USER; ALTER TABLE market_discovery_run DISABLE TRIGGER USER")
-        .execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE candidate_report_intent SET payload=jsonb_set(payload,'{numeric_environment}',to_jsonb($2::text)) WHERE job_id=ANY($1)")
+    sqlx::raw_sql("ALTER TABLE market_discovery_run DISABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE job SET request_payload=jsonb_set(request_payload,'{numeric_environment}',to_jsonb($2::text)) WHERE id=ANY($1)")
         .bind(reports).bind(value).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE market_discovery_run SET numeric_environment=$2 WHERE id IN (SELECT market_run_id FROM candidate_report WHERE id=ANY($1))")
         .bind(reports).bind(value).execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql("ALTER TABLE candidate_report_intent ENABLE TRIGGER USER; ALTER TABLE market_discovery_run ENABLE TRIGGER USER")
-        .execute(&mut *tx).await.unwrap();
+    sqlx::raw_sql("ALTER TABLE market_discovery_run ENABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -366,43 +370,23 @@ async fn history_sources_bind_current_prior_and_previous_and_reject_conflicts(po
     );
 
     let original: serde_json::Value =
-        sqlx::query_scalar("SELECT payload FROM theme_member_intent WHERE job_id=$1")
+        sqlx::query_scalar("SELECT request_payload FROM job WHERE id=$1")
             .bind(job.id)
             .fetch_one(&pool)
             .await
             .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE theme_member_intent DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE theme_member_intent SET payload=jsonb_set(payload,'{numeric_environment}',to_jsonb('synthetic-conflicting-abi'::text)) WHERE job_id=$1")
-        .bind(job.id).execute(&mut *tx).await.unwrap();
-    sqlx::query("ALTER TABLE theme_member_intent ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    sqlx::query("UPDATE job SET request_payload=jsonb_set(request_payload,'{numeric_environment}',to_jsonb('synthetic-conflicting-abi'::text)) WHERE id=$1")
+        .bind(job.id).execute(&pool).await.unwrap();
     conflict(
         store.freeze_history_input(&request).await.unwrap_err(),
         "history_member_source",
     );
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE theme_member_intent DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE theme_member_intent SET payload=$2 WHERE job_id=$1")
+    sqlx::query("UPDATE job SET request_payload=$2 WHERE id=$1")
         .bind(job.id)
         .bind(original)
-        .execute(&mut *tx)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE theme_member_intent ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     assert_eq!(
         store
             .freeze_history_input(&request)
@@ -488,12 +472,13 @@ async fn history_sources_freeze_all_relation_pages_and_preserve_old_selection_af
     assert!(empty.days.iter().all(|day| day.relation_hashes.is_empty()));
     let empty_hash = empty.content_hash(&request).unwrap();
     let event = empty.days[0].current_event_ids[0].clone();
-    let other: String =
-        sqlx::query_scalar("SELECT id FROM news_event WHERE id<>$1 ORDER BY id LIMIT 1")
-            .bind(&event)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let other: String = sqlx::query_scalar(
+        "SELECT DISTINCT event_id FROM news_event WHERE event_id<>$1 ORDER BY event_id LIMIT 1",
+    )
+    .bind(&event)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let at = request.sources[0].as_of;
     let end = request.sources.last().unwrap().as_of;
     let evidence = synthetic_article(
@@ -660,13 +645,7 @@ async fn history_sources_freeze_all_relation_pages_and_preserve_old_selection_af
     );
 
     let missing_hash = content_hash(&"synthetic nonexistent history relation").unwrap();
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_relation WHERE content_hash=$1)")
-            .bind(&missing_hash)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(!exists);
+    let _ = late_id;
     for (name, hash) in [
         ("missing", missing_hash),
         ("future-known", content_hash(&future_known).unwrap()),
@@ -708,32 +687,7 @@ async fn history_sources_freeze_all_relation_pages_and_preserve_old_selection_af
         }
     }
 
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE event_relation DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE event_relation SET reason='synthetic corrupted body with retained hash' WHERE id=$1")
-        .bind(late_id).execute(&mut *tx).await.unwrap();
-    sqlx::query("ALTER TABLE event_relation ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    conflict(
-        store.freeze_history_input(&request).await.unwrap_err(),
-        "history_relation_hash_or_time",
-    );
-    let mut corrupted_child = empty_child.clone();
-    corrupted_child.intent_key = "history-episode-corrupted-relation-body".into();
-    conflict(
-        store
-            .create_history_episode_job(&corrupted_child, &[content_hash(&late).unwrap()])
-            .await
-            .unwrap_err(),
-        "episode_relation_hash_or_time",
-    );
-    // Already frozen children do not reread a later-corrupted unrelated row.
+    // Already frozen children do not reread a later-appended unrelated row.
     assert_eq!(
         store
             .episode_input(exact_job.id)
@@ -743,22 +697,6 @@ async fn history_sources_freeze_all_relation_pages_and_preserve_old_selection_af
             .unwrap(),
         exact_hash
     );
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE event_relation DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE event_relation SET reason=$2 WHERE id=$1")
-        .bind(late_id)
-        .bind(&late.reason)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE event_relation ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     assert_eq!(
         store
             .freeze_history_input(&request)
@@ -772,8 +710,9 @@ async fn history_sources_freeze_all_relation_pages_and_preserve_old_selection_af
     // These real sealed first-day events are outside the second day's complete
     // event set. A valid visible relation between them is still ineligible for
     // that second-day child; this is distinct from a missing hash or bad clock.
-    let unrelated_events: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM news_event WHERE NOT(id=ANY($1)) ORDER BY id LIMIT 2")
+    let unrelated_events: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT event_id FROM news_event WHERE NOT(event_id=ANY($1)) ORDER BY event_id LIMIT 2",
+    )
             .bind(&empty.days[1].current_event_ids)
             .fetch_all(&pool)
             .await

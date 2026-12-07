@@ -24,24 +24,41 @@ async fn final_contract_appends_parser_interpretation_and_preserves_first_captur
     news.original_published_at = legacy.times.version_published_at.clone();
     let store = PgStore::new(pool.clone());
     let old = ingest_one(&store, legacy).await.unwrap();
-    let before:(String,serde_json::Value,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT r.content_hash,r.normalized_evidence,s.ingested_at FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(old.revision_id).fetch_one(&pool).await.unwrap();
+    let before: (String, serde_json::Value, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT content_hash,normalized_evidence,ingested_at FROM fact_version WHERE id=$1",
+    )
+    .bind(old.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let new = ingest_one(&store, final_record.clone()).await.unwrap();
     assert_ne!(new.revision_id, old.revision_id);
     assert!(ingest_one(&store, final_record).await.unwrap().duplicate);
-    let after:(String,serde_json::Value,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT r.content_hash,r.normalized_evidence,s.ingested_at FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(old.revision_id).fetch_one(&pool).await.unwrap();
+    let after: (String, serde_json::Value, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT content_hash,normalized_evidence,ingested_at FROM fact_version WHERE id=$1",
+    )
+    .bind(old.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(before, after);
-    let new_time:(bool,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT r.publication_trusted,s.ingested_at FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(new.revision_id).fetch_one(&pool).await.unwrap();
+    let new_time: (bool, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT publication_trusted,ingested_at FROM fact_version WHERE id=$1")
+            .bind(new.revision_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(new_time.0);
     assert_eq!(new_time.1, before.2);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_fact_version")
+        sqlx::query_scalar::<_, i64>("SELECT count(DISTINCT source_version_id) FROM fact_version")
             .fetch_one(&pool)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fact_revision")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fact_version")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -85,7 +102,19 @@ async fn final_news_is_readonly_resumable_and_late_articles_are_found_by_window_
         .await
         .unwrap();
     assert_eq!(first.accepted, 1);
-    let publication:(bool,bool,chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT r.publication_trusted,r.first_seen_trusted,r.version_published_at,s.ingested_at FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(first.revision_ids[0]).fetch_one(&pool).await.unwrap();
+    let publication: (
+        bool,
+        bool,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "SELECT publication_trusted,first_seen_trusted,version_published_at,ingested_at
+             FROM fact_version WHERE id=$1",
+    )
+    .bind(first.revision_ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(publication.0);
     assert!(!publication.1);
     assert_eq!(publication.2, window.start + chrono::Duration::hours(1));
@@ -158,7 +187,7 @@ async fn final_news_is_readonly_resumable_and_late_articles_are_found_by_window_
     assert_eq!(reused.revision_ids, first.revision_ids);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM source_fact_version WHERE source='news.postgres'"
+            "SELECT count(DISTINCT source_version_id) FROM fact_version WHERE source='news.postgres'"
         )
         .fetch_one(&pool)
         .await

@@ -45,8 +45,20 @@ pub(crate) async fn episode_prefix(
         return Err(conflict("history_day_index").into());
     }
     // Only scalar references are needed here, not up to 63 complete target lists.
-    let rows = sqlx::query("SELECT d.day_index,d.episode_run_id,d.episode_hash,e.content_hash,e.sealed,e.as_of,e.source_run_id,e.policy_hash,e.build_fingerprint FROM theme_history_day_plan d JOIN episode_run e ON e.id=d.episode_run_id WHERE d.parent_id=$1 AND d.day_index<=$2 ORDER BY d.day_index LIMIT $3")
-        .bind(parent).bind(day as i32).bind((day+2) as i64).fetch_all(&store.pool).await?;
+    let rows = sqlx::query(
+        "SELECT d.ordinal AS day_index,d.artifact_id AS episode_run_id,
+                d.content->>'episode_hash' AS episode_hash,
+                e.content_hash,e.sealed,e.as_of,e.source_run_id,e.policy_hash
+         FROM job_unit_receipt d
+         JOIN episode_run e ON e.id=d.artifact_id
+         WHERE d.job_id=$1 AND d.unit_kind='history_day_plan' AND d.ordinal<=$2
+         ORDER BY d.ordinal LIMIT $3",
+    )
+    .bind(parent)
+    .bind(day as i32)
+    .bind((day + 2) as i64)
+    .fetch_all(&store.pool)
+    .await?;
     if rows.len() != day + 1 {
         return Err(conflict("history_episode_prefix").into());
     }
@@ -56,11 +68,10 @@ pub(crate) async fn episode_prefix(
         if row.try_get::<i32, _>("day_index")? != index as i32
             || !row.try_get::<bool, _>("sealed")?
             || row.try_get::<Option<String>, _>("content_hash")?
-                != Some(row.try_get("episode_hash")?)
+                != row.try_get::<Option<String>, _>("episode_hash")?
             || row.try_get::<DateTime<Utc>, _>("as_of")? != source.as_of
             || row.try_get::<Uuid, _>("source_run_id")? != source.evidence_run_id
             || row.try_get::<String, _>("policy_hash")? != input.policy_hash
-            || row.try_get::<String, _>("build_fingerprint")? != input.build_fingerprint
         {
             return Err(conflict("history_episode_prefix").into());
         }
@@ -99,9 +110,22 @@ pub(crate) async fn confirmed_states(
     sqlx::query("SET LOCAL statement_timeout='5s'")
         .execute(&mut *tx)
         .await?;
-    let selected = sqlx::query("SELECT work_key,octet_length(content::text)::bigint AS bytes FROM theme_history_work WHERE parent_id=$1 AND kind='theme_states' AND episode_id=ANY($2) AND day_index<$3 ORDER BY episode_id COLLATE \"C\",day_index LIMIT $4")
-        .bind(parent).bind(episodes).bind(before_day as i32)
-        .bind((episodes.len() * before_day + 1) as i64).fetch_all(&mut *tx).await?;
+    let selected = sqlx::query(
+        "SELECT step_key AS work_key,octet_length(content::text)::bigint AS bytes
+         FROM job_unit_receipt
+         WHERE job_id=$1 AND unit_kind='history_work'
+           AND content#>>'{child,kind}'='state'
+           AND content#>>'{child,target,episode_id}'=ANY($2)
+           AND (content->>'day_index')::int<$3
+         ORDER BY content#>>'{child,target,episode_id}' COLLATE \"C\",(content->>'day_index')::int
+         LIMIT $4",
+    )
+    .bind(parent)
+    .bind(episodes)
+    .bind(before_day as i32)
+    .bind((episodes.len() * before_day + 1) as i64)
+    .fetch_all(&mut *tx)
+    .await?;
     if selected.len() > episodes.len() * before_day {
         return Err(conflict("history_state_work_count").into());
     }
@@ -113,8 +137,26 @@ pub(crate) async fn confirmed_states(
     let mut result: BTreeMap<String, Vec<HistoryWorkStatus>> = BTreeMap::new();
     for page in selected.chunks(request.rules.plan_page_size) {
         let keys: Vec<String> = page.iter().map(|row| row.get("work_key")).collect();
-        let rows = sqlx::query("SELECT w.content,w.content_hash,c.child_id,r.result_hash,r.snapshot_hash,r.plan_hash,s.sealed,s.content_hash AS run_hash,s.episode_id AS run_episode,s.last_as_of,s.rule_hash,s.build_fingerprint,t.content_hash AS actual_snapshot_hash,t.as_of,t.source_episode_run_id FROM theme_history_work w LEFT JOIN theme_history_child c USING(parent_id,work_key) LEFT JOIN theme_history_child_result r USING(parent_id,work_key) LEFT JOIN theme_state_run s ON s.id=c.child_id LEFT JOIN theme_state_snapshot t ON t.run_id=s.id AND t.as_of=s.last_as_of WHERE w.parent_id=$1 AND w.work_key=ANY($2) ORDER BY w.episode_id COLLATE \"C\",w.day_index")
-            .bind(parent).bind(&keys).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT w.content,w.content_hash,c.child_job_id AS child_id,
+                    r.content AS receipt_content,
+                    s.sealed,s.content_hash AS run_hash,s.episode_id AS run_episode,
+                    s.last_as_of,s.rule_hash,
+                    t.content_hash AS actual_snapshot_hash,t.as_of,t.source_episode_run_id
+             FROM job_unit_receipt w
+             LEFT JOIN job_unit_receipt c
+               ON c.job_id=w.job_id AND c.unit_kind='history_child' AND c.step_key=w.step_key
+             LEFT JOIN job_unit_receipt r
+               ON r.job_id=w.job_id AND r.unit_kind='history_result' AND r.step_key=w.step_key
+             LEFT JOIN theme_state_run s ON s.id=c.child_job_id
+             LEFT JOIN theme_state_snapshot t ON t.run_id=s.id AND t.as_of=s.last_as_of
+             WHERE w.job_id=$1 AND w.unit_kind='history_work' AND w.step_key=ANY($2)
+             ORDER BY w.content#>>'{child,target,episode_id}' COLLATE \"C\",(w.content->>'day_index')::int",
+        )
+        .bind(parent)
+        .bind(&keys)
+        .fetch_all(&mut *tx)
+        .await?;
         if rows.len() != page.len() {
             return Err(conflict("history_state_work_count").into());
         }
@@ -146,10 +188,6 @@ pub(crate) async fn confirmed_states(
                     != Some(source.episode_run_id)
                 || row.try_get::<Option<String>, _>("rule_hash")?
                     != Some(request.state_rules.content_hash()?)
-                || row
-                    .try_get::<Option<String>, _>("build_fingerprint")?
-                    .as_deref()
-                    != Some(crate::BUILD_FINGERPRINT)
             {
                 return Err(conflict("history_state_receipt").into());
             }

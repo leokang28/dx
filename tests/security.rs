@@ -30,7 +30,10 @@ async fn unknown_states_and_corrected_interval_preserve_original(pool: PgPool) {
     }
     ingest_one(&store, r).await.unwrap();
     let (st, suspended, open): (Option<bool>, Option<bool>, bool) = sqlx::query_as(
-        "SELECT st,suspended,valid_to IS NULL FROM security_version WHERE revision_id=$1",
+        "SELECT (normalized_evidence#>>'{payload,st}')::boolean,
+                (normalized_evidence#>>'{payload,suspended}')::boolean,
+                (normalized_evidence#>>'{payload,validity,valid_to}') IS NULL
+         FROM fact_version WHERE id=$1",
     )
     .bind(old.revision_id)
     .fetch_one(&pool)
@@ -38,10 +41,12 @@ async fn unknown_states_and_corrected_interval_preserve_original(pool: PgPool) {
     .unwrap();
     assert_eq!((st, suspended, open), (None, None, true));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM security_version")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM fact_version WHERE fact_kind='security'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         2
     );
 }

@@ -5,7 +5,6 @@ use dx::{
         ingestion::{ImportPage, ingest_page},
         worker::run_worker,
     },
-    cli::comparison_reads::ComparisonReadKind,
     infrastructure::{database, facts::PgStore},
 };
 use tokio::sync::watch;
@@ -21,124 +20,6 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 输出比较规则、哈希和构建身份，无需数据库。
-    ComparisonRules,
-    /// 离线校验并规范化比较请求；来源完整性在实际登记时核验。
-    ComparisonRequest {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 登记比较；--run执行一次领取，未完成输出持久进度并返回非零。
-    Comparison {
-        #[arg(long)]
-        file: std::path::PathBuf,
-        #[arg(long)]
-        run: bool,
-    },
-    /// 读取比较工程任务状态；工程完成不代表已拟合或研究有效。
-    ComparisonStatus {
-        #[arg(long)]
-        id: uuid::Uuid,
-    },
-    /// 取消比较并保留全部冻结输入及已提交单位。
-    ComparisonCancel {
-        #[arg(long)]
-        id: uuid::Uuid,
-    },
-    /// 选择比较固定目录；首次读取后使用返回的完整context。
-    ComparisonView {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 重读原固定目录，后续发布不会改变此上下文。
-    ComparisonFixedView {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按context/baseline读取完整原模型与训练材料。
-    ComparisonModel {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按完整context读取已发布汇总；未发布明确报错。
-    ComparisonSummary {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按context/input_page读取完整预测原页，不领取任务。
-    ComparisonPrediction {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按context/input_page/filter读取排除原页，省略filter为全部。
-    ComparisonExclusions {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 离线核验比较目录响应，输出固定视图供导出冻结上下文。
-    ComparisonCheckView {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 离线核验全部比较输入并输出中文报告；成功退出前输出仅为暂存。
-    ComparisonRender {
-        #[arg(long)]
-        directory: std::path::PathBuf,
-    },
-    /// 离线核验完整研究视图，输出规范化JSON供导出时冻结上下文。
-    ResearchCheckView {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 离线核验目录中的全部固定样本/排除页并输出中文报告；成功前输出仅为暂存。
-    ResearchRender {
-        #[arg(long)]
-        directory: std::path::PathBuf,
-    },
-    /// 输出实验准备规则、哈希和构建身份，无需数据库。
-    ResearchRules,
-    /// 校验并输出完整实验参数；来源完整性在登记时核验。
-    ResearchRequest {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 登记实验；--run 执行一次领取，未完成时输出进度并返回非零退出码。
-    Research {
-        #[arg(long)]
-        file: std::path::PathBuf,
-        #[arg(long)]
-        run: bool,
-    },
-    /// 读取实验任务状态、持久进度和最近错误。
-    ResearchStatus {
-        #[arg(long)]
-        id: uuid::Uuid,
-    },
-    /// 取消实验，保留冻结输入及已提交批次。
-    ResearchCancel {
-        #[arg(long)]
-        id: uuid::Uuid,
-    },
-    /// 根据显式真实读取时点选择固定实验前缀及可见结果。
-    ResearchView {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 从固定读取上下文读取已封存实验汇总。
-    ResearchResult {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按固定上下文读取一批完整样本。
-    ResearchPage {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
-    /// 按同一完整批边界读取排除投影与原原因。
-    ResearchExclusions {
-        #[arg(long)]
-        file: std::path::PathBuf,
-    },
     /// 输出六类独立角色规则，无需数据库连接。
     RoleRules,
     /// 使用指定封存成员运行的原时点生成角色请求。
@@ -481,19 +362,6 @@ enum Command {
         #[arg(long)]
         after_batch: Option<uuid::Uuid>,
     },
-    /// 仅采集原始行情证据，不进行标准化。
-    SourceMarketRaw {
-        #[arg(long, default_value = ".env")]
-        env_file: std::path::PathBuf,
-        #[arg(long)]
-        from: chrono::NaiveDate,
-        #[arg(long)]
-        to: chrono::NaiveDate,
-        #[arg(long, default_value_t = 16)]
-        limit: u16,
-        #[arg(long)]
-        after_batch: Option<uuid::Uuid>,
-    },
     /// 只读抓取证券当前表的一页；状态从本系统首次采集起生效。
     SourceSecurity {
         #[arg(long, default_value = ".env")]
@@ -522,6 +390,67 @@ enum Command {
         #[arg(long, env = "BIND_ADDR", default_value = "127.0.0.1:8080")]
         bind: std::net::SocketAddr,
     },
+    /// M5: 聚合当日已封存的 M1/M2/M3 产物，发布不可变每日盘后快照并评估研究假设与变化提醒。
+    PipelineRunDay {
+        #[arg(long)]
+        trade_date: chrono::NaiveDate,
+        #[arg(long, default_value = "exploratory")]
+        mode: String,
+        #[arg(long)]
+        as_of: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    /// M5: 补跑指定日期区间内所有已封存但尚未发布快照的交易日。
+    PipelineCatchUp {
+        #[arg(long)]
+        from: chrono::NaiveDate,
+        #[arg(long)]
+        to: chrono::NaiveDate,
+        #[arg(long, default_value = "exploratory")]
+        mode: String,
+    },
+    /// M5: 校验实盘盘后快照与历史回放快照的一致性，写入影子监控记录。
+    PipelineVerifyReplay {
+        #[arg(long)]
+        snapshot_id: uuid::Uuid,
+        #[arg(long)]
+        replay_snapshot_id: Option<uuid::Uuid>,
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
+    /// M5: 从 JSON 文件创建结构化研究假设。
+    HypothesisCreate {
+        file: std::path::PathBuf,
+    },
+    /// M5: 列出结构化研究假设。
+    HypothesisList {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// M5: 基于指定每日快照重新评估所有活跃研究假设。
+    HypothesisEvaluate {
+        #[arg(long)]
+        snapshot_id: uuid::Uuid,
+    },
+    /// M4: 从 JSON 协议与样本文件执行轻量化样本外基线检验并封存结果。
+    ResearchRun {
+        file: std::path::PathBuf,
+    },
+    /// M4: 直接核对哈希读取已封存的样本外实验摘要与明细（零重算）。
+    ResearchShow {
+        id: uuid::Uuid,
+    },
+    /// M4: 导出已封存样本外实验的 Markdown 研究报告。
+    ResearchReport {
+        id: uuid::Uuid,
+    },
+    /// M4-D: 从 JSON 文件执行保守日线成交模拟并封存结果（Decimal 账务）。
+    SimulateRun {
+        file: std::path::PathBuf,
+    },
+    /// M4-D: 直接核对哈希读取已封存成交模拟结果。
+    SimulateShow {
+        id: uuid::Uuid,
+    },
 }
 
 #[tokio::main]
@@ -535,53 +464,6 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
-    if let Command::ComparisonRules = &args.command {
-        let rules = dx::domain::comparison_rules::ComparisonRules::baseline();
-        dx::cli::comparison::write_json(&serde_json::json!({
-            "rule_hash": rules.content_hash()?, "rules": rules,
-            "build_fingerprint": dx::BUILD_FINGERPRINT,
-        }))?;
-        return Ok(());
-    }
-    if let Command::ComparisonRequest { file } = &args.command {
-        let request: dx::application::comparison_request::ComparisonRequest =
-            dx::cli::read_json(file)?;
-        dx::cli::comparison::write_json(&request.normalized()?)?;
-        return Ok(());
-    }
-    if let Command::ResearchCheckView { file } = &args.command {
-        let view = dx::cli::research_report::read_view(file)?;
-        println!("{}", serde_json::to_string(&view)?);
-        return Ok(());
-    }
-    if let Command::ComparisonCheckView { file } = &args.command {
-        let view = dx::cli::comparison_report::read_view(file)?;
-        dx::cli::comparison::write_json(&view)?;
-        return Ok(());
-    }
-    if let Command::ComparisonRender { directory } = &args.command {
-        dx::cli::comparison_report::render(directory, std::io::stdout().lock())?;
-        return Ok(());
-    }
-    if let Command::ResearchRender { directory } = &args.command {
-        dx::cli::research_report::render(directory, std::io::stdout().lock())?;
-        return Ok(());
-    }
-    if let Command::ResearchRules = &args.command {
-        let rules = dx::domain::research_rules::ResearchRules::baseline();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({"rules":rules,
-            "rule_hash":rules.content_hash()?,"build_fingerprint":dx::BUILD_FINGERPRINT}))?
-        );
-        return Ok(());
-    }
-    if let Command::ResearchRequest { file } = &args.command {
-        let request: dx::domain::research_request::ResearchRunRequest = dx::cli::read_json(file)?;
-        request.validate()?;
-        println!("{}", serde_json::to_string_pretty(&request)?);
-        return Ok(());
-    }
     if let Command::HistoryRules = &args.command {
         let rules = dx::domain::history_rules::HistoryRules::baseline();
         let episode = dx::domain::episode_contract::EpisodeRules::baseline();
@@ -616,9 +498,11 @@ async fn main() -> anyhow::Result<()> {
         let rules = dx::domain::state_rules::StateRules::registered(version)?;
         println!(
             "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({"rule_hash":rules.content_hash()?,"rules":rules,"build_fingerprint":dx::BUILD_FINGERPRINT})
-            )?
+            serde_json::to_string_pretty(&serde_json::json!({
+                "rule_hash": rules.content_hash()?,
+                "rules": rules,
+                "build_fingerprint": dx::BUILD_FINGERPRINT
+            }))?
         );
         return Ok(());
     }
@@ -748,134 +632,19 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    // Reject malformed read contracts before accessing a database.
-    let comparison_read = match &args.command {
-        Command::ComparisonView { file } => Some((ComparisonReadKind::View, file)),
-        Command::ComparisonFixedView { file } => Some((ComparisonReadKind::FixedView, file)),
-        Command::ComparisonModel { file } => Some((ComparisonReadKind::Model, file)),
-        Command::ComparisonSummary { file } => Some((ComparisonReadKind::Summary, file)),
-        Command::ComparisonPrediction { file } => Some((ComparisonReadKind::Prediction, file)),
-        Command::ComparisonExclusions { file } => Some((ComparisonReadKind::Exclusions, file)),
-        _ => None,
-    }
-    .map(|(kind, file)| kind.read(file))
-    .transpose()?;
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
     let pool = database::connect(&database_url).await?;
-    if let Some(request) = comparison_read {
-        Box::pin(dx::cli::comparison_reads::execute(
-            PgStore::new(pool),
-            request,
-            shutdown_channel(),
-        ))
-        .await?;
-        return Ok(());
-    }
     match args.command {
-        Command::ComparisonView { .. }
-        | Command::ComparisonFixedView { .. }
-        | Command::ComparisonModel { .. }
-        | Command::ComparisonSummary { .. }
-        | Command::ComparisonPrediction { .. }
-        | Command::ComparisonExclusions { .. } => unreachable!("read handled above"),
         Command::MemberRules
         | Command::ExplanationRules
         | Command::RoleRules
         | Command::EpisodeRules
         | Command::StateRules { .. }
         | Command::OutcomeRules
-        | Command::ComparisonRules
-        | Command::ComparisonRequest { .. }
-        | Command::ComparisonCheckView { .. }
-        | Command::ComparisonRender { .. }
-        | Command::ResearchRules
-        | Command::ResearchRequest { .. }
-        | Command::ResearchCheckView { .. }
-        | Command::ResearchRender { .. }
         | Command::HistoryRules => {
             unreachable!("handled before connecting")
-        }
-        Command::Comparison { file, run } => {
-            let request = dx::cli::read_json(&file)?;
-            Box::pin(dx::cli::comparison::execute(
-                PgStore::new(pool),
-                request,
-                run,
-                shutdown_channel(),
-            ))
-            .await?;
-        }
-        Command::ComparisonStatus { id } => {
-            dx::cli::comparison::write_json(
-                &dx::cli::comparison::checked_job(&PgStore::new(pool), id).await?,
-            )?;
-        }
-        Command::ComparisonCancel { id } => {
-            dx::cli::comparison::write_json(
-                &dx::cli::comparison::cancel(&PgStore::new(pool), id).await?,
-            )?;
-        }
-        Command::Research { file, run } => {
-            let request = dx::cli::read_json(&file)?;
-            Box::pin(dx::cli::research::execute(
-                PgStore::new(pool),
-                request,
-                run,
-                shutdown_channel(),
-            ))
-            .await?;
-        }
-        Command::ResearchStatus { id } => {
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &dx::cli::research::checked_job(&PgStore::new(pool), id).await?
-                )?
-            );
-        }
-        Command::ResearchCancel { id } => {
-            use dx::application::m1_worker::M1JobRepository;
-            let store = PgStore::new(pool);
-            dx::cli::research::checked_job(&store, id).await?;
-            println!("{}", serde_json::to_string(&store.cancel_m1(id).await?)?);
-        }
-        Command::ResearchView { file } => {
-            use dx::application::research_queries::ResearchQueryRepository;
-            let request = dx::cli::read_json(&file)?;
-            println!(
-                "{}",
-                serde_json::to_string(&PgStore::new(pool).research_view(&request).await?)?
-            );
-        }
-        Command::ResearchResult { file } => {
-            use dx::application::{error::AppError, research_queries::ResearchQueryRepository};
-            let context = dx::cli::read_json(&file)?;
-            let result = PgStore::new(pool)
-                .research_fixed_view(&context)
-                .await?
-                .result
-                .ok_or(AppError::NotFound)?;
-            println!("{}", serde_json::to_string(&result)?);
-        }
-        Command::ResearchPage { file } => {
-            use dx::application::research_pages::ResearchPageRepository;
-            let request = dx::cli::read_json(&file)?;
-            println!(
-                "{}",
-                serde_json::to_string(&PgStore::new(pool).research_sample_page(&request).await?)?
-            );
-        }
-        Command::ResearchExclusions { file } => {
-            use dx::application::research_pages::ResearchPageRepository;
-            let request = dx::cli::read_json(&file)?;
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &PgStore::new(pool).research_exclusion_page(&request).await?
-                )?
-            );
         }
         Command::RoleRequest { member_run_id } => {
             use dx::{
@@ -1366,7 +1135,7 @@ async fn main() -> anyhow::Result<()> {
             let mut job = store.create_report_job(&request).await?;
             if run && !["succeeded", "failed", "cancelled"].contains(&job.state.as_str()) {
                 let sources = DirectSources::connect(&env_file).await?;
-                let (_sender, stop) = watch::channel(false);
+                let stop = shutdown_channel();
                 let result = run_m1_worker(&store, &sources, stop, true, Some(job.id)).await;
                 sources.close().await;
                 result?;
@@ -1468,7 +1237,7 @@ async fn main() -> anyhow::Result<()> {
             let mut job = store.create_capture_job(&request).await?;
             if run && !["succeeded", "failed", "cancelled"].contains(&job.state.as_str()) {
                 let sources = DirectSources::connect(&env_file).await?;
-                let (_sender, stop) = watch::channel(false);
+                let stop = shutdown_channel();
                 let result = run_m1_worker(&store, &sources, stop, true, Some(job.id)).await;
                 sources.close().await;
                 result?;
@@ -1594,39 +1363,6 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
         }
-        Command::SourceMarketRaw {
-            env_file,
-            from,
-            to,
-            limit,
-            after_batch,
-        } => {
-            use dx::infrastructure::{market_capture, source_database};
-            let mut request = market_capture::CaptureRequest {
-                from,
-                to,
-                limit,
-                after: None,
-            };
-            request.validate()?;
-            if let Some(batch) = after_batch {
-                market_capture::resume(&pool, batch, &mut request).await?;
-            }
-            let fetched = async {
-                let source =
-                    source_database::connect_readonly(source_database::market_options(&env_file)?)
-                        .await?;
-                let result = market_capture::fetch_page(&source, &request).await;
-                source.close().await;
-                result
-            }
-            .await;
-            let result = market_capture::persist(&pool, &request, fetched).await?;
-            println!("{}", serde_json::to_string(&result)?);
-            if result.status == "failed" {
-                anyhow::bail!("source_capture_failed: inspect structured batch result");
-            }
-        }
         Command::SourceSecurity {
             env_file,
             limit,
@@ -1719,6 +1455,122 @@ async fn main() -> anyhow::Result<()> {
                 })
                 .await?;
             worker.await??;
+        }
+        Command::PipelineRunDay {
+            trade_date,
+            mode,
+            as_of,
+        } => {
+            use dx::{
+                application::m5_pipeline::M5Repository,
+                domain::{m5_snapshot::PublishSnapshotRequest, time::Mode},
+            };
+            let parsed_mode: Mode = serde_json::from_value(serde_json::Value::String(mode))?;
+            let store = PgStore::new(pool);
+            let res = store
+                .publish_daily_snapshot(&PublishSnapshotRequest {
+                    trade_date,
+                    mode: parsed_mode,
+                    as_of,
+                    report_id: None,
+                    evidence_run_id: None,
+                    episode_run_id: None,
+                    state_run_ids: None,
+                    outcome_run_ids: None,
+                    pipeline_job_id: None,
+                })
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Command::PipelineCatchUp { from, to, mode } => {
+            use dx::{application::m5_pipeline::M5Repository, domain::time::Mode};
+            let parsed_mode: Mode = serde_json::from_value(serde_json::Value::String(mode))?;
+            let store = PgStore::new(pool);
+            let res = store.catch_up_snapshots(from, to, parsed_mode).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Command::PipelineVerifyReplay {
+            snapshot_id,
+            replay_snapshot_id,
+            notes,
+        } => {
+            use dx::application::m5_pipeline::M5Repository;
+            let store = PgStore::new(pool);
+            let obs = store
+                .verify_replay_parity(snapshot_id, replay_snapshot_id, &notes)
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&obs)?);
+        }
+        Command::HypothesisCreate { file } => {
+            use dx::{
+                application::m5_pipeline::M5Repository,
+                domain::m5_hypothesis::CreateHypothesisRequest,
+            };
+            let req: CreateHypothesisRequest = dx::cli::read_json(&file)?;
+            let store = PgStore::new(pool);
+            let hyp = store.create_hypothesis(&req).await?;
+            println!("{}", serde_json::to_string_pretty(&hyp)?);
+        }
+        Command::HypothesisList { status } => {
+            use dx::{
+                application::m5_pipeline::M5Repository, domain::m5_hypothesis::HypothesisStatus,
+            };
+            let st = status.as_deref().map(HypothesisStatus::parse).transpose()?;
+            let store = PgStore::new(pool);
+            let list = store.list_hypotheses(st, None, None).await?;
+            println!("{}", serde_json::to_string_pretty(&list)?);
+        }
+        Command::HypothesisEvaluate { snapshot_id } => {
+            use dx::application::m5_pipeline::M5Repository;
+            let store = PgStore::new(pool);
+            let (evals, changes) = store.evaluate_hypotheses_for_snapshot(snapshot_id).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "evaluations": evals,
+                    "changes": changes,
+                }))?
+            );
+        }
+        Command::ResearchRun { file } => {
+            use dx::{
+                application::m4_research::M4Repository, domain::m4_validation::ExperimentRunRequest,
+            };
+            let req: ExperimentRunRequest = dx::cli::read_json(&file)?;
+            let store = PgStore::new(pool);
+            let exp = store.run_research_experiment(&req).await?;
+            println!("{}", serde_json::to_string_pretty(&exp)?);
+        }
+        Command::ResearchShow { id } => {
+            use dx::application::m4_research::M4Repository;
+            let store = PgStore::new(pool);
+            let exp = store.get_research_experiment(id).await?;
+            println!("{}", serde_json::to_string_pretty(&exp)?);
+        }
+        Command::ResearchReport { id } => {
+            use dx::{
+                application::m4_research::M4Repository,
+                domain::m4_validation::render_markdown_report,
+            };
+            let store = PgStore::new(pool);
+            let exp = store.get_research_experiment(id).await?;
+            print!("{}", render_markdown_report(&exp));
+        }
+        Command::SimulateRun { file } => {
+            use dx::{
+                domain::m4_execution::SimulationRequest,
+                infrastructure::m4_execution::M4ExecutionRepository,
+            };
+            let req: SimulationRequest = dx::cli::read_json(&file)?;
+            let store = PgStore::new(pool);
+            let sim = store.run_simulation(&req).await?;
+            println!("{}", serde_json::to_string_pretty(&sim)?);
+        }
+        Command::SimulateShow { id } => {
+            use dx::infrastructure::m4_execution::M4ExecutionRepository;
+            let store = PgStore::new(pool);
+            let sim = store.get_simulation(id).await?;
+            println!("{}", serde_json::to_string_pretty(&sim)?);
         }
     }
     Ok(())

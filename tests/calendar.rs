@@ -28,17 +28,22 @@ async fn explicit_sessions_and_later_closure_are_immutable(pool: PgPool) {
     r.raw_payload.text = "closure notice".into();
     ingest_one(&store, r).await.unwrap();
     assert!(
-        sqlx::query_scalar::<_, bool>("SELECT is_open FROM calendar_version WHERE revision_id=$1")
-            .bind(old.revision_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar::<_, bool>(
+            "SELECT (normalized_evidence#>>'{payload,is_open}')::boolean FROM fact_version WHERE id=$1",
+        )
+        .bind(old.revision_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM calendar_session")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT coalesce(sum(jsonb_array_length(normalized_evidence#>'{payload,sessions}')),0)
+             FROM fact_version WHERE fact_kind='calendar'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         1
     );
 }

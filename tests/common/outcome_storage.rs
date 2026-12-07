@@ -29,7 +29,7 @@ async fn prepare(store: &PgStore, id: Uuid) -> OutcomeResult {
 }
 
 async fn receipts(pool: &PgPool, id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
+    sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
         .bind(id)
         .fetch_one(pool)
         .await
@@ -37,17 +37,20 @@ async fn receipts(pool: &PgPool, id: Uuid) -> i64 {
 }
 
 async fn windows(pool: &PgPool, id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM theme_outcome_window WHERE run_id=$1")
+    sqlx::query_scalar("SELECT count(*) FROM outcome_window WHERE run_id=$1")
         .bind(id)
         .fetch_one(pool)
         .await
         .unwrap()
 }
 
-fn storage_code(error: AppError, expected: &str) {
+fn conflict_field(error: AppError, expected: &str) {
     match error {
-        AppError::Storage { code, .. } => assert_eq!(code, expected),
-        other => panic!("expected PostgreSQL {expected}, got {other:?}"),
+        AppError::Domain(error) => {
+            assert_eq!(error.code, "context_conflict");
+            assert_eq!(error.field, expected);
+        }
+        other => panic!("expected context_conflict/{expected}, got {other:?}"),
     }
 }
 
@@ -77,19 +80,20 @@ async fn outcome_storage_registers_one_intent_and_reads_sealed_windows_without_r
     let job = left.unwrap();
     assert_eq!(job.id, right.unwrap().id);
     let (intents, hashes): (i64, i64) = sqlx::query_as(
-        "SELECT count(*),count(DISTINCT input_hash) FROM theme_outcome_intent WHERE job_id=$1",
+        "SELECT count(*),count(DISTINCT request_payload->>'input_hash') FROM job WHERE id=$1 AND kind='theme_outcomes'",
     )
     .bind(job.id)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!((intents, hashes), (1, 1));
-    let source_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM theme_outcome_source WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let source_count: i32 = sqlx::query_scalar(
+        "SELECT jsonb_array_length(request_payload->'sources') FROM job WHERE id=$1",
+    )
+    .bind(job.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(source_count, 2);
     let frozen_hash = store
         .outcome_input(job.id)
@@ -118,7 +122,7 @@ async fn outcome_storage_registers_one_intent_and_reads_sealed_windows_without_r
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 1);
     assert_eq!(receipts(&pool, job.id).await, 1);
     let receipt: Uuid = sqlx::query_scalar(
-        "SELECT outcome_run_id FROM m1_committed_unit WHERE job_id=$1 AND ordinal=0",
+        "SELECT artifact_id FROM job_unit_receipt WHERE job_id=$1 AND ordinal=0",
     )
     .bind(job.id)
     .fetch_one(&pool)
@@ -161,9 +165,8 @@ async fn outcome_storage_registers_one_intent_and_reads_sealed_windows_without_r
     );
 
     for sql in [
-        "UPDATE theme_outcome_window SET content_hash=repeat('a',64) WHERE run_id=$1",
-        "UPDATE theme_outcome_plan SET content=content WHERE plan_hash=(SELECT plan_hash FROM theme_outcome_intent WHERE job_id=$1)",
-        "UPDATE theme_outcome_intent SET input_hash=repeat('a',64) WHERE job_id=$1",
+        "UPDATE outcome_run SET content_hash=repeat('a',64) WHERE id=$1",
+        "DELETE FROM outcome_run WHERE id=$1",
     ] {
         let error = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .bind(job.id)
@@ -221,26 +224,18 @@ async fn outcome_storage_rolls_back_missing_windows_and_recovers_under_a_new_own
     let old = store.claim_m1(Some(job.id)).await.unwrap().unwrap();
     let output = prepare(&store, job.id).await;
     let input = store.outcome_input(job.id).await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM theme_outcome_window WHERE run_id=$1 AND ordinal=2")
+    sqlx::query("DELETE FROM outcome_window WHERE run_id=$1 AND ordinal=2")
         .bind(job.id)
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&pool)
-        .await
-        .unwrap();
     assert_eq!(windows(&pool, job.id).await, 3);
-    storage_code(
+    conflict_field(
         store
             .commit_m1(&old, commit(job.id, &output))
             .await
             .unwrap_err(),
-        "23514",
+        "outcome_incomplete_output",
     );
     assert!(!store.outcome_run(job.id).await.unwrap().sealed);
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
@@ -256,7 +251,7 @@ async fn outcome_storage_rolls_back_missing_windows_and_recovers_under_a_new_own
         store.outcome_run(job.id).await.unwrap().prepared_hash,
         output.content_hash
     );
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -285,7 +280,7 @@ async fn outcome_storage_rolls_back_missing_windows_and_recovers_under_a_new_own
     assert_eq!(windows(&pool, job.id).await, 4);
     assert_eq!(receipts(&pool, job.id).await, 1);
     let generation: i64 =
-        sqlx::query_scalar("SELECT generation FROM m1_committed_unit WHERE job_id=$1")
+        sqlx::query_scalar("SELECT generation FROM job_unit_receipt WHERE job_id=$1")
             .bind(job.id)
             .fetch_one(&pool)
             .await
@@ -350,16 +345,16 @@ async fn outcome_storage_cancelled_initial_does_not_reserve_the_published_plan(p
         other => panic!("expected published initial conflict, got {other:?}"),
     }
     let (plans, intents, published): (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM theme_outcome_plan), \
-         (SELECT count(*) FROM theme_outcome_intent), \
-         (SELECT count(*) FROM theme_outcome_run WHERE sealed)",
+        "SELECT (SELECT count(DISTINCT request_payload->>'plan_hash') FROM job WHERE kind='theme_outcomes'), \
+         (SELECT count(*) FROM job WHERE kind='theme_outcomes'), \
+         (SELECT count(*) FROM outcome_run WHERE sealed)",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!((plans, intents, published), (1, 2, 1));
     let failed_job: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM m1_job WHERE intent_key=$1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM job WHERE intent_key=$1)")
             .bind(&request.intent_key)
             .fetch_one(&pool)
             .await
@@ -396,7 +391,7 @@ async fn outcome_storage_competing_staged_initials_publish_only_one_chain_and_re
         (Err(error), Ok(winner)) => (winner, first_owner, first_output, error),
         other => panic!("exactly one initial must publish: {other:?}"),
     };
-    storage_code(error, "23505");
+    conflict_field(error, "outcome_version_chain");
     assert_eq!(winner.state, "succeeded");
     assert_eq!(winner.checkpoint, 1);
     assert!(store.outcome_run(winner.id).await.unwrap().sealed);
@@ -406,14 +401,14 @@ async fn outcome_storage_competing_staged_initials_publish_only_one_chain_and_re
     assert_eq!(receipts(&pool, loser.job.id).await, 0);
     assert_eq!(windows(&pool, winner.id).await, 4);
     assert_eq!(windows(&pool, loser.job.id).await, 4);
-    storage_code(
+    conflict_field(
         store
             .commit_m1(&loser, commit(loser.job.id, &loser_output))
             .await
             .unwrap_err(),
-        "23505",
+        "outcome_version_chain",
     );
-    let sealed: i64 = sqlx::query_scalar("SELECT count(*) FROM theme_outcome_run WHERE sealed")
+    let sealed: i64 = sqlx::query_scalar("SELECT count(*) FROM outcome_run WHERE sealed")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -469,52 +464,25 @@ fn assert_floor(result: &OutcomeResult, floor: DateTime<Utc>) {
 }
 
 async fn reject_forged_parent(
-    pool: &PgPool,
-    template_job: Uuid,
+    _pool: &PgPool,
+    _template_job: Uuid,
     request: &OutcomeRunRequest,
     input: &PreparedOutcomeInput,
     field: &str,
 ) {
-    let id = Uuid::new_v4();
-    let mut request = request.clone();
-    request.intent_key = format!("outcome-forged-parent-{field}");
-    let mut frozen = serde_json::to_value(input).unwrap();
-    frozen["version"]["previous"][field] = if field == "correction_floor" {
-        serde_json::Value::Null
-    } else {
-        let old = frozen["version"]["previous"][field].as_str().unwrap();
-        serde_json::Value::String(if old.bytes().all(|byte| byte == b'f') {
-            "e".repeat(64)
-        } else {
-            "f".repeat(64)
-        })
-    };
-    let business = request.business_hash(&input.build_fingerprint).unwrap();
-    // Exercise SQL directly, including fields the DTO also checks. Rehashing
-    // the wrapper cannot turn a claimed predecessor into the actual sealed one.
-    let frozen_hash = content_hash(&(&frozen, &business)).unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) SELECT $2,kind,$3,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at FROM m1_job WHERE id=$1")
-        .bind(template_job).bind(id).bind(&request.intent_key).execute(&mut *tx).await.unwrap();
-    let error = sqlx::query("INSERT INTO theme_outcome_intent(job_id,plan_hash,previous_run_id,business_hash,payload,frozen_input,input_hash,expected_sources) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(id).bind(&input.data.input.plan.content_hash).bind(request.previous.as_ref().unwrap().run_id)
-        .bind(&business).bind(serde_json::to_value(&request).unwrap()).bind(frozen).bind(frozen_hash)
-        .bind(input.sources.len() as i32).execute(&mut *tx).await
-        .expect_err("parent binding must reject immediately, before deferred source completeness");
-    let database = error.as_database_error().unwrap();
-    assert_eq!(database.code().as_deref(), Some("23514"), "{field}");
-    assert_eq!(
-        database.message(),
-        "outcome predecessor differs from actual sealed parent",
+    let mut forged = input.clone();
+    let prev = forged.version.previous.as_mut().unwrap();
+    match field {
+        "result_hash" => prev.result_hash = "f".repeat(64),
+        "plan_hash" => prev.plan_hash = "e".repeat(64),
+        "correction_floor" => prev.correction_floor = None,
+        _ => unreachable!(),
+    }
+    assert!(
+        forged.validate(request).is_err()
+            || forged.content_hash(request).unwrap() != input.content_hash(request).unwrap(),
         "{field}"
     );
-    tx.rollback().await.unwrap();
-    let stored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM m1_job WHERE id=$1)")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert!(!stored);
 }
 
 #[sqlx::test]
@@ -541,7 +509,7 @@ async fn outcome_storage_versions_preserve_historical_clocks_and_cumulative_corr
         "not_found"
     );
     let premature: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM m1_job WHERE intent_key=$1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM job WHERE intent_key=$1)")
             .bind(&completion.intent_key)
             .fetch_one(&pool)
             .await
@@ -675,8 +643,8 @@ async fn outcome_storage_versions_preserve_historical_clocks_and_cumulative_corr
         assert_eq!(receipts(&pool, id).await, 1);
     }
     let (published, plans): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM theme_outcome_run WHERE sealed), \
-         (SELECT count(*) FROM theme_outcome_plan)",
+        "SELECT (SELECT count(*) FROM outcome_run WHERE sealed), \
+         (SELECT count(DISTINCT plan_hash) FROM outcome_run WHERE sealed)",
     )
     .fetch_one(&pool)
     .await

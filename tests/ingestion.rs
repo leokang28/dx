@@ -56,17 +56,21 @@ async fn duplicate_partial_and_cursor_audit(pool: PgPool) {
     assert_eq!(result.status, "failed");
     assert_eq!(result.errors[0].code, "non_advancing_cursor");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM batch_revision")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT coalesce(sum(cardinality(revision_ids)),0) FROM ingestion_batch"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         3
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM quarantine")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT coalesce(sum(jsonb_array_length(quarantine_items)),0) FROM ingestion_batch"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         1
     );
     assert_eq!(

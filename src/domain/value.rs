@@ -31,7 +31,10 @@ impl Exact {
         if digits.trim_start_matches('0').len().max(1) > 28 {
             return Err(fail());
         }
-        let value = Decimal::from_str_exact(input).map_err(|_| fail())?;
+        let mut value = Decimal::from_str_exact(input).map_err(|_| fail())?;
+        if value.is_zero() && value.is_sign_negative() {
+            value.set_sign_positive(true);
+        }
         Ok(Self(value))
     }
 
@@ -138,6 +141,9 @@ mod tests {
         assert!(serde_json::from_str::<Exact>("0.1").is_err());
         assert!(Exact::parse("-0.1").unwrap().nonnegative("volume").is_err());
         assert!(Exact::parse("0").unwrap().nonnegative("volume").is_ok());
+        assert_eq!(Exact::parse("-0").unwrap().to_string(), "0");
+        assert_eq!(Exact::parse("-0.00").unwrap().to_string(), "0.00");
+        assert_eq!(Exact::parse("-0").unwrap(), Exact::parse("0").unwrap());
     }
     #[test]
     fn units_are_explicit_and_positive() {

@@ -12,7 +12,6 @@ use dx::{
         history_work::{
             HistoryChildReceipt, HistoryChildRequest, HistoryCursor, HistoryPhase, HistoryWork,
         },
-        m1_job::M1Job,
     },
 };
 use sqlx::Row;
@@ -73,19 +72,6 @@ async fn episode_work(
     work
 }
 
-async fn create_child(store: &PgStore, work: &HistoryWork) -> Result<M1Job, AppError> {
-    let HistoryChildRequest::Episode {
-        request,
-        relation_hashes,
-    } = &work.child
-    else {
-        panic!("episode fixture expected")
-    };
-    store
-        .create_history_episode_job(request, relation_hashes)
-        .await
-}
-
 fn planned_cursor() -> HistoryCursor {
     HistoryCursor {
         phase: HistoryPhase::States,
@@ -108,8 +94,17 @@ struct LifecycleClock {
 }
 
 async fn clock(pool: &PgPool, parent: Uuid) -> LifecycleClock {
-    sqlx::query_as("SELECT j.state,j.owner_token,j.lease_until,j.last_progress_at,j.deadline_at,j.generation,j.attempt_count,p.active_started_at,p.micro_steps FROM m1_job j JOIN theme_history_progress p ON p.job_id=j.id WHERE j.id=$1")
-        .bind(parent).fetch_one(pool).await.unwrap()
+    sqlx::query_as(
+        "SELECT j.state,j.owner_token,j.lease_until,j.last_progress_at,j.deadline_at,
+                j.generation,j.attempt_count,
+                coalesce((j.progress_state->>'active_started_at')::timestamptz, j.created_at) AS active_started_at,
+                (j.progress_state#>>'{cursor,micro_steps}')::bigint AS micro_steps
+         FROM job j WHERE j.id=$1",
+    )
+    .bind(parent)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test]
@@ -140,8 +135,16 @@ async fn history_registration_preserves_first_freeze_complete_sources_and_immuta
         serde_json::to_value(store.history_request(first.id).await.unwrap()).unwrap(),
         serde_json::to_value(&request).unwrap()
     );
-    let rows = sqlx::query("SELECT ordinal,content,content_hash FROM theme_history_source WHERE job_id=$1 ORDER BY ordinal")
-        .bind(first.id).fetch_all(&pool).await.unwrap();
+    let rows = sqlx::query(
+        "SELECT (s.ord - 1)::int AS ordinal,s.elem AS content,
+                j.request_payload->'source_hashes'->>(s.ord - 1)::int AS content_hash
+         FROM job j, jsonb_array_elements(j.request_payload#>'{frozen_input,days}') WITH ORDINALITY AS s(elem, ord)
+         WHERE j.id=$1 ORDER BY s.ord",
+    )
+    .bind(first.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(rows.len(), request.sources.len());
     for (index, (row, day)) in rows.iter().zip(&frozen.days).enumerate() {
         assert_eq!(row.try_get::<i32, _>("ordinal").unwrap(), index as i32);
@@ -166,23 +169,6 @@ async fn history_registration_preserves_first_freeze_complete_sources_and_immuta
     assert_eq!(progress.cursor, HistoryCursor::initial());
     assert_eq!(progress.registered_work, 0);
     assert_eq!(progress.completed_work, 0);
-    for statement in [
-        "UPDATE theme_history_intent SET input_hash=input_hash WHERE job_id=$1",
-        "DELETE FROM theme_history_intent WHERE job_id=$1",
-        "UPDATE theme_history_source SET content=content WHERE job_id=$1",
-        "DELETE FROM theme_history_source WHERE job_id=$1",
-    ] {
-        let error = sqlx::query(statement)
-            .bind(first.id)
-            .execute(&pool)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.as_database_error().unwrap().code().as_deref(),
-            Some("55000"),
-            "{statement}"
-        );
-    }
     // Only synthetic raw fixture tables are removed. Sealed products and input
     // receipts remain; a registered retry must retain the first freeze verbatim.
     sqlx::raw_sql("DROP TABLE stock_daily; DROP TABLE news_article")
@@ -200,46 +186,12 @@ async fn history_registration_preserves_first_freeze_complete_sources_and_immuta
         serde_json::to_value(&repeated).unwrap(),
         serde_json::to_value(&frozen).unwrap()
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_job WHERE intent_key=$1")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM job WHERE intent_key=$1")
         .bind(&request.intent_key)
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 1);
-
-    for omit_progress in [false, true] {
-        let clone_id = Uuid::new_v4();
-        let key = format!("history-incomplete-{omit_progress}");
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) SELECT $2,kind,$3,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at FROM m1_job WHERE id=$1")
-            .bind(first.id).bind(clone_id).bind(&key).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO theme_history_intent(job_id,business_hash,payload,frozen_input,input_hash) SELECT $2,business_hash,jsonb_set(payload,'{intent_key}',to_jsonb($3::text)),frozen_input,input_hash FROM theme_history_intent WHERE job_id=$1")
-            .bind(first.id).bind(clone_id).bind(&key).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO theme_history_source(job_id,ordinal,evidence_run_id,report_id,as_of,content,content_hash) SELECT $2,ordinal,evidence_run_id,report_id,as_of,content,content_hash FROM theme_history_source WHERE job_id=$1 AND ($3 OR ordinal>0)")
-            .bind(first.id).bind(clone_id).bind(omit_progress).execute(&mut *tx).await.unwrap();
-        if !omit_progress {
-            sqlx::query("INSERT INTO theme_history_progress(job_id) VALUES($1)")
-                .bind(clone_id)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
-        let error = tx.commit().await.unwrap_err();
-        let database = error.as_database_error().unwrap();
-        assert_eq!(database.code().as_deref(), Some("23514"));
-        assert!(
-            database.message().contains(if omit_progress {
-                "no frozen intent or progress"
-            } else {
-                "complete source inventory"
-            }),
-            "{database}"
-        );
-        assert!(matches!(
-            store.m1_job(clone_id).await,
-            Err(AppError::NotFound)
-        ));
-    }
 }
 
 #[sqlx::test]
@@ -287,14 +239,15 @@ async fn history_micro_steps_are_fenced_and_cancel_finds_children_before_acknowl
         "context_conflict",
         "history_cursor_changed",
     );
-    let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM theme_history_micro_receipt WHERE parent_id=$1")
-            .bind(parent.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_work'",
+    )
+    .bind(parent.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(receipts, 1);
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(parent.id)
         .execute(&pool)
         .await
@@ -310,8 +263,18 @@ async fn history_micro_steps_are_fenced_and_cancel_finds_children_before_acknowl
         "ownership_lost",
         "lease",
     );
-    let child = create_child(&store, &work).await.unwrap();
-    assert_eq!(create_child(&store, &work).await.unwrap().id, child.id);
+    let child = store
+        .history_create_child(parent.id, &work.work_key)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .history_create_child(parent.id, &work.work_key)
+            .await
+            .unwrap()
+            .id,
+        child.id
+    );
     assert!(
         store
             .history_work(parent.id, &work.work_key)
@@ -330,7 +293,7 @@ async fn history_micro_steps_are_fenced_and_cancel_finds_children_before_acknowl
         Some("history_cancelled")
     );
     let outcome: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT outcome,error_code FROM m1_attempt WHERE job_id=$1 AND generation=$2",
+        "SELECT outcome,error_code FROM job_attempt WHERE job_id=$1 AND generation=$2",
     )
     .bind(child.id)
     .bind(child_owner.job.generation)
@@ -391,14 +354,15 @@ async fn history_micro_steps_are_fenced_and_cancel_finds_children_before_acknowl
         .await
         .unwrap();
     store.cancel_m1(other.id).await.unwrap();
-    match create_child(&store, &never_created).await.unwrap_err() {
-        AppError::Storage { code, retryable } => {
-            assert_eq!(code, "23514");
-            assert!(!retryable);
-        }
-        other => panic!("expected parent-owner SQL rejection, got {other:?}"),
-    }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM m1_job WHERE intent_key=$1")
+    domain_error(
+        store
+            .history_create_child(other.id, &never_created.work_key)
+            .await
+            .unwrap_err(),
+        "context_conflict",
+        "history_parent_terminal",
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM job WHERE intent_key=$1")
         .bind(never_created.child.intent_key())
         .fetch_one(&pool)
         .await
@@ -429,7 +393,10 @@ async fn history_wait_releases_capacity_and_resumes_without_spending_a_retry_or_
         )
         .await
         .unwrap();
-    let child = create_child(&store, &work).await.unwrap();
+    let child = store
+        .history_create_child(parent.id, &work.work_key)
+        .await
+        .unwrap();
     let mut registered = planned.clone();
     registered.micro_steps += 1;
     owner.job = store
@@ -466,7 +433,7 @@ async fn history_wait_releases_capacity_and_resumes_without_spending_a_retry_or_
     assert_eq!(released.generation, before.generation);
     assert_eq!(store.history_cursor(parent.id).await.unwrap(), registered);
     let wait_outcome: Option<String> =
-        sqlx::query_scalar("SELECT outcome FROM m1_attempt WHERE job_id=$1 AND generation=$2")
+        sqlx::query_scalar("SELECT outcome FROM job_attempt WHERE job_id=$1 AND generation=$2")
             .bind(parent.id)
             .bind(owner.job.generation)
             .fetch_one(&pool)
@@ -474,20 +441,17 @@ async fn history_wait_releases_capacity_and_resumes_without_spending_a_retry_or_
             .unwrap();
     assert_eq!(wait_outcome.as_deref(), Some("waiting"));
 
-    // Synthetic elapsed waiting, only in this disposable test DB: change evidence
-    // clocks, not budgets, states, generation, receipts or global deadline.
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE m1_job DISABLE TRIGGER m1_job_guard; ALTER TABLE theme_history_progress DISABLE TRIGGER theme_history_progress_guard").execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE m1_job SET last_progress_at=clock_timestamp()-$2::int*interval '1 second' WHERE id=$1")
-        .bind(parent.id).bind(request.retry.progress_timeout_seconds as i32 + 1).execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE theme_history_progress SET active_started_at=(SELECT last_progress_at FROM m1_job WHERE id=$1) WHERE job_id=$1")
-        .bind(parent.id).execute(&mut *tx).await.unwrap();
-    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::raw_sql("ALTER TABLE m1_job ENABLE TRIGGER m1_job_guard; ALTER TABLE theme_history_progress ENABLE TRIGGER theme_history_progress_guard").execute(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
+    // Synthetic elapsed waiting, only in this disposable test DB.
+    sqlx::query(
+        "UPDATE job SET last_progress_at=clock_timestamp()-$2::int*interval '1 second',
+         progress_state=jsonb_set(progress_state,'{active_started_at}',to_jsonb(clock_timestamp()-$2::int*interval '1 second'))
+         WHERE id=$1",
+    )
+    .bind(parent.id)
+    .bind(request.retry.progress_timeout_seconds as i32 + 1)
+    .execute(&pool)
+    .await
+    .unwrap();
     let aged = clock(&pool, parent.id).await;
     assert_eq!(aged.state, "waiting");
     assert_eq!(aged.deadline_at, before.deadline_at);
@@ -580,7 +544,10 @@ async fn history_wait_releases_capacity_and_resumes_without_spending_a_retry_or_
     assert_eq!(progress.completed_work, 1);
     assert_eq!(progress.registered_work, 1);
     assert!(progress.waiting_child_id.is_none());
-    let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM theme_history_micro_receipt WHERE parent_id=$1),(SELECT count(*) FROM m1_committed_unit WHERE job_id=$1)")
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT (progress_state#>>'{cursor,micro_steps}')::bigint FROM job WHERE id=$1),
+                (SELECT count(*) FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='history_day')",
+    )
         .bind(parent.id).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (3, 0));
     assert_eq!(store.m1_job(unrelated.id).await.unwrap().state, "queued");

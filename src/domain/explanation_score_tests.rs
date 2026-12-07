@@ -196,7 +196,31 @@ fn original_business_facts_and_registered_group_controls_have_distinct_tiers() {
     );
     evidence.quality = EvidenceQuality::PassedRegisteredNull;
     assert_eq!(
-        channel(LinkKind::TradingLink, &[evidence], None, true, false).score,
+        channel(
+            LinkKind::TradingLink,
+            &[evidence.clone()],
+            None,
+            true,
+            false
+        )
+        .score,
         1
+    );
+    // Real post-close statistical groups carry Uncertain support and after-close timestamps.
+    evidence.support = EvidenceSupport::Uncertain;
+    evidence.before_session_close = false;
+    let postclose = channel(
+        LinkKind::TradingLink,
+        &[evidence.clone()],
+        None,
+        true,
+        false,
+    );
+    assert_eq!(postclose.score, 1);
+    assert_eq!(postclose.status, "discovery_statistic");
+    evidence.quality = EvidenceQuality::UnvalidatedGroup;
+    assert_eq!(
+        channel(LinkKind::TradingLink, &[evidence], None, true, false).score,
+        0
     );
 }

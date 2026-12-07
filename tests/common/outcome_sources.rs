@@ -35,13 +35,12 @@ pub(super) async fn fixture(pool: &PgPool) -> (PgStore, StateRunRequest, Outcome
         }));
     }
     let second_report: Uuid = serde_json::from_value(selected[1]["report_id"].clone()).unwrap();
-    let calendar: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload->'calendar' FROM candidate_report_intent WHERE job_id=$1",
-    )
-    .bind(second_report)
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let calendar: serde_json::Value =
+        sqlx::query_scalar("SELECT request_payload->'calendar' FROM job WHERE id=$1")
+            .bind(second_report)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     let request: OutcomeRunRequest = serde_json::from_value(serde_json::json!({
         "intent_key": "synthetic-outcome-sources",
         "episode_run_id": state.sources[0].episode_run_id,
@@ -332,7 +331,7 @@ async fn outcome_sources_reject_wrong_selection_and_corrupt_sealed_coordinates(p
 
     let second = request.sources[1].episode_run_id.unwrap();
     let branch: serde_json::Value =
-        sqlx::query_scalar("SELECT payload FROM episode_intent WHERE job_id=$1")
+        sqlx::query_scalar("SELECT request_payload->'request' FROM job WHERE id=$1")
             .bind(second)
             .fetch_one(&pool)
             .await
@@ -618,13 +617,12 @@ async fn outcome_sources_follow_current_origin_for_dynamic_confirmations(pool: P
     assert_eq!(member_run.frozen_context.origin, current.observation.origin);
     assert_ne!(member_run.frozen_context.origin, initial.observation.origin);
     assert_eq!(member_run.context.as_of, third_as_of);
-    let calendar: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload->'calendar' FROM candidate_report_intent WHERE job_id=$1",
-    )
-    .bind(evidence.report_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let calendar: serde_json::Value =
+        sqlx::query_scalar("SELECT request_payload->'calendar' FROM job WHERE id=$1")
+            .bind(evidence.report_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let first_evidence = store
         .theme_run(first_request.evidence_run_id)
         .await

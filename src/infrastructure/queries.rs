@@ -41,11 +41,12 @@ impl QueryRepository for PgStore {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let version: Uuid = sqlx::query_scalar("SELECT dataset_id FROM replay_job WHERE id=$1")
-            .bind(query.run_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let version: Uuid =
+            sqlx::query_scalar("SELECT manifest_id FROM job WHERE id=$1 AND kind='replay'")
+                .bind(query.run_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AppError::NotFound)?;
         if query.data_version != version {
             return Err(DomainError::new(
                 "context_conflict",
@@ -55,7 +56,8 @@ impl QueryRepository for PgStore {
             .into());
         }
         let row = sqlx::query(
-            "SELECT as_of,content_hash,content FROM input_snapshot WHERE run_id=$1 AND as_of=$2",
+            "SELECT as_of,content_hash,content FROM job_unit_receipt
+             WHERE job_id=$1 AND unit_kind='input_snapshot' AND as_of=$2",
         )
         .bind(query.run_id)
         .bind(query.as_of)
@@ -86,7 +88,7 @@ impl QueryRepository for PgStore {
             .execute(&mut *tx)
             .await?;
         let data_version: Uuid =
-            sqlx::query_scalar("SELECT dataset_id FROM replay_job WHERE id=$1")
+            sqlx::query_scalar("SELECT manifest_id FROM job WHERE id=$1 AND kind='replay'")
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await?
@@ -116,7 +118,8 @@ impl QueryRepository for PgStore {
             (Some(cursor.visible_through), Some(cursor.after))
         } else {
             let upper: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-                "SELECT max(as_of) FROM input_snapshot WHERE run_id=$1 AND as_of<=$2",
+                "SELECT max(as_of) FROM job_unit_receipt
+                 WHERE job_id=$1 AND unit_kind='input_snapshot' AND as_of<=$2",
             )
             .bind(id)
             .bind(query.as_of)
@@ -124,8 +127,18 @@ impl QueryRepository for PgStore {
             .await?;
             (upper, None)
         };
-        let rows=sqlx::query("SELECT as_of,content_hash,content FROM input_snapshot WHERE run_id=$1 AND as_of<=$2 AND ($3::timestamptz IS NULL OR as_of>$3) ORDER BY as_of LIMIT $4")
-            .bind(id).bind(visible_through).bind(after).bind(i32::from(query.limit)+1).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT as_of,content_hash,content FROM job_unit_receipt
+             WHERE job_id=$1 AND unit_kind='input_snapshot' AND as_of<=$2
+               AND ($3::timestamptz IS NULL OR as_of>$3)
+             ORDER BY as_of LIMIT $4",
+        )
+        .bind(id)
+        .bind(visible_through)
+        .bind(after)
+        .bind(i32::from(query.limit) + 1)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut items = rows
             .into_iter()
             .map(snapshot_view)
@@ -160,14 +173,20 @@ impl QueryRepository for PgStore {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let row = sqlx::query("SELECT * FROM replay_job WHERE id=$1")
+        let row = sqlx::query("SELECT * FROM job WHERE id=$1 AND kind='replay'")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::NotFound)?;
         let created_at = row.try_get("created_at")?;
         let job = decode_job(row)?;
-        let rows=sqlx::query("SELECT started_at,ended_at,outcome,error_code FROM replay_attempt WHERE job_id=$1 ORDER BY generation LIMIT 10").bind(id).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT started_at,ended_at,outcome,error_code FROM job_attempt
+             WHERE job_id=$1 ORDER BY generation LIMIT 10",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut attempts = Vec::new();
         for (index, row) in rows.into_iter().enumerate() {
             attempts.push(AttemptView {

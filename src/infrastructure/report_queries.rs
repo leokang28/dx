@@ -1,4 +1,4 @@
-use super::facts::PgStore;
+use super::{daily_report::StoredNewsContext, facts::PgStore};
 use crate::{
     application::{
         daily_report::ReportRepository,
@@ -11,7 +11,9 @@ use crate::{
     },
 };
 use sqlx::Row;
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
 fn decode<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T> {
     Ok(serde_json::from_value(v).map_err(|_| {
         DomainError::new(
@@ -39,6 +41,7 @@ fn article(r: &sqlx::postgres::PgRow) -> Result<ArticleEvidence> {
 fn invalid_cursor() -> AppError {
     DomainError::invalid("cursor", "invalid collection cursor").into()
 }
+
 impl ReportQueryRepository for PgStore {
     async fn report_page(
         &self,
@@ -56,9 +59,42 @@ impl ReportQueryRepository for PgStore {
                     .map(|s| s.parse::<i32>().map_err(|_| invalid_cursor()))
                     .transpose()?
                     .unwrap_or(-1);
-                let rows=sqlx::query("SELECT c.ordinal,c.event_id,c.expected_members,c.content AS candidate_content,x.content AS market_content,a.* FROM report_news_context x JOIN news_run_candidate c ON c.run_id=x.news_run_id AND c.ordinal=x.ordinal JOIN article_evidence a ON a.id=c.anchor_evidence_id WHERE x.report_id=$1 AND c.ordinal>$2 AND a.published_at<=$3 ORDER BY c.ordinal LIMIT $4").bind(id).bind(after).bind(report.as_of).bind(limit).fetch_all(&self.pool).await?;
+                let contexts_val: serde_json::Value =
+                    sqlx::query_scalar("SELECT news_contexts FROM candidate_report WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&self.pool)
+                        .await?;
+                let ctx_map: BTreeMap<usize, StoredNewsContext> =
+                    decode::<Vec<StoredNewsContext>>(contexts_val)?
+                        .into_iter()
+                        .map(|c| (c.ordinal, c))
+                        .collect();
+                let rows = sqlx::query(
+                    "SELECT c.ordinal,c.event_id,c.expected_members,c.content AS candidate_content,a.*
+                     FROM news_event c
+                     JOIN article_evidence a ON a.id=c.anchor_evidence_id
+                     WHERE c.run_id=$1 AND c.ordinal>$2 AND a.published_at<=$3
+                     ORDER BY c.ordinal LIMIT $4",
+                )
+                .bind(report.news_run_id)
+                .bind(after)
+                .bind(report.as_of)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?;
                 for r in rows {
                     let ordinal = r.try_get::<i32, _>("ordinal")? as usize;
+                    let market = ctx_map
+                        .get(&ordinal)
+                        .ok_or_else(|| {
+                            DomainError::new(
+                                "invariant_violation",
+                                "news_context",
+                                "missing report news context",
+                            )
+                        })?
+                        .content
+                        .clone();
                     values.push((
                         ordinal.to_string(),
                         ReportItem::News(Box::new(ReportNewsItem {
@@ -69,7 +105,7 @@ impl ReportQueryRepository for PgStore {
                                 content: decode(r.try_get("candidate_content")?)?,
                                 anchor: article(&r)?,
                             },
-                            market: decode(r.try_get("market_content")?)?,
+                            market,
                         })),
                     ));
                 }
@@ -104,7 +140,18 @@ impl ReportQueryRepository for PgStore {
                     })
                     .transpose()?
                     .unwrap_or_default();
-                let rows=sqlx::query("SELECT left_security,right_security,content FROM candidate_edge WHERE run_id=$1 AND (left_security COLLATE \"C\",right_security COLLATE \"C\")>($2,$3) ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\" LIMIT $4").bind(report.market_run_id).bind(left).bind(right).bind(limit).fetch_all(&self.pool).await?;
+                let rows = sqlx::query(
+                    "SELECT left_security,right_security,content
+                     FROM candidate_edge
+                     WHERE run_id=$1 AND (left_security COLLATE \"C\",right_security COLLATE \"C\")>($2,$3)
+                     ORDER BY left_security COLLATE \"C\",right_security COLLATE \"C\" LIMIT $4",
+                )
+                .bind(report.market_run_id)
+                .bind(left)
+                .bind(right)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?;
                 for r in rows {
                     values.push((
                         format!(
@@ -124,8 +171,19 @@ impl ReportQueryRepository for PgStore {
                     .map(|s| s.parse::<Uuid>().map_err(|_| invalid_cursor()))
                     .transpose()?
                     .unwrap_or(Uuid::nil());
-                // Membership is scoped to the frozen run, never the growing global event.
-                let rows=sqlx::query("SELECT a.* FROM news_candidate_evidence e JOIN article_evidence a ON a.id=e.evidence_id WHERE e.run_id=$1 AND e.ordinal=$2 AND a.id>$3 AND a.published_at<=$4 ORDER BY a.id LIMIT $5").bind(report.news_run_id).bind(ordinal as i32).bind(after).bind(report.as_of).bind(limit).fetch_all(&self.pool).await?;
+                let rows = sqlx::query(
+                    "SELECT a.* FROM news_event e
+                     JOIN article_evidence a ON a.id = ANY(e.evidence_ids)
+                     WHERE e.run_id=$1 AND e.ordinal=$2 AND a.id>$3 AND a.published_at<=$4
+                     ORDER BY a.id LIMIT $5",
+                )
+                .bind(report.news_run_id)
+                .bind(ordinal as i32)
+                .bind(after)
+                .bind(report.as_of)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?;
                 for r in rows {
                     let a = article(&r)?;
                     values.push((a.id.to_string(), ReportItem::Evidence(a)));

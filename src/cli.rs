@@ -1,10 +1,4 @@
 //! Bounded local input shared by the CLI and its contract tests.
-pub mod comparison;
-pub mod comparison_reads;
-pub mod comparison_report;
-pub mod research;
-pub mod research_report;
-mod research_text;
 use crate::{application::error::Result, domain::error::DomainError};
 use serde::de::DeserializeOwned;
 use std::{fs::File, io::Read, path::Path};

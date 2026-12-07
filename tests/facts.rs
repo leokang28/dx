@@ -26,27 +26,27 @@ async fn concurrent_duplicate_and_parser_upgrade_preserve_original(pool: PgPool)
         "revision_conflict"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_fact_version")
+        sqlx::query_scalar::<_, i64>("SELECT count(DISTINCT source_version_id) FROM fact_version")
             .fetch_one(&pool)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fact_revision")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fact_version")
             .fetch_one(&pool)
             .await
             .unwrap(),
         2
     );
     assert!(
-        sqlx::query("DELETE FROM fact_revision")
+        sqlx::query("DELETE FROM fact_version")
             .execute(&pool)
             .await
             .is_err()
     );
     assert!(
-        sqlx::query("UPDATE source_fact_version SET raw_payload='overwritten'")
+        sqlx::query("UPDATE fact_version SET raw_payload='overwritten'")
             .execute(&pool)
             .await
             .is_err()

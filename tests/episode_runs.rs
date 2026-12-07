@@ -1,98 +1,4 @@
 //! Synthetic source integration: real SQL, leases and frozen daily M1/M2 products.
-#[path = "common/comparison_body_queries.rs"]
-mod comparison_body_queries;
-#[path = "common/comparison_cli.rs"]
-mod comparison_cli;
-#[path = "common/comparison_cli_reads.rs"]
-mod comparison_cli_reads;
-#[path = "common/comparison_cohorts.rs"]
-mod comparison_cohorts;
-#[path = "common/comparison_detection.rs"]
-mod comparison_detection;
-#[path = "common/comparison_feature_range.rs"]
-mod comparison_feature_range;
-#[path = "common/comparison_feature_sources.rs"]
-mod comparison_feature_sources;
-#[path = "common/comparison_frozen_inputs.rs"]
-mod comparison_frozen_inputs;
-#[path = "common/comparison_group_sources.rs"]
-mod comparison_group_sources;
-#[path = "common/comparison_http.rs"]
-mod comparison_http;
-#[path = "common/comparison_http_reads.rs"]
-mod comparison_http_reads;
-#[path = "common/comparison_linear_preparation.rs"]
-mod comparison_linear_preparation;
-#[path = "common/comparison_link_sources.rs"]
-mod comparison_link_sources;
-#[path = "common/comparison_market_sources.rs"]
-mod comparison_market_sources;
-#[path = "common/comparison_member_sources.rs"]
-mod comparison_member_sources;
-#[path = "common/comparison_model_persistence.rs"]
-mod comparison_model_persistence;
-#[path = "common/comparison_model_publication.rs"]
-mod comparison_model_publication;
-#[path = "common/comparison_model_restoration.rs"]
-mod comparison_model_restoration;
-#[path = "common/comparison_model_storage.rs"]
-mod comparison_model_storage;
-#[path = "common/comparison_news_sources.rs"]
-mod comparison_news_sources;
-#[path = "common/comparison_page_queries.rs"]
-mod comparison_page_queries;
-#[path = "common/comparison_pages.rs"]
-mod comparison_pages;
-#[path = "common/comparison_prediction_persistence.rs"]
-mod comparison_prediction_persistence;
-#[path = "common/comparison_prediction_preparation.rs"]
-mod comparison_prediction_preparation;
-#[path = "common/comparison_prediction_publication.rs"]
-mod comparison_prediction_publication;
-#[path = "common/comparison_price_sources.rs"]
-mod comparison_price_sources;
-#[path = "common/comparison_queries.rs"]
-mod comparison_queries;
-#[path = "common/comparison_registration.rs"]
-mod comparison_registration;
-#[path = "common/comparison_report_export.rs"]
-mod comparison_report_export;
-#[path = "common/comparison_report_input.rs"]
-mod comparison_report_input;
-#[path = "common/comparison_report_render.rs"]
-mod comparison_report_render;
-#[path = "common/comparison_request.rs"]
-mod comparison_request;
-#[path = "common/comparison_responses.rs"]
-mod comparison_responses;
-#[path = "common/comparison_samples.rs"]
-mod comparison_samples;
-#[path = "common/comparison_state_sources.rs"]
-mod comparison_state_sources;
-#[path = "common/comparison_statistics_persistence.rs"]
-mod comparison_statistics_persistence;
-#[path = "common/comparison_statistics_preparation.rs"]
-mod comparison_statistics_preparation;
-#[path = "common/comparison_statistics_restoration.rs"]
-mod comparison_statistics_restoration;
-#[path = "common/comparison_storage_budget.rs"]
-mod comparison_storage_budget;
-#[path = "common/comparison_summary_persistence.rs"]
-mod comparison_summary_persistence;
-#[path = "common/comparison_summary_preparation.rs"]
-mod comparison_summary_preparation;
-#[path = "common/comparison_summary_storage.rs"]
-mod comparison_summary_storage;
-#[path = "common/comparison_training.rs"]
-mod comparison_training;
-#[path = "common/comparison_tuning_preparation.rs"]
-mod comparison_tuning_preparation;
-#[path = "common/comparison_work_plan.rs"]
-mod comparison_work_plan;
-#[path = "common/comparison_worker.rs"]
-mod comparison_worker;
-#[path = "common/comparison_worker_numeric.rs"]
-mod comparison_worker_numeric;
 #[path = "common/history_capacity.rs"]
 mod history_capacity;
 #[path = "common/history_compatibility.rs"]
@@ -123,168 +29,8 @@ mod outcome_interfaces;
 mod outcome_sources;
 #[path = "common/outcome_storage.rs"]
 mod outcome_storage;
-#[path = "common/research_capability_sources.rs"]
-mod research_capability_sources;
-#[path = "common/research_cli.rs"]
-mod research_cli;
-#[path = "common/research_groups.rs"]
-mod research_groups;
-#[path = "common/research_http.rs"]
-mod research_http;
-#[path = "common/research_lineage.rs"]
-mod research_lineage;
-#[path = "common/research_links.rs"]
-mod research_links;
-#[path = "common/research_market.rs"]
-mod research_market;
-#[path = "common/research_member_evidence.rs"]
-mod research_member_evidence;
-#[path = "common/research_member_facts.rs"]
-mod research_member_facts;
-#[path = "common/research_member_market.rs"]
-mod research_member_market;
-#[path = "common/research_member_response.rs"]
-mod research_member_response;
-#[path = "common/research_members.rs"]
-mod research_members;
-#[path = "common/research_news.rs"]
-mod research_news;
-#[path = "common/research_outcomes.rs"]
-mod research_outcomes;
-#[path = "common/research_pages.rs"]
-mod research_pages;
-#[path = "common/research_persistence.rs"]
-mod research_persistence;
-#[path = "common/research_queries.rs"]
-mod research_queries;
-#[path = "common/research_registration.rs"]
-mod research_registration;
-#[path = "common/research_report_export.rs"]
-mod research_report_export;
-#[path = "common/research_report_render.rs"]
-mod research_report_render;
-#[path = "common/research_samples.rs"]
-mod research_samples;
-#[path = "common/research_source_index.rs"]
-mod research_source_index;
-#[path = "common/research_sources.rs"]
-mod research_sources;
-#[path = "common/research_state_episodes.rs"]
-mod research_state_episodes;
-#[path = "common/research_state_evidence.rs"]
-mod research_state_evidence;
-#[path = "common/research_state_market.rs"]
-mod research_state_market;
-#[path = "common/research_state_members.rs"]
-mod research_state_members;
-#[path = "common/research_states.rs"]
-mod research_states;
-#[path = "common/research_worker.rs"]
-mod research_worker;
 #[path = "common/state_interfaces.rs"]
 mod state_interfaces;
-#[path = "common/validation_agreement.rs"]
-mod validation_agreement;
-#[path = "common/validation_attribution.rs"]
-mod validation_attribution;
-#[path = "common/validation_attribution_candidates.rs"]
-mod validation_attribution_candidates;
-#[path = "common/validation_attribution_input.rs"]
-mod validation_attribution_input;
-#[path = "common/validation_comparison_original.rs"]
-mod validation_comparison_original;
-#[path = "common/validation_dependencies.rs"]
-mod validation_dependencies;
-#[path = "common/validation_dependency_cohorts.rs"]
-mod validation_dependency_cohorts;
-#[path = "common/validation_dependency_graph.rs"]
-mod validation_dependency_graph;
-#[path = "common/validation_dependency_inputs.rs"]
-mod validation_dependency_inputs;
-#[path = "common/validation_dependency_inventory.rs"]
-mod validation_dependency_inventory;
-#[path = "common/validation_dependency_preparation.rs"]
-mod validation_dependency_preparation;
-#[path = "common/validation_dependency_projection.rs"]
-mod validation_dependency_projection;
-#[path = "common/validation_discovery.rs"]
-mod validation_discovery;
-#[path = "common/validation_evaluation.rs"]
-mod validation_evaluation;
-#[path = "common/validation_evaluation_storage.rs"]
-mod validation_evaluation_storage;
-#[path = "common/validation_history_children.rs"]
-mod validation_history_children;
-#[path = "common/validation_history_complete.rs"]
-mod validation_history_complete;
-#[path = "common/validation_history_gaps.rs"]
-mod validation_history_gaps;
-#[path = "common/validation_input_preparation.rs"]
-mod validation_input_preparation;
-#[path = "common/validation_input_reads.rs"]
-mod validation_input_reads;
-#[path = "common/validation_input_recovery_faults.rs"]
-mod validation_input_recovery_faults;
-#[path = "common/validation_input_recovery_interruptions.rs"]
-mod validation_input_recovery_interruptions;
-#[path = "common/validation_input_restoration.rs"]
-mod validation_input_restoration;
-#[path = "common/validation_market_days.rs"]
-mod validation_market_days;
-#[path = "common/validation_matrix_population.rs"]
-mod validation_matrix_population;
-#[path = "common/validation_planning_failure.rs"]
-mod validation_planning_failure;
-#[path = "common/validation_planning_inventory.rs"]
-mod validation_planning_inventory;
-#[path = "common/validation_preparation_storage.rs"]
-mod validation_preparation_storage;
-#[path = "common/validation_registered_sources.rs"]
-mod validation_registered_sources;
-#[path = "common/validation_release_calibrations.rs"]
-mod validation_release_calibrations;
-#[path = "common/validation_release_context.rs"]
-mod validation_release_context;
-#[path = "common/validation_release_matrix.rs"]
-mod validation_release_matrix;
-#[path = "common/validation_release_requirements.rs"]
-mod validation_release_requirements;
-#[path = "common/validation_release_source.rs"]
-mod validation_release_source;
-#[path = "common/validation_release_sources.rs"]
-mod validation_release_sources;
-#[path = "common/validation_retrospective_sources.rs"]
-mod validation_retrospective_sources;
-#[path = "common/validation_rolling_audit.rs"]
-mod validation_rolling_audit;
-#[path = "common/validation_rolling_labels.rs"]
-mod validation_rolling_labels;
-#[path = "common/validation_schema.rs"]
-mod validation_schema;
-#[path = "common/validation_sensitivity.rs"]
-mod validation_sensitivity;
-#[path = "common/validation_sensitivity_scenarios.rs"]
-mod validation_sensitivity_scenarios;
-#[path = "common/validation_sensitivity_source.rs"]
-mod validation_sensitivity_source;
-#[path = "common/validation_statistics_recovery.rs"]
-mod validation_statistics_recovery;
-#[path = "common/validation_statistics_registration.rs"]
-mod validation_statistics_registration;
-#[path = "common/validation_statistics_storage.rs"]
-mod validation_statistics_storage;
-#[path = "common/validation_strata_inventory.rs"]
-mod validation_strata_inventory;
-#[path = "common/validation_strata_population.rs"]
-mod validation_strata_population;
-#[path = "common/validation_stratification.rs"]
-mod validation_stratification;
-#[path = "common/validation_threshold.rs"]
-mod validation_threshold;
-#[path = "common/validation_threshold_statistics.rs"]
-mod validation_threshold_statistics;
-#[path = "common/validation_threshold_units.rs"]
-mod validation_threshold_units;
 use dx::application::state_runs::*;
 use dx::domain::state_request::{StatePreviousRequest, StateRunRequest, StateSourceRequest};
 use dx::{
@@ -343,19 +89,13 @@ fn state_commit(id: Uuid, output: &dx::domain::state_tracking::StateResult) -> M
 
 #[sqlx::test]
 async fn state_runs_sql_rejects_episode_identity_outside_selected_branch(pool: PgPool) {
-    let (store, _, _, request) = state_fixture(&pool).await;
-    let job = store.create_state_job(&request).await.unwrap();
-    let id = Uuid::new_v4();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) SELECT $2,kind,'state-false-identity',request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at FROM m1_job WHERE id=$1").bind(job.id).bind(id).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO theme_state_intent(job_id,episode_id,prior_member_run_id,previous_run_id,previous_as_of,business_hash,payload,frozen_input,input_hash) SELECT $2,repeat('a',64),prior_member_run_id,previous_run_id,previous_as_of,business_hash,jsonb_set(payload,'{episode_id}',to_jsonb(repeat('a',64))),jsonb_set(frozen_input,'{input,episode_id}',to_jsonb(repeat('a',64))),input_hash FROM theme_state_intent WHERE job_id=$1").bind(job.id).bind(id).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO theme_state_source(job_id,ordinal,episode_run_id,report_id,member_run_id,as_of,episode_hash,report_hash,member_hash) SELECT $2,ordinal,episode_run_id,report_id,member_run_id,as_of,episode_hash,report_hash,member_hash FROM theme_state_source WHERE job_id=$1").bind(job.id).bind(id).execute(&mut *tx).await.unwrap();
-    let error = tx.commit().await.unwrap_err();
+    let (store, _, _, mut request) = state_fixture(&pool).await;
+    request.intent_key = "state-false-identity".into();
+    request.episode_id = "a".repeat(64);
     assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("23514")
+        store.create_state_job(&request).await.unwrap_err().code(),
+        "not_found"
     );
-    assert!(store.m1_job(id).await.is_err());
 }
 
 #[sqlx::test]
@@ -394,10 +134,8 @@ async fn state_runs_worker_seals_repeatably_and_preserves_immutable_sources(pool
         "context_conflict"
     );
     for sql in [
-        "UPDATE theme_state_intent SET input_hash=repeat('a',64) WHERE job_id=$1",
-        "DELETE FROM theme_state_source WHERE job_id=$1",
-        "UPDATE theme_state_snapshot SET state='inactive' WHERE run_id=$1",
         "UPDATE theme_state_run SET content_hash=repeat('a',64) WHERE id=$1",
+        "DELETE FROM theme_state_run WHERE id=$1",
     ] {
         assert!(
             sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
@@ -411,13 +149,6 @@ async fn state_runs_worker_seals_repeatably_and_preserves_immutable_sources(pool
         store.state_result(job.id).await.unwrap().content_hash,
         result.content_hash
     );
-    // A new SQL intent with no source rows must fail at commit, not remain an orphan.
-    let mut tx = pool.begin().await.unwrap();
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) SELECT $2,kind,'state-incomplete-sql',request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at FROM m1_job WHERE id=$1").bind(job.id).bind(id).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO theme_state_intent(job_id,episode_id,prior_member_run_id,previous_run_id,previous_as_of,business_hash,payload,frozen_input,input_hash) SELECT $2,episode_id,prior_member_run_id,previous_run_id,previous_as_of,business_hash,payload,frozen_input,input_hash FROM theme_state_intent WHERE job_id=$1").bind(job.id).bind(id).execute(&mut *tx).await.unwrap();
-    assert!(tx.commit().await.is_err());
-    assert!(store.m1_job(id).await.is_err());
     // Retry resolves the registered intent even if upstream raw tables disappear.
     sqlx::raw_sql("DROP TABLE stock_daily; DROP TABLE news_article")
         .execute(&pool)
@@ -442,16 +173,8 @@ async fn state_runs_incomplete_staging_rolls_back_and_stale_owner_cannot_publish
     );
     assert!(store.state_result(job.id).await.is_err());
     // Simulate interruption after the first immutable checkpoint, in this test DB only.
-    sqlx::raw_sql("ALTER TABLE theme_state_snapshot DISABLE TRIGGER USER")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("DELETE FROM theme_state_snapshot WHERE run_id=$1 AND ordinal=1")
         .bind(job.id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_state_snapshot ENABLE TRIGGER USER")
         .execute(&pool)
         .await
         .unwrap();
@@ -463,12 +186,11 @@ async fn state_runs_incomplete_staging_rolls_back_and_stale_owner_cannot_publish
     );
     assert!(!store.state_run(job.id).await.unwrap().sealed);
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
-    let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(receipts, 0);
     let mut corrupt = output.clone();
     corrupt.snapshots[0].reasons.push("corruption".into());
@@ -480,7 +202,7 @@ async fn state_runs_incomplete_staging_rolls_back_and_stale_owner_cannot_publish
             .code(),
         "context_conflict"
     );
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -507,7 +229,7 @@ async fn state_runs_incomplete_staging_rolls_back_and_stale_owner_cannot_publish
         output.content_hash
     );
     let receipt: Uuid = sqlx::query_scalar(
-        "SELECT state_run_id FROM m1_committed_unit WHERE job_id=$1 AND ordinal=0",
+        "SELECT artifact_id FROM job_unit_receipt WHERE job_id=$1 AND ordinal=0",
     )
     .bind(job.id)
     .fetch_one(&pool)
@@ -767,7 +489,7 @@ async fn root_output_is_atomic_immutable_and_repeatable(pool: PgPool) {
             .all(|s| s.transition == EpisodeTransition::Started)
     );
     let receipt: Uuid =
-        sqlx::query_scalar("SELECT episode_run_id FROM m1_committed_unit WHERE job_id=$1")
+        sqlx::query_scalar("SELECT artifact_id FROM job_unit_receipt WHERE job_id=$1")
             .bind(job.id)
             .fetch_one(&pool)
             .await
@@ -775,7 +497,7 @@ async fn root_output_is_atomic_immutable_and_repeatable(pool: PgPool) {
     assert_eq!(receipt, job.id);
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 1);
     assert!(
-        sqlx::query("DELETE FROM episode_snapshot WHERE run_id=$1")
+        sqlx::query("DELETE FROM episode_run WHERE id=$1")
             .bind(job.id)
             .execute(&pool)
             .await
@@ -815,7 +537,7 @@ async fn stale_owner_cannot_publish_and_staging_survives_takeover(pool: PgPool) 
             .fetch_one(&pool)
             .await
             .unwrap();
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -1005,25 +727,16 @@ async fn wrong_hash_and_missing_staged_source_never_publish_or_advance(pool: PgP
     assert!(store.episode_step(job.id).await.is_err());
 
     let original_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM episode_source_observation WHERE run_id=$1")
+        sqlx::query_scalar("SELECT count(*) FROM episode_snapshot WHERE run_id=$1")
             .bind(job.id)
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(original_count, 5);
     // Deliberate corruption only in SQLx's isolated synthetic test database.
-    // The expected source count and all other staged rows stay unchanged.
-    sqlx::raw_sql("ALTER TABLE episode_source_observation DISABLE TRIGGER USER")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let removed = sqlx::query("DELETE FROM episode_source_observation WHERE run_id=$1 AND observation_id=(SELECT min(observation_id) FROM episode_source_observation WHERE run_id=$1)")
+    let removed = sqlx::query("DELETE FROM episode_snapshot WHERE run_id=$1 AND snapshot_id=(SELECT min(snapshot_id) FROM episode_snapshot WHERE run_id=$1)")
         .bind(job.id).execute(&pool).await.unwrap().rows_affected();
     assert_eq!(removed, 1);
-    sqlx::raw_sql("ALTER TABLE episode_source_observation ENABLE TRIGGER USER")
-        .execute(&pool)
-        .await
-        .unwrap();
     assert_eq!(
         store
             .commit_m1(&lease, commit(job.id, &step))
@@ -1035,12 +748,11 @@ async fn wrong_hash_and_missing_staged_source_never_publish_or_advance(pool: PgP
     assert!(!store.episode_run(job.id).await.unwrap().sealed);
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
     assert!(store.episode_step(job.id).await.is_err());
-    let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(receipts, 0);
 
     let input = store.episode_input(job.id).await.unwrap();
@@ -1081,19 +793,18 @@ async fn cancelled_episode_cannot_publish_prepared_result(pool: PgPool) {
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
     assert!(store.claim_m1(Some(job.id)).await.unwrap().is_none());
     let attempt: String =
-        sqlx::query_scalar("SELECT outcome FROM m1_attempt WHERE job_id=$1 AND generation=$2")
+        sqlx::query_scalar("SELECT outcome FROM job_attempt WHERE job_id=$1 AND generation=$2")
             .bind(job.id)
             .bind(lease.job.generation)
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(attempt, "cancelled");
-    let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(receipts, 0);
 }
 
@@ -1150,7 +861,7 @@ async fn shutdown_while_staging_is_locked_releases_and_recovers(pool: PgPool) {
         prepared.content_hash
     );
     let outcomes: Vec<String> =
-        sqlx::query_scalar("SELECT outcome FROM m1_attempt WHERE job_id=$1 ORDER BY generation")
+        sqlx::query_scalar("SELECT outcome FROM job_attempt WHERE job_id=$1 ORDER BY generation")
             .bind(job.id)
             .fetch_all(&pool)
             .await
@@ -1162,13 +873,14 @@ async fn shutdown_while_staging_is_locked_releases_and_recovers(pool: PgPool) {
 async fn unpublished_relation_evidence_is_not_visible_to_a_historical_episode(pool: PgPool) {
     let (store, sources, base) = m1::fixture(&pool).await;
     let request = source(&store, &sources, &base, "episode-unpublished").await;
-    let old_events: Vec<String> = sqlx::query_scalar("SELECT id FROM news_event ORDER BY id")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let old_events: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT event_id FROM news_event ORDER BY event_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     let later = next_day(&pool, &store, &sources, &base, 1, true).await;
     let (future_event, evidence_id, published): (String, Uuid, chrono::DateTime<chrono::Utc>) =
-        sqlx::query_as("SELECT c.event_id,a.id,a.published_at FROM news_run_candidate c JOIN article_evidence a ON a.id=c.anchor_evidence_id WHERE a.published_at>$1 ORDER BY a.published_at,c.event_id LIMIT 1")
+        sqlx::query_as("SELECT c.event_id,a.id,a.published_at FROM news_event c JOIN article_evidence a ON a.id=c.anchor_evidence_id WHERE a.published_at>$1 ORDER BY a.published_at,c.event_id LIMIT 1")
             .bind(request.context.as_of).fetch_one(&pool).await.unwrap();
     // Canonical news_event anchors stay immutable when a later occurrence reuses
     // the event. Read that occurrence's own evidence, and avoid a self relation.
@@ -1234,7 +946,7 @@ async fn relation_visibility_and_late_append_preserve_frozen_intent(pool: PgPool
     let (store, sources, base) = m1::fixture(&pool).await;
     let request = source(&store, &sources, &base, "episode-relations").await;
     let events: Vec<(String, Uuid)> =
-        sqlx::query_as("SELECT id,anchor_evidence_id FROM news_event ORDER BY id LIMIT 2")
+        sqlx::query_as("SELECT DISTINCT ON (event_id) event_id,anchor_evidence_id FROM news_event ORDER BY event_id,run_id,ordinal LIMIT 2")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -1439,17 +1151,3 @@ async fn state_sources_freeze_prior_members_and_reuse_sealed_features_without_li
         "context_conflict"
     );
 }
-#[path = "common/comparison_b0_preparation.rs"]
-mod comparison_b0_preparation;
-
-#[path = "common/validation_history_catalog.rs"]
-mod validation_history_catalog;
-
-#[path = "common/validation_holdout_encoding.rs"]
-mod validation_holdout_encoding;
-
-#[path = "common/validation_scan_document.rs"]
-mod validation_scan_document;
-
-#[path = "common/validation_first_record.rs"]
-mod validation_first_record;

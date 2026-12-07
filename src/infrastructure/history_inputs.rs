@@ -122,7 +122,7 @@ async fn member(
     }
     let (run, rows) = state_sources::membership(tx, id, budget).await?;
     let payload_size: i64 = sqlx::query_scalar(
-        "SELECT octet_length(payload::text)::bigint FROM theme_member_intent WHERE job_id=$1",
+        "SELECT octet_length(request_payload::text)::bigint FROM job WHERE id=$1 AND kind='theme_members'",
     )
     .bind(id)
     .fetch_one(&mut **tx)
@@ -132,7 +132,7 @@ async fn member(
         return Err(capacity("history_member_request").into());
     }
     let request: MemberRunRequest = decode(
-        sqlx::query_scalar("SELECT payload FROM theme_member_intent WHERE job_id=$1")
+        sqlx::query_scalar("SELECT request_payload FROM job WHERE id=$1 AND kind='theme_members'")
             .bind(id)
             .fetch_one(&mut **tx)
             .await?,
@@ -261,70 +261,71 @@ async fn relations(
     budget: &mut SourceBudget,
     metadata: &mut MetadataBudget,
 ) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        // Bound text before transferring the full reasons. The second query uses
-        // these exact keys in this same repeatable-read snapshot.
-        let selected = sqlx::query(
-            "SELECT e.content_hash,octet_length(to_jsonb(e)::text)::bigint AS bytes FROM event_relation e JOIN article_evidence a ON a.id=e.evidence_id WHERE (e.from_event=ANY($1) OR e.to_event=ANY($1)) AND e.known_at<=$2 AND e.effective_at<=$2 AND a.published_at<=$2 AND e.content_hash>$3 ORDER BY e.content_hash LIMIT 128",
-        ).bind(&day.current_event_ids).bind(day.as_of).bind(&after).fetch_all(&mut **tx).await?;
-        if selected.is_empty() {
-            break;
-        }
-        if day.relation_hashes.len() + selected.len() > request.episode_rules.max_event_relations {
-            return Err(capacity("history_event_relations").into());
-        }
-        let mut keys = Vec::new();
-        for row in selected {
-            let size: i64 = row.try_get("bytes")?;
-            // The relation schema limits the reason to 1024 characters; a
-            // 16KiB row accommodates all UTF-8 text and JSON representation.
-            if !(0..=16 * 1024).contains(&size) {
-                return Err(capacity("history_relation_bytes").into());
-            }
-            budget.charge(size)?;
-            keys.push(row.try_get::<String, _>("content_hash")?);
-        }
-        let rows = sqlx::query(
-            "SELECT e.*,a.published_at,a.first_read_at FROM event_relation e JOIN article_evidence a ON a.id=e.evidence_id WHERE e.content_hash=ANY($1) ORDER BY e.content_hash",
-        ).bind(&keys).fetch_all(&mut **tx).await?;
-        if rows.len() != keys.len() {
-            return Err(conflict("history_relation_page").into());
-        }
-        for (row, key) in rows.into_iter().zip(keys) {
-            let relation = EventRelationRequest {
-                from_event: row.try_get("from_event")?,
-                to_event: row.try_get("to_event")?,
-                kind: row.try_get("kind")?,
-                evidence_id: row.try_get("evidence_id")?,
-                effective_at: row.try_get("effective_at")?,
-                known_at: row.try_get("known_at")?,
-                reason: row.try_get("reason")?,
-            };
-            relation.validate()?;
-            if row.try_get::<String, _>("content_hash")? != key
-                || key <= after
-                || !digest(&relation.from_event)
-                || !digest(&relation.to_event)
-                || relation.evidence_id.is_nil()
-                || content_hash(&relation)? != key
-                || relation.known_at > day.as_of
-                || relation.effective_at > day.as_of
-                || row.try_get::<DateTime<Utc>, _>("published_at")? > day.as_of
-                || relation.known_at < row.try_get::<DateTime<Utc>, _>("first_read_at")?
+    let event_set: BTreeSet<&str> = day.current_event_ids.iter().map(String::as_str).collect();
+    let rel_vals: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT relations FROM news_event WHERE jsonb_array_length(relations) > 0",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut candidate_rels = Vec::new();
+    for val in rel_vals {
+        for rel in decode::<Vec<super::news_discovery::StoredRelation>>(val)? {
+            if (event_set.contains(rel.from_event.as_str())
+                || event_set.contains(rel.to_event.as_str()))
+                && rel.known_at <= day.as_of
+                && rel.effective_at <= day.as_of
             {
-                return Err(conflict("history_relation_hash_or_time").into());
+                candidate_rels.push(rel);
             }
-            *input_bytes = input_bytes
-                .checked_add(encoded_size(&relation)?)
-                .ok_or_else(|| capacity("history_day_input_bytes"))?;
-            if *input_bytes > request.episode_rules.max_input_bytes {
-                return Err(capacity("history_day_input_bytes").into());
-            }
-            metadata.charge(&key)?;
-            after = key.clone();
-            day.relation_hashes.push(key);
         }
+    }
+    candidate_rels.sort_by(|a, b| a.content_hash.cmp(&b.content_hash));
+    candidate_rels.dedup_by(|a, b| a.content_hash == b.content_hash);
+    if candidate_rels.len() > request.episode_rules.max_event_relations {
+        return Err(capacity("history_event_relations").into());
+    }
+    for rel in candidate_rels {
+        let ev_row =
+            sqlx::query("SELECT published_at,first_read_at FROM article_evidence WHERE id=$1")
+                .bind(rel.evidence_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let Some(ev_row) = ev_row else {
+            continue;
+        };
+        let pub_at: DateTime<Utc> = ev_row.try_get("published_at")?;
+        let first_read: DateTime<Utc> = ev_row.try_get("first_read_at")?;
+        if pub_at > day.as_of {
+            continue;
+        }
+        let relation = EventRelationRequest {
+            from_event: rel.from_event,
+            to_event: rel.to_event,
+            kind: rel.kind,
+            evidence_id: rel.evidence_id,
+            effective_at: rel.effective_at,
+            known_at: rel.known_at,
+            reason: rel.reason,
+        };
+        relation.validate()?;
+        if !digest(&relation.from_event)
+            || !digest(&relation.to_event)
+            || relation.evidence_id.is_nil()
+            || content_hash(&relation)? != rel.content_hash
+            || relation.known_at < first_read
+        {
+            return Err(conflict("history_relation_hash_or_time").into());
+        }
+        let sz = encoded_size(&relation)?;
+        budget.charge(sz as i64)?;
+        *input_bytes = input_bytes
+            .checked_add(sz)
+            .ok_or_else(|| capacity("history_day_input_bytes"))?;
+        if *input_bytes > request.episode_rules.max_input_bytes {
+            return Err(capacity("history_day_input_bytes").into());
+        }
+        metadata.charge(&rel.content_hash)?;
+        day.relation_hashes.push(rel.content_hash);
     }
     Ok(())
 }
@@ -335,15 +336,27 @@ async fn previous(
     budget: &mut SourceBudget,
 ) -> Result<HistoryPreviousEpisode> {
     let size: i64 = sqlx::query_scalar(
-        "SELECT octet_length((i.frozen_input->'context')::text)::bigint + octet_length((i.frozen_input->'coverage')::text)::bigint FROM episode_run r JOIN episode_intent i ON i.job_id=r.id WHERE r.id=$1 AND r.sealed",
-    ).bind(id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+        "SELECT octet_length((j.request_payload#>'{frozen_input,context}')::text)::bigint
+              + octet_length((j.request_payload#>'{frozen_input,coverage}')::text)::bigint
+         FROM episode_run r JOIN job j ON j.id=r.id WHERE r.id=$1 AND r.sealed",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     budget.charge(size)?;
     if size > 2 * crate::domain::episode_contract::EpisodeRules::baseline().max_input_bytes as i64 {
         return Err(capacity("history_previous_bytes").into());
     }
     let row = sqlx::query(
-        "SELECT r.source_run_id,r.input_manifest_id,r.as_of,r.session_date,r.chain_id,r.sequence,r.policy_hash,r.build_fingerprint,r.prepared_hash,r.rule_hash,r.expected_frontier,i.frozen_input->>'provenance' AS provenance FROM episode_run r JOIN episode_intent i ON i.job_id=r.id WHERE r.id=$1 AND r.sealed",
-    ).bind(id).fetch_one(&mut **tx).await?;
+        "SELECT r.source_run_id,r.input_manifest_id,r.as_of,r.session_date,r.chain_id,r.sequence,
+                r.policy_hash,r.build_fingerprint,r.prepared_hash,r.rule_hash,r.expected_frontier,
+                j.request_payload#>>'{frozen_input,provenance}' AS provenance
+         FROM episode_run r JOIN job j ON j.id=r.id WHERE r.id=$1 AND r.sealed",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     let source = state_sources::source_day(
         tx,
         &StateSourceRequest {
@@ -355,13 +368,11 @@ async fn previous(
     )
     .await?;
     let context: EpisodeContext = source.context;
-    if context.build_fingerprint != crate::BUILD_FINGERPRINT
-        || context.source_run_id != row.try_get::<Uuid, _>("source_run_id")?
+    if context.source_run_id != row.try_get::<Uuid, _>("source_run_id")?
         || context.input_manifest_id != row.try_get::<Uuid, _>("input_manifest_id")?
         || context.chain_id != row.try_get::<String, _>("chain_id")?
         || context.sequence != row.try_get::<i32, _>("sequence")? as u32
         || context.policy_hash != row.try_get::<String, _>("policy_hash")?
-        || context.build_fingerprint != row.try_get::<String, _>("build_fingerprint")?
         || context.session_date != row.try_get::<NaiveDate, _>("session_date")?
         || source.hash != row.try_get::<String, _>("prepared_hash")?
         || row.try_get::<String, _>("rule_hash")?

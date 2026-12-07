@@ -26,6 +26,16 @@ impl super::facts::PgStore {
                 retryable: false,
             });
         }
+        let family: Option<String> =
+            sqlx::query_scalar("SELECT schema_family FROM schema_identity WHERE singleton")
+                .fetch_optional(&self.pool)
+                .await?;
+        if family.as_deref() != Some("dx-v2") {
+            return Err(crate::application::error::AppError::Storage {
+                code: "schema_family_mismatch".into(),
+                retryable: false,
+            });
+        }
         Ok(())
     }
 }

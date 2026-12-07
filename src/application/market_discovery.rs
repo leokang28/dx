@@ -171,6 +171,15 @@ pub async fn prepare_market(
     sources: &impl DirectSource,
     request: MarketRunRequest,
 ) -> Result<(MarketRun, MarketOutputManifest)> {
+    let (_tx, stop) = tokio::sync::watch::channel(false);
+    prepare_market_with_stop(store, sources, request, stop).await
+}
+pub async fn prepare_market_with_stop(
+    store: &impl MarketRepository,
+    sources: &impl DirectSource,
+    request: MarketRunRequest,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<(MarketRun, MarketOutputManifest)> {
     let run = store.create_market_run(&request).await?;
     if run.sealed {
         let result = store.market_result(run.id).await?;
@@ -179,11 +188,20 @@ pub async fn prepare_market(
         return Ok((result.run, output));
     }
     let input = read_market_input(store, sources, &request).await?;
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(*stop.borrow()));
+    let watcher_flag = std::sync::Arc::clone(&cancelled);
+    let watcher = tokio::spawn(async move {
+        if stop.wait_for(|v| *v).await.is_ok() {
+            watcher_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let worker_flag = std::sync::Arc::clone(&cancelled);
     let (features, graph) = tokio::task::spawn_blocking(move || {
         let features = features(&input, &request.rules, &request.return_policy)?;
         let start = std::time::Instant::now();
         let graph = graph(&features, &request.rules, request.session_date, || {
-            start.elapsed().as_secs() >= request.rules.null_seconds_budget
+            worker_flag.load(std::sync::atomic::Ordering::Relaxed)
+                || start.elapsed().as_secs() >= request.rules.null_seconds_budget
         })?;
         Ok::<_, DomainError>((features, graph))
     })
@@ -195,6 +213,7 @@ pub async fn prepare_market(
             "market computation did not finish",
         )
     })??;
+    watcher.abort();
     for page in features.features.chunks(128) {
         store.stage_features(run.id, page).await?;
     }

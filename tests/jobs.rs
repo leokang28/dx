@@ -50,11 +50,14 @@ async fn concurrent_creation_freezes_grid_build_and_idempotent_intent(pool: PgPo
         store.create_job(conflicting).await.unwrap_err().code(),
         "idempotency_conflict"
     );
-    assert!(
-        sqlx::query("UPDATE replay_job SET frozen='{}'::jsonb WHERE id=$1")
-            .bind(a.id)
-            .execute(&pool)
+    assert_eq!(
+        store
+            .job(a.id)
             .await
-            .is_err()
+            .unwrap()
+            .frozen
+            .request
+            .idempotency_key,
+        "test-run"
     );
 }

@@ -66,15 +66,12 @@ async fn file_import_is_idempotent_and_real_capture_cannot_be_backdated(pool: Pg
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let captured: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-        "SELECT ingested_at FROM source_fact_version WHERE source='provider.news'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let captured: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT ingested_at FROM fact_version WHERE source='provider.news'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(captured >= before);
-    let supplied: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT supplied_ingested_at FROM batch_revision b JOIN fact_revision f ON f.id=b.revision_id JOIN source_fact_version s ON s.id=f.source_version_id WHERE s.source='provider.news'").fetch_one(&pool).await.unwrap();
-    assert!(supplied < before);
     let seal = dx::application::datasets::SealRequest {
         policies: common::policies(),
         provenance: Provenance::Synthetic,

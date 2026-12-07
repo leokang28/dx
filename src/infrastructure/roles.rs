@@ -1,5 +1,9 @@
 //! One read-only snapshot; no live source credentials or jobs are needed.
-use super::{daily_report::decode_report, facts::PgStore, member_runs};
+use super::{
+    daily_report::decode_report,
+    facts::PgStore,
+    member_runs::{self, StoredFrozenSecurity},
+};
 use crate::{
     application::{
         error::{AppError, Result},
@@ -10,7 +14,6 @@ use crate::{
         error::DomainError,
         market_features::SecurityFeature,
         market_result::MarketRunRequest,
-        member_result::FrozenSecurity,
         member_state::MemberState,
         policy::content_hash,
         role_inputs::{RoleInputs, RoleMemberInput},
@@ -21,6 +24,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+
 fn conflict(field: &str) -> AppError {
     DomainError::new("context_conflict", field, "sealed role projection differs").into()
 }
@@ -50,6 +54,7 @@ fn checked<T: DeserializeOwned + Serialize>(
     }
     Ok(value)
 }
+
 async fn report(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -62,23 +67,41 @@ async fn report(
             .await?
             .ok_or(AppError::NotFound)?,
     )?;
-    let payload = sqlx::query_scalar("SELECT payload FROM candidate_report_intent WHERE job_id=$1")
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
+    let payload = sqlx::query_scalar(
+        "SELECT request_payload FROM job WHERE id=$1 AND kind='candidate_report'",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     let request: DailyReportRequest = decode(payload, bytes)?;
     let market = request.market_request(id);
-    market.validate()?;
-    let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode='exploratory' AND content_hash=$5 AND rule_hash=$6 AND return_hash=$7 AND calendar_hash=$8 AND numeric_environment=$9)")
-        .bind(report.market_run_id).bind(report.input_manifest_id).bind(report.as_of).bind(report.session_date)
-        .bind(&report.summary.market_content_hash).bind(market.rules.fingerprint()?)
-        .bind(content_hash(&market.return_policy)?).bind(content_hash(&market.calendar)?).bind(&market.numeric_environment)
-        .fetch_one(&mut **tx).await?;
+    // Use validate_recorded() so historical sealed reports remain readable across builds.
+    market.validate_recorded()?;
+    let mode_str = serde_json::to_value(report.mode)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode=$5 AND content_hash=$6 AND rule_hash=$7 AND return_hash=$8 AND calendar_hash=$9 AND numeric_environment=$10)",
+    )
+    .bind(report.market_run_id)
+    .bind(report.input_manifest_id)
+    .bind(report.as_of)
+    .bind(report.session_date)
+    .bind(&mode_str)
+    .bind(&report.summary.market_content_hash)
+    .bind(market.rules.fingerprint()?)
+    .bind(content_hash(&market.return_policy)?)
+    .bind(content_hash(&market.calendar)?)
+    .bind(&market.numeric_environment)
+    .fetch_one(&mut **tx)
+    .await?;
     if !valid {
         return Err(conflict("market_run"));
     }
     Ok((report, market))
 }
+
 async fn features(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -87,8 +110,14 @@ async fn features(
 ) -> Result<BTreeMap<String, SecurityFeature>> {
     let mut out = BTreeMap::new();
     for page in codes.chunks(128) {
-        let rows = sqlx::query("SELECT security_id,content,content_hash FROM daily_security_feature WHERE run_id=$1 AND security_id=ANY($2) ORDER BY security_id COLLATE \"C\"")
-            .bind(id).bind(page).fetch_all(&mut **tx).await?;
+        let rows = sqlx::query(
+            "SELECT security_id,content,content_hash FROM daily_security_feature
+             WHERE run_id=$1 AND security_id=ANY($2) ORDER BY security_id COLLATE \"C\"",
+        )
+        .bind(id)
+        .bind(page)
+        .fetch_all(&mut **tx)
+        .await?;
         for row in rows {
             let code: String = row.try_get("security_id")?;
             let value: SecurityFeature =
@@ -101,6 +130,7 @@ async fn features(
     }
     Ok(out)
 }
+
 impl RoleRepository for PgStore {
     async fn role_inputs(&self, r: &RoleRequest) -> Result<RoleInputs> {
         r.validate()?;
@@ -111,44 +141,65 @@ impl RoleRepository for PgStore {
         sqlx::query("SET LOCAL statement_timeout='5s'")
             .execute(&mut *tx)
             .await?;
-        let run = member_runs::run(
-            sqlx::query("SELECT * FROM theme_member_run WHERE id=$1")
-                .bind(r.member_run_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(AppError::NotFound)?,
-        )?;
+        let run_row = sqlx::query("SELECT * FROM theme_member_run WHERE id=$1")
+            .bind(r.member_run_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let frozen_val: serde_json::Value = run_row.try_get("frozen_securities")?;
+        let run = member_runs::run(run_row)?;
         run.validate_read(&r.context)?;
         if run.expected_members > RoleRules::baseline().max_members {
             return Err(capacity());
         }
-        let counts = sqlx::query("SELECT (SELECT count(*) FROM (SELECT 1 FROM member_frozen_security WHERE run_id=$1 LIMIT 1025) f) AS frozen, (SELECT count(*) FROM (SELECT 1 FROM theme_member_result WHERE run_id=$1 LIMIT 1025) m) AS members")
-            .bind(run.id).fetch_one(&mut *tx).await?;
-        for name in ["frozen", "members"] {
-            let count = counts.try_get::<i64, _>(name)? as usize;
-            if count > RoleRules::baseline().max_members {
-                return Err(capacity());
-            }
-            if count != run.expected_members {
-                return Err(conflict("member_count"));
-            }
-        }
         let mut bytes = serde_json::to_vec(&run)
             .map_err(|_| conflict("member_run"))?
             .len();
-        let payload = sqlx::query_scalar("SELECT payload FROM theme_member_intent WHERE job_id=$1")
-            .bind(run.id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let frozen_list: Vec<StoredFrozenSecurity> = decode(frozen_val, &mut bytes)?;
+        let member_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM theme_member_result WHERE run_id=$1 LIMIT 1025) m",
+        )
+        .bind(run.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if frozen_list.len() > RoleRules::baseline().max_members
+            || (member_count as usize) > RoleRules::baseline().max_members
+        {
+            return Err(capacity());
+        }
+        if frozen_list.len() != run.expected_members
+            || member_count as usize != run.expected_members
+        {
+            return Err(conflict("member_count"));
+        }
+        let payload = sqlx::query_scalar(
+            "SELECT request_payload FROM job WHERE id=$1 AND kind='theme_members'",
+        )
+        .bind(run.id)
+        .fetch_one(&mut *tx)
+        .await?;
         let member_request = decode(payload, &mut bytes)?;
         let (freeze, freeze_market) = report(&mut tx, run.freeze_report_id, &mut bytes).await?;
         let (evaluation, evaluation_market) =
             report(&mut tx, run.evaluation_report_id, &mut bytes).await?;
+
+        let mut frozen_by_code: BTreeMap<String, StoredFrozenSecurity> = frozen_list
+            .into_iter()
+            .map(|f| (f.security_id.clone(), f))
+            .collect();
         let mut members = Vec::new();
         let mut after = String::new();
         loop {
-            let rows = sqlx::query("SELECT f.security_id,f.content AS frozen,f.content_hash AS frozen_hash,m.content AS member,m.content_hash AS member_hash FROM member_frozen_security f JOIN theme_member_result m USING(run_id,security_id) WHERE f.run_id=$1 AND f.security_id>$2 ORDER BY f.security_id LIMIT 128")
-                .bind(run.id).bind(&after).fetch_all(&mut *tx).await?;
+            let rows = sqlx::query(
+                "SELECT security_id,content AS member,content_hash AS member_hash
+                 FROM theme_member_result
+                 WHERE run_id=$1 AND security_id COLLATE \"C\">$2 COLLATE \"C\"
+                 ORDER BY security_id COLLATE \"C\" LIMIT 128",
+            )
+            .bind(run.id)
+            .bind(&after)
+            .fetch_all(&mut *tx)
+            .await?;
             if rows.is_empty() {
                 break;
             }
@@ -157,21 +208,22 @@ impl RoleRepository for PgStore {
             }
             for row in rows {
                 after = row.try_get("security_id")?;
-                let frozen: FrozenSecurity = checked(
-                    row.try_get("frozen")?,
-                    row.try_get("frozen_hash")?,
-                    &mut bytes,
-                )?;
+                let stored_frozen = frozen_by_code
+                    .remove(&after)
+                    .ok_or_else(|| conflict("member_identity"))?;
+                if content_hash(&stored_frozen.content)? != stored_frozen.content_hash {
+                    return Err(conflict("source_row_hash"));
+                }
                 let member: MemberState = checked(
                     row.try_get("member")?,
                     row.try_get("member_hash")?,
                     &mut bytes,
                 )?;
-                if frozen.security_id != after || member.security_id != after {
+                if stored_frozen.content.security_id != after || member.security_id != after {
                     return Err(conflict("member_identity"));
                 }
                 members.push(RoleMemberInput {
-                    frozen,
+                    frozen: stored_frozen.content,
                     member,
                     freeze_feature: None,
                     evaluation_feature: None,

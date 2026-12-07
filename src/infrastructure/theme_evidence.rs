@@ -77,10 +77,26 @@ impl ThemeRepository for PgStore {
             .into());
         }
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) VALUES($1,'theme_evidence',$2,$3,$4,$5,$6,1,clock_timestamp()+$7::int*interval '1 second') ON CONFLICT(intent_key) DO NOTHING")
-            .bind(Uuid::new_v4()).bind(&r.intent_key).bind(&hash).bind(r.context.input_manifest_id).bind(json(&r.retry)?).bind(crate::BUILD_FINGERPRINT).bind(r.retry.total_timeout_seconds as i32).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO job(
+                id,kind,intent_key,request_hash,business_hash,request_payload,
+                manifest_id,retry,build_fingerprint,total_units,deadline_at
+             ) VALUES($1,'theme_evidence',$2,$3,$4,$5,$6,$7,$8,1,clock_timestamp()+$9::int*interval '1 second')
+             ON CONFLICT(intent_key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&r.intent_key)
+        .bind(&hash)
+        .bind(&business)
+        .bind(&payload)
+        .bind(r.context.input_manifest_id)
+        .bind(json(&r.retry)?)
+        .bind(crate::BUILD_FINGERPRINT)
+        .bind(r.retry.total_timeout_seconds as i32)
+        .execute(&mut *tx)
+        .await?;
         let row =
-            sqlx::query("SELECT id,kind,request_hash FROM m1_job WHERE intent_key=$1 FOR UPDATE")
+            sqlx::query("SELECT id,kind,request_hash FROM job WHERE intent_key=$1 FOR UPDATE")
                 .bind(&r.intent_key)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -90,15 +106,13 @@ impl ThemeRepository for PgStore {
             return Err(conflict("intent_key"));
         }
         let id: Uuid = row.try_get("id")?;
-        sqlx::query("INSERT INTO theme_evidence_intent(job_id,report_id,dataset_id,business_hash,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-            .bind(id).bind(r.report_id).bind(r.dataset_id()).bind(business).bind(payload).execute(&mut *tx).await?;
         tx.commit().await?;
         self.m1_job(id).await
     }
     async fn theme_request(&self, id: Uuid) -> Result<ThemeRunRequest> {
         decode(
             sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT payload FROM theme_evidence_intent WHERE job_id=$1",
+                "SELECT request_payload FROM job WHERE id=$1 AND kind='theme_evidence'",
             )
             .bind(id)
             .fetch_optional(&self.pool)
@@ -117,16 +131,17 @@ impl ThemeRepository for PgStore {
             return Err(conflict("business_hash"));
         }
         let mut tx = self.pool.begin().await?;
-        let frozen: String =
-            sqlx::query_scalar("SELECT business_hash FROM theme_evidence_intent WHERE job_id=$1")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let frozen: String = sqlx::query_scalar("SELECT business_hash FROM job WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
         if frozen != output.business_hash {
             return Err(conflict("build_or_request"));
         }
-        sqlx::query("INSERT INTO theme_evidence_run(id,report_id,dataset_id,input_manifest_id,as_of,mode,rule_version,rule_hash,expected_observations,expected_links,prepared_hash) VALUES($1,$2,$3,$4,$5,'exploratory',$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
+        let mode_val = json(&request.context.mode)?;
+        sqlx::query("INSERT INTO theme_evidence_run(id,report_id,dataset_id,input_manifest_id,as_of,mode,rule_version,rule_hash,expected_observations,expected_links,prepared_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
             .bind(id).bind(request.report_id).bind(request.dataset_id()).bind(request.context.input_manifest_id).bind(request.context.as_of)
+            .bind(mode_val.as_str().unwrap())
             .bind(&request.rule_version).bind(theme_rule_hash()?).bind(output.observation_hashes.len() as i32).bind(output.link_hashes.len() as i32).bind(&output.content_hash).execute(&mut *tx).await?;
         let saved = run(sqlx::query("SELECT * FROM theme_evidence_run WHERE id=$1")
             .bind(id)
@@ -321,7 +336,13 @@ pub(crate) async fn seal_theme_run_tx(
     output: &ThemeOutputManifest,
 ) -> Result<()> {
     output.validate()?;
-    let row=sqlx::query("SELECT r.*,i.business_hash FROM theme_evidence_run r JOIN theme_evidence_intent i ON i.job_id=r.id WHERE r.id=$1 FOR UPDATE OF r").bind(id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT r.*,j.business_hash FROM theme_evidence_run r JOIN job j ON j.id=r.id WHERE r.id=$1 FOR UPDATE OF r",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     if row.try_get::<String, _>("business_hash")? != output.business_hash
         || row.try_get::<String, _>("prepared_hash")? != output.content_hash
     {

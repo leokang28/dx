@@ -46,13 +46,6 @@ pub(super) struct SourceBudget {
     remaining: usize,
 }
 impl SourceBudget {
-    /// A caller composing several readers supplies its existing total budget.
-    pub fn with_remaining(remaining: usize) -> Self {
-        Self { remaining }
-    }
-    pub fn remaining(&self) -> usize {
-        self.remaining
-    }
     pub fn new() -> Self {
         Self {
             remaining: StateRules::baseline().maximum_source_bytes,
@@ -96,21 +89,22 @@ pub(super) async fn report_source(
             .ok_or(AppError::NotFound)?,
     )?;
     let size: i64 = sqlx::query_scalar(
-        "SELECT octet_length(payload::text)::bigint FROM candidate_report_intent WHERE job_id=$1",
+        "SELECT octet_length(request_payload::text)::bigint FROM job WHERE id=$1 AND kind='candidate_report'",
     )
     .bind(report.id)
     .fetch_one(&mut **tx)
     .await?;
     budget.charge(size)?;
-    // Existing candidate_report_intent permits 8 MiB compact / 12 MiB PostgreSQL text.
     if size > 12 * 1024 * 1024 {
         return Err(capacity());
     }
     let request: DailyReportRequest = decode(
-        sqlx::query_scalar("SELECT payload FROM candidate_report_intent WHERE job_id=$1")
-            .bind(report.id)
-            .fetch_one(&mut **tx)
-            .await?,
+        sqlx::query_scalar(
+            "SELECT request_payload FROM job WHERE id=$1 AND kind='candidate_report'",
+        )
+        .bind(report.id)
+        .fetch_one(&mut **tx)
+        .await?,
     )?;
     request.calendar.validate()?;
     request.market_rules.validate()?;
@@ -145,8 +139,21 @@ pub(super) async fn source_day(
     selected: &StateSourceRequest,
     budget: &mut SourceBudget,
 ) -> Result<SourceDay> {
-    let row=sqlx::query("SELECT e.previous_run_id,e.content_hash,i.frozen_input->'context' AS context,i.frozen_input->'coverage' AS coverage,t.report_id,t.content_hash AS evidence_hash FROM episode_run e JOIN episode_intent i ON i.job_id=e.id JOIN theme_evidence_run t ON t.id=e.source_run_id WHERE e.id=$1 AND e.sealed AND t.sealed AND e.as_of=$2")
-  .bind(selected.episode_run_id).bind(selected.as_of).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT e.previous_run_id,e.content_hash,
+                j.request_payload#>'{frozen_input,context}' AS context,
+                j.request_payload#>'{frozen_input,coverage}' AS coverage,
+                t.report_id,t.content_hash AS evidence_hash
+         FROM episode_run e
+         JOIN job j ON j.id=e.id
+         JOIN theme_evidence_run t ON t.id=e.source_run_id
+         WHERE e.id=$1 AND e.sealed AND t.sealed AND e.as_of=$2",
+    )
+    .bind(selected.episode_run_id)
+    .bind(selected.as_of)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let context: EpisodeContext = decode(row.try_get("context")?)?;
     context.validate()?;
     let (report, request) = report_source(tx, row.try_get("report_id")?, budget).await?;

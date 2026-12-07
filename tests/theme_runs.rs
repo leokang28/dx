@@ -318,7 +318,7 @@ async fn fixed_requests_batches_and_complete_hashes_are_required(pool: PgPool) {
     );
     assert!(store.stage_theme_observations(job.id, first).await.is_err());
     let result: Uuid = sqlx::query_scalar(
-        "SELECT theme_run_id FROM m1_committed_unit WHERE job_id=$1 AND ordinal=0",
+        "SELECT artifact_id FROM job_unit_receipt WHERE job_id=$1 AND ordinal=0",
     )
     .bind(job.id)
     .fetch_one(&pool)
@@ -448,7 +448,7 @@ async fn restart_takeover_cancellation_and_shutdown_preserve_publication_fence(p
             .fetch_one(&pool)
             .await
             .unwrap();
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -491,7 +491,7 @@ async fn restart_takeover_cancellation_and_shutdown_preserve_publication_fence(p
     assert_eq!(recorded, kept);
     assert!(store.claim_m1(Some(job.id)).await.unwrap().is_none());
     let attempts =
-        sqlx::query("SELECT outcome FROM m1_attempt WHERE job_id=$1 ORDER BY generation")
+        sqlx::query("SELECT outcome FROM job_attempt WHERE job_id=$1 ORDER BY generation")
             .bind(job.id)
             .fetch_all(&pool)
             .await

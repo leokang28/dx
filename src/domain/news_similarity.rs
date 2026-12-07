@@ -150,6 +150,9 @@ pub fn suggestions(
             for &right in &indices[position + 1..] {
                 if result.comparisons == rules.near_pair_budget {
                     result.status = "comparison_budget_exceeded".into();
+                    result
+                        .suggestions
+                        .sort_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
                     return Ok(result);
                 }
                 result.comparisons += 1;

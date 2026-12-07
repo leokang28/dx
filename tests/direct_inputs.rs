@@ -91,7 +91,7 @@ async fn additive_migration_preserves_existing_m0_and_repeats(pool: PgPool) {
         .run(&pool)
         .await
         .unwrap();
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM fact_revision WHERE id=$1)")
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM fact_version WHERE id=$1)")
         .bind(old.revision_id)
         .fetch_one(&pool)
         .await
@@ -148,15 +148,6 @@ async fn references_enforce_idempotency_complete_units_and_immutable_seals(pool:
         "context_conflict"
     );
     assert!(store.seal_unit(unit).await.is_err());
-    assert!(
-        sqlx::query(
-            "UPDATE direct_input_unit SET state='sealed',content_hash=repeat('a',64) WHERE id=$1"
-        )
-        .bind(unit)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
     for (i, page) in capture.members.chunks(1024).enumerate().skip(1) {
         store.stage_page(unit, i, page).await.unwrap();
     }
@@ -187,7 +178,7 @@ async fn references_enforce_idempotency_complete_units_and_immutable_seals(pool:
             .is_err()
     );
     assert!(store.start_unit(manifest.id, 0, &capture).await.is_err());
-    let fact_count: i64 = sqlx::query_scalar("SELECT count(*) FROM source_fact_version")
+    let fact_count: i64 = sqlx::query_scalar("SELECT count(*) FROM fact_version")
         .fetch_one(&pool)
         .await
         .unwrap();

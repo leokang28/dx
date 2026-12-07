@@ -58,9 +58,33 @@ async fn predecessor(
     episode: &str,
     budget: &mut SourceBudget,
 ) -> Result<(OutcomePlan, OutcomePrevious)> {
-    let row=sqlx::query("SELECT r.child_id,r.result_hash,r.plan_hash,o.evaluation_as_of,o.visible_from,o.correction_floor,octet_length(p.content::text)::bigint AS bytes FROM theme_history_work w JOIN theme_history_child_result r USING(parent_id,work_key) JOIN theme_outcome_run o ON o.id=r.child_id AND o.sealed AND o.content_hash=r.result_hash AND o.plan_hash=r.plan_hash JOIN theme_outcome_plan p ON p.plan_hash=o.plan_hash WHERE w.parent_id=$1 AND w.kind='theme_outcomes' AND w.trigger_day=$2 AND w.day_index<$3 AND w.episode_id=$4 ORDER BY w.day_index DESC LIMIT 1")
-        .bind(parent).bind(trigger as i32).bind(day as i32).bind(episode).fetch_optional(&store.pool).await?
-        .ok_or_else(||conflict("history_outcome_predecessor"))?;
+    let row = sqlx::query(
+        "SELECT r.child_job_id AS child_id,
+                r.content_hash AS result_hash,
+                r.content->>'plan_hash' AS plan_hash,
+                o.evaluation_as_of,o.visible_from,o.correction_floor,
+                o.plan,octet_length(o.plan::text)::bigint AS bytes
+         FROM job_unit_receipt w
+         JOIN job_unit_receipt r
+           ON r.job_id=w.job_id AND r.unit_kind='history_result' AND r.step_key=w.step_key
+         JOIN outcome_run o
+           ON o.id=r.child_job_id AND o.sealed
+          AND o.content_hash=r.content_hash
+          AND o.plan_hash=(r.content->>'plan_hash')
+         WHERE w.job_id=$1 AND w.unit_kind='history_work'
+           AND w.content#>>'{child,kind}'='outcome'
+           AND (w.content#>>'{child,plan,trigger_day}')::int=$2
+           AND (w.content->>'day_index')::int<$3
+           AND w.content#>>'{child,plan,request,episode_id}'=$4
+         ORDER BY (w.content->>'day_index')::int DESC LIMIT 1",
+    )
+    .bind(parent)
+    .bind(trigger as i32)
+    .bind(day as i32)
+    .bind(episode)
+    .fetch_optional(&store.pool)
+    .await?
+    .ok_or_else(|| conflict("history_outcome_predecessor"))?;
     budget.charge(row.try_get("bytes")?)?;
     let previous = OutcomePrevious {
         run_id: row.try_get("child_id")?,
@@ -70,12 +94,7 @@ async fn predecessor(
         visible_from: row.try_get("visible_from")?,
         correction_floor: row.try_get("correction_floor")?,
     };
-    let plan: OutcomePlan = typed(
-        sqlx::query_scalar("SELECT content FROM theme_outcome_plan WHERE plan_hash=$1")
-            .bind(&previous.plan_hash)
-            .fetch_one(&store.pool)
-            .await?,
-    )?;
+    let plan: OutcomePlan = typed(row.try_get("plan")?)?;
     if plan.content_hash != previous.plan_hash {
         return Err(conflict("history_outcome_plan_hash").into());
     }
@@ -91,9 +110,25 @@ pub(crate) async fn page(
 ) -> Result<OutcomeWorkPage> {
     cursor.validate(request)?;
     let (before_day, before_episode) = outcome_position(cursor.after_key.as_deref())?;
-    let rows=sqlx::query("SELECT day_index,episode_id FROM theme_history_work WHERE parent_id=$1 AND kind='theme_states' AND day_index<=$2 AND content#>'{child,target,candidate}'='true'::jsonb AND (day_index,episode_id)>($3,$4) ORDER BY day_index,episode_id LIMIT $5")
-        .bind(parent).bind(cursor.day_index as i32).bind(before_day).bind(before_episode).bind(request.rules.plan_page_size as i64)
-        .fetch_all(&store.pool).await?;
+    let rows = sqlx::query(
+        "SELECT (content->>'day_index')::int AS day_index,
+                content#>>'{child,target,episode_id}' AS episode_id
+         FROM job_unit_receipt
+         WHERE job_id=$1 AND unit_kind='history_work'
+           AND content#>>'{child,kind}'='state'
+           AND (content->>'day_index')::int<=$2
+           AND content#>'{child,target,candidate}'='true'::jsonb
+           AND ((content->>'day_index')::int, content#>>'{child,target,episode_id}')>($3,$4)
+         ORDER BY (content->>'day_index')::int, content#>>'{child,target,episode_id}'
+         LIMIT $5",
+    )
+    .bind(parent)
+    .bind(cursor.day_index as i32)
+    .bind(before_day)
+    .bind(before_episode)
+    .bind(request.rules.plan_page_size as i64)
+    .fetch_all(&store.pool)
+    .await?;
     if rows.is_empty() {
         return Ok(OutcomeWorkPage {
             works: vec![],

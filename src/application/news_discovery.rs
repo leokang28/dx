@@ -185,6 +185,9 @@ pub async fn prepare_news(
             .ok_or_else(|| DomainError::invalid("similarity", "unknown right event"))?
             .clone();
     }
+    similarity
+        .suggestions
+        .sort_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
     Ok((run, similarity))
 }
 

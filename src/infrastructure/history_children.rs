@@ -18,19 +18,46 @@ use crate::{
 use uuid::Uuid;
 
 pub(crate) async fn create(store: &PgStore, parent: Uuid, key: &str) -> Result<M1Job> {
+    let parent_state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM job WHERE id=$1 AND kind='theme_history'")
+            .bind(parent)
+            .fetch_optional(&store.pool)
+            .await?;
+    match parent_state.as_deref() {
+        Some("succeeded" | "failed" | "cancelled") | None => {
+            return Err(conflict("history_parent_terminal").into());
+        }
+        Some(_) => {}
+    }
     let status = store.history_work(parent, key).await?;
-    match &status.work.child {
+    let existing_owner: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT parent_job_id FROM job WHERE intent_key=$1")
+            .bind(status.work.child.intent_key())
+            .fetch_optional(&store.pool)
+            .await?;
+    if let Some(owner) = existing_owner
+        && owner != Some(parent)
+    {
+        return Err(conflict("history_child_ownership").into());
+    }
+    let job = match &status.work.child {
         HistoryChildRequest::Episode {
             request,
             relation_hashes,
         } => {
             store
                 .create_history_episode_job(request, relation_hashes)
-                .await
+                .await?
         }
-        HistoryChildRequest::State { plan, .. } => store.create_state_job(&plan.request).await,
-        HistoryChildRequest::Outcome { plan } => store.create_outcome_job(&plan.request).await,
-    }
+        HistoryChildRequest::State { plan, .. } => store.create_state_job(&plan.request).await?,
+        HistoryChildRequest::Outcome { plan } => store.create_outcome_job(&plan.request).await?,
+    };
+    sqlx::query("UPDATE job SET parent_job_id=$1 WHERE id=$2 AND parent_job_id IS NULL")
+        .bind(parent)
+        .bind(job.id)
+        .execute(&store.pool)
+        .await?;
+    Ok(job)
 }
 
 pub(crate) async fn confirm(
@@ -59,14 +86,18 @@ pub(crate) async fn confirm(
         HistoryChildRequest::Episode { .. } => {
             let output = store.episode_step(child_id).await?;
             let request = store.history_request(parent).await?;
-            let count:i64=sqlx::query_scalar("SELECT (content->>'observations')::bigint FROM theme_history_source WHERE job_id=$1 AND ordinal=$2")
-                .bind(parent).bind(stored.work.day_index as i32).fetch_one(&store.pool).await?;
+            let input = store.history_input(parent).await?;
+            let count = input
+                .days
+                .get(stored.work.day_index)
+                .ok_or_else(|| conflict("history_day_index"))?
+                .observations;
             receipt.result_hash = output.content_hash.clone();
             day_plan = Some(Box::new(HistoryDayPlan::new(
                 stored.work.day_index,
                 child_id,
                 output.content_hash.clone(),
-                state_targets(&output, count as usize, &request.episode_rules)?,
+                state_targets(&output, count, &request.episode_rules)?,
             )?));
         }
         HistoryChildRequest::State { plan, .. } => {

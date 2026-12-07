@@ -42,13 +42,24 @@ pub(crate) async fn windows(
     validate_timestamp(as_of, "history_outcome_as_of")?;
     validate_timestamp(evaluation_as_of, "history_outcome_evaluation")?;
     let rules = OutcomeRules::baseline();
-    let row=sqlx::query("SELECT r.episode_id,r.plan_hash,r.source_as_of,r.evaluation_as_of,r.visible_from,r.correction_floor,r.previous_run_id,r.revision_kind,r.mode,r.provenance,r.rule_version,r.rule_hash,r.build_fingerprint,r.input_hash,r.frozen_input_hash,r.prepared_hash,r.content_hash,r.expected_windows,p.episode_run_id,p.trigger_as_of,octet_length(p.content::text)::bigint AS plan_bytes FROM theme_outcome_run r JOIN theme_outcome_plan p ON p.plan_hash=r.plan_hash WHERE r.id=$1 AND r.sealed")
-        .bind(reference.receipt.child_id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT r.episode_id,r.plan_hash,r.source_as_of,r.evaluation_as_of,r.visible_from,
+                r.correction_floor,r.previous_run_id,r.revision_kind,r.mode,r.provenance,
+                r.rule_version,r.rule_hash,r.build_fingerprint,r.input_hash,r.frozen_input_hash,
+                r.prepared_hash,r.content_hash,r.expected_windows,r.episode_run_id,
+                r.plan,octet_length(r.plan::text)::bigint AS plan_bytes
+         FROM outcome_run r WHERE r.id=$1 AND r.sealed",
+    )
+    .bind(reference.receipt.child_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let result_hash: String = row.try_get("content_hash")?;
     let plan_hash: String = row.try_get("plan_hash")?;
     let kind: String = row.try_get("revision_kind")?;
     let previous: Option<uuid::Uuid> = row.try_get("previous_run_id")?;
     let visible: DateTime<Utc> = row.try_get("visible_from")?;
+    let mode_str: &str = row.try_get("mode")?;
     if reference.episode_id.as_deref() != Some(row.try_get::<&str, _>("episode_id")?)
         || reference.receipt.result_hash != result_hash
         || reference.receipt.plan_hash.as_ref() != Some(&plan_hash)
@@ -61,7 +72,10 @@ pub(crate) async fn windows(
             .is_some()
         || !matches!(kind.as_str(), "initial" | "completion")
         || (kind == "initial") != previous.is_none()
-        || row.try_get::<&str, _>("mode")? != "exploratory"
+        || !matches!(
+            mode_str,
+            "strict_live" | "historical_public" | "exploratory"
+        )
         || row.try_get::<&str, _>("provenance")? != "source"
         || row.try_get::<String, _>("rule_version")? != rules.version
         || row.try_get::<String, _>("rule_hash")? != rules.content_hash()?
@@ -86,25 +100,26 @@ pub(crate) async fn windows(
         rules.maximum_input_bytes.saturating_mul(2),
         remaining,
     )?;
-    let plan: OutcomePlan = typed(
-        sqlx::query_scalar("SELECT content FROM theme_outcome_plan WHERE plan_hash=$1")
-            .bind(&plan_hash)
-            .fetch_one(&mut **tx)
-            .await?,
-    )?;
+    let plan: OutcomePlan = typed(row.try_get("plan")?)?;
     bounded_encoding(&plan, rules.maximum_input_bytes)?;
     plan.validate(&rules)?;
     if plan.content_hash != plan_hash
         || plan.candidate.episode_id != row.try_get::<String, _>("episode_id")?
         || plan.candidate.episode_run_id != row.try_get::<uuid::Uuid, _>("episode_run_id")?
-        || plan.candidate.trigger_at != row.try_get::<DateTime<Utc>, _>("trigger_as_of")?
         || plan.candidate.trigger_at > evaluation_as_of
     {
         return Err(conflict("history_outcome_plan").into());
     }
     let clocks = outcome_clocks(&plan, &rules, evaluation_as_of)?;
-    let metadata=sqlx::query("SELECT w.ordinal,w.horizon,w.content_hash,octet_length(w.content::text)::bigint AS bytes,w.content IS NOT DISTINCT FROM (r.result#>'{returns,windows}'->w.ordinal) AS matches_result FROM theme_outcome_window w JOIN theme_outcome_run r ON r.id=w.run_id WHERE w.run_id=$1 AND r.sealed ORDER BY w.ordinal LIMIT 5")
-        .bind(reference.receipt.child_id).fetch_all(&mut **tx).await?;
+    let metadata = sqlx::query(
+        "SELECT w.ordinal,w.horizon,w.content_hash,octet_length(w.content::text)::bigint AS bytes,
+                w.content IS NOT DISTINCT FROM (r.result#>'{returns,windows}'->w.ordinal) AS matches_result
+         FROM outcome_window w JOIN outcome_run r ON r.id=w.run_id
+         WHERE w.run_id=$1 AND r.sealed ORDER BY w.ordinal LIMIT 5",
+    )
+    .bind(reference.receipt.child_id)
+    .fetch_all(&mut **tx)
+    .await?;
     if metadata.len() != 4 {
         return Err(conflict("history_outcome_window_inventory").into());
     }
@@ -118,8 +133,12 @@ pub(crate) async fn windows(
         }
         charge(record.try_get("bytes")?, 32 * 1024 * 1024, remaining)?;
     }
-    let rows=sqlx::query("SELECT ordinal,content,content_hash FROM theme_outcome_window WHERE run_id=$1 ORDER BY ordinal LIMIT 5")
-        .bind(reference.receipt.child_id).fetch_all(&mut **tx).await?;
+    let rows = sqlx::query(
+        "SELECT ordinal,content,content_hash FROM outcome_window WHERE run_id=$1 ORDER BY ordinal LIMIT 5",
+    )
+    .bind(reference.receipt.child_id)
+    .fetch_all(&mut **tx)
+    .await?;
     if rows.len() != 4 {
         return Err(conflict("history_outcome_window_inventory").into());
     }

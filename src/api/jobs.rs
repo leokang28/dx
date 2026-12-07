@@ -52,8 +52,7 @@ pub async fn create(
     State(store): State<PgStore>,
     body: Result<Json<CreateJobRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreatedJob>), ApiError> {
-    let Json(request) =
-        body.map_err(|_| ApiError(DomainError::invalid("body", "invalid request JSON").into()))?;
+    let Json(request) = body.map_err(super::error::json_rejection)?;
     if request
         .output
         .as_deref()

@@ -8,7 +8,7 @@ use super::{
     member_result::{FrozenSecurity, MemberRun, MemberWindowContext},
     member_rules::MemberRules,
     member_state::MemberState,
-    member_window::{MemberWindow, align_window},
+    member_window::{MemberWindow, align_window_recorded},
     policy::content_hash,
     role_request::{RoleRequest, RoleRules},
 };
@@ -44,7 +44,7 @@ impl RoleInputs {
         let rules = RoleRules::baseline();
         let run = &self.run;
         run.validate_read(&r.context)?;
-        self.member_request.validate()?;
+        self.member_request.validate_recorded()?;
         r.context.validate_report(&self.evaluation)?;
         run.frozen_context
             .freeze_context
@@ -157,7 +157,7 @@ impl RoleInputs {
             .filter_map(|m| m.evaluation_feature.clone())
             .collect::<Vec<_>>();
         let codes = codes.into_iter().collect::<Vec<_>>();
-        let window = align_window(
+        let window = align_window_recorded(
             mr,
             &self.freeze,
             &self.evaluation,

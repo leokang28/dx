@@ -95,17 +95,33 @@ pub fn availability(mode: Mode, times: &VersionTimes, delay_seconds: i64) -> Res
         reasons.push("missing_trusted_first_seen".into());
     }
     let at = match mode {
-        Mode::StrictLive => Some(
-            [
-                Some(times.ingested_at),
-                times.version_published_at.trusted(),
-                times.version_first_seen_at.trusted(),
-            ]
-            .into_iter()
-            .flatten()
-            .max()
-            .expect("ingested time exists"),
-        ),
+        Mode::StrictLive => {
+            if times
+                .version_published_at
+                .trusted()
+                .is_some_and(|t| t > times.ingested_at)
+            {
+                reasons.push("version_published_after_ingested".into());
+            }
+            if times
+                .version_first_seen_at
+                .trusted()
+                .is_some_and(|t| t > times.ingested_at)
+            {
+                reasons.push("version_first_seen_after_ingested".into());
+            }
+            Some(
+                [
+                    Some(times.ingested_at),
+                    times.version_published_at.trusted(),
+                    times.version_first_seen_at.trusted(),
+                ]
+                .into_iter()
+                .flatten()
+                .max()
+                .expect("ingested time exists"),
+            )
+        }
         Mode::HistoricalPublic => match times.version_published_at.trusted() {
             Some(at) => Some(
                 at.checked_add_signed(Duration::seconds(delay_seconds))
@@ -156,9 +172,13 @@ mod tests {
         assert_eq!(a.at, Some(t.ingested_at));
         assert!(!a.reasons.is_empty());
         t.version_published_at = trusted("2026-01-01T10:00:00Z");
-        assert_eq!(
-            availability(Mode::StrictLive, &t, 0).unwrap().at,
-            Some(at("2026-01-01T10:00:00Z"))
+        let later = availability(Mode::StrictLive, &t, 0).unwrap();
+        assert_eq!(later.at, Some(at("2026-01-01T10:00:00Z")));
+        assert!(
+            later
+                .reasons
+                .iter()
+                .any(|r| r == "version_published_after_ingested")
         );
         assert_eq!(
             availability(Mode::HistoricalPublic, &t, 300).unwrap().at,

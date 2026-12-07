@@ -98,7 +98,7 @@ async fn api_exposes_six_roles_and_bound_context_with_structured_failures(pool: 
         );
     }
     assert_eq!(fixture::base::snapshot(&pool).await, before);
-    sqlx::raw_sql("ALTER TABLE theme_member_run DISABLE TRIGGER member_run_guard; UPDATE theme_member_run SET expected_members=1025; ALTER TABLE theme_member_run ENABLE TRIGGER member_run_guard;").execute(&pool).await.unwrap();
+    sqlx::raw_sql("ALTER TABLE theme_member_run DISABLE TRIGGER USER; UPDATE theme_member_run SET expected_members=1025; ALTER TABLE theme_member_run ENABLE TRIGGER USER;").execute(&pool).await.unwrap();
     let (status, error) = call(&app, "POST", "/roles/query", Some(request)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error["error"]["code"], "capacity_exceeded");

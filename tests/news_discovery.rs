@@ -154,7 +154,7 @@ async fn repeated_sources_seal_without_raw_body_and_fixed_input_repeats(pool: Pg
             .is_err()
     );
     assert!(
-        sqlx::query("DELETE FROM news_candidate_evidence WHERE run_id=$1")
+        sqlx::query("DELETE FROM news_event WHERE run_id=$1")
             .bind(result.run.id)
             .execute(&pool)
             .await
@@ -297,7 +297,7 @@ async fn late_earlier_article_preserves_id_and_relations_preserve_old_run(pool: 
         2
     );
     assert!(
-        sqlx::query("DELETE FROM event_relation")
+        sqlx::query("DELETE FROM news_event")
             .execute(&pool)
             .await
             .is_err()

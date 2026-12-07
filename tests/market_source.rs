@@ -92,9 +92,20 @@ fn bad_decimals_remain_in_evidence_and_bad_identities_do_not_become_bars() {
         assert_eq!(mapped["raw_payload"]["text"], raw);
         assert_eq!(decode_record(&mapped).unwrap_err().code, "invalid_decimal");
     }
+    // PostgreSQL float8::text scientific notation within exact precision bounds is expanded safely.
+    let mut sci = sample();
+    sci["low"] = "5e-05".into();
+    let raw_sci = sci.to_string();
+    let mapped_sci = map_daily(&raw_sci, observed).unwrap();
+    assert_eq!(mapped_sci["raw_payload"]["text"], raw_sci);
+    let rec = decode_record(&mapped_sci).unwrap();
+    let Payload::MarketBar(bar) = rec.fact else {
+        panic!()
+    };
+    assert_eq!(bar.low.to_string(), "0.00005");
     for (field, value) in [
         ("time", "2026-11-16T09:30:00"),
-        ("time", "2020-01-02T00:00:00"),
+        ("time", "2019-12-31T00:00:00"),
         ("code", "000001.US"),
     ] {
         let mut row = sample();
@@ -132,7 +143,26 @@ async fn readonly_import_preserves_precision_resumes_and_quarantines_bad_rows(po
     assert_eq!(first.accepted, 1, "{first:?}");
     assert!(!first.exhausted);
     assert_eq!(first.status, "partial");
-    let stored:(String,Option<String>,String,String,String,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT m.price_basis,m.factor_version,m.open::text,m.volume::text,m.amount::text,s.ingested_at FROM market_bar_version m JOIN fact_revision r ON r.id=m.revision_id JOIN source_fact_version s ON s.id=r.source_version_id WHERE m.revision_id=$1").bind(first.revision_ids[0]).fetch_one(&pool).await.unwrap();
+    let stored: (
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "SELECT normalized_evidence#>>'{payload,price_basis,kind}',
+                    normalized_evidence#>>'{payload,price_basis,factor_version}',
+                    normalized_evidence#>>'{payload,open}',
+                    normalized_evidence#>>'{payload,volume}',
+                    normalized_evidence#>>'{payload,amount}',
+                    ingested_at
+             FROM fact_version WHERE id=$1",
+    )
+    .bind(first.revision_ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         (&stored.0, &stored.1, &stored.2, &stored.3, &stored.4),
         (
@@ -203,22 +233,27 @@ async fn readonly_import_preserves_precision_resumes_and_quarantines_bad_rows(po
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM market_bar_version WHERE security_id='000000.SZ'"
+            "SELECT count(*) FROM fact_version
+             WHERE fact_kind='market_bar' AND normalized_evidence#>>'{payload,security_id}'='000000.SZ'"
         )
         .fetch_one(&pool)
         .await
         .unwrap(),
         1
     );
-    let old_close: String =
-        sqlx::query_scalar("SELECT close::text FROM market_bar_version WHERE revision_id=$1")
-            .bind(first.revision_ids[0])
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let old_close: String = sqlx::query_scalar(
+        "SELECT normalized_evidence#>>'{payload,close}' FROM fact_version WHERE id=$1",
+    )
+    .bind(first.revision_ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(old_close, "0.2");
-    let invalid: Vec<String> =
-        sqlx::query_scalar("SELECT raw_record FROM quarantine WHERE batch_id=$1 ORDER BY ordinal")
+    let invalid: Vec<String> = sqlx::query_scalar(
+        "SELECT item->>'raw_record'
+         FROM ingestion_batch, jsonb_array_elements(quarantine_items) WITH ORDINALITY AS q(item, ord)
+         WHERE id=$1 ORDER BY q.ord",
+    )
             .bind(rescan.batch_id)
             .fetch_all(&pool)
             .await
@@ -254,14 +289,32 @@ async fn final_daily_parser_upgrade_preserves_raw_capture_and_old_interpretation
         reason: "source daily version publication absent; bar date is not publication".into(),
     };
     let old = ingest_one(&store, old).await.unwrap();
-    let evidence:(uuid::Uuid,chrono::DateTime<chrono::Utc>,String,serde_json::Value)=sqlx::query_as("SELECT r.source_version_id,s.ingested_at,r.content_hash,r.normalized_evidence FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(old.revision_id).fetch_one(&pool).await.unwrap();
+    let evidence: (
+        uuid::Uuid,
+        chrono::DateTime<chrono::Utc>,
+        String,
+        serde_json::Value,
+    ) = sqlx::query_as(
+        "SELECT source_version_id,ingested_at,content_hash,normalized_evidence
+             FROM fact_version WHERE id=$1",
+    )
+    .bind(old.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let upgraded = ingest_one(&store, final_record.clone()).await.unwrap();
     assert_ne!(upgraded.revision_id, old.revision_id);
-    let current:(uuid::Uuid,chrono::DateTime<chrono::Utc>,String)=sqlx::query_as("SELECT r.source_version_id,s.ingested_at,s.raw_hash FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=$1").bind(upgraded.revision_id).fetch_one(&pool).await.unwrap();
+    let current: (uuid::Uuid, chrono::DateTime<chrono::Utc>, String) = sqlx::query_as(
+        "SELECT source_version_id,ingested_at,raw_hash FROM fact_version WHERE id=$1",
+    )
+    .bind(upgraded.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!((current.0, current.1), (evidence.0, evidence.1));
     assert_eq!(current.2, raw_hash(raw.as_bytes()));
     let unchanged: (String, serde_json::Value) =
-        sqlx::query_as("SELECT content_hash,normalized_evidence FROM fact_revision WHERE id=$1")
+        sqlx::query_as("SELECT content_hash,normalized_evidence FROM fact_version WHERE id=$1")
             .bind(old.revision_id)
             .fetch_one(&pool)
             .await

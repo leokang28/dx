@@ -37,7 +37,17 @@ async fn previous(
     id: Uuid,
     budget: &mut SourceBudget,
 ) -> Result<(OutcomeData, OutcomePlan, OutcomePrevious)> {
-    let sizes = sqlx::query("SELECT octet_length(i.payload::text)::bigint AS request_bytes,octet_length(i.frozen_input::text)::bigint AS input_bytes,octet_length(r.result::text)::bigint AS result_bytes FROM theme_outcome_intent i JOIN theme_outcome_run r ON r.id=i.job_id WHERE r.id=$1 AND r.sealed").bind(id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let sizes = sqlx::query(
+        "SELECT octet_length((j.request_payload->'request')::text)::bigint AS request_bytes,
+                octet_length((j.request_payload->'frozen_input')::text)::bigint AS input_bytes,
+                octet_length(r.result::text)::bigint AS result_bytes
+         FROM job j JOIN outcome_run r ON r.id=j.id
+         WHERE r.id=$1 AND r.sealed",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     for (key, maximum) in [
         ("request_bytes", 2 * 1024 * 1024),
         ("input_bytes", 256 * 1024 * 1024),
@@ -49,7 +59,17 @@ async fn previous(
             return Err(conflict("outcome_previous_size").into());
         }
     }
-    let row = sqlx::query("SELECT i.payload,i.frozen_input,i.input_hash,r.content_hash,r.result FROM theme_outcome_intent i JOIN theme_outcome_run r ON r.id=i.job_id WHERE r.id=$1 AND r.sealed").bind(id).fetch_one(&mut **tx).await?;
+    let row = sqlx::query(
+        "SELECT j.request_payload->'request' AS payload,
+                j.request_payload->'frozen_input' AS frozen_input,
+                j.request_payload->>'input_hash' AS input_hash,
+                r.content_hash,r.result
+         FROM job j JOIN outcome_run r ON r.id=j.id
+         WHERE r.id=$1 AND r.sealed",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     let request: OutcomeRunRequest = decode(row.try_get("payload")?)?;
     let input: PreparedOutcomeInput = decode(row.try_get("frozen_input")?)?;
     let result: OutcomeResult = decode(row.try_get("result")?)?;
@@ -184,7 +204,23 @@ impl OutcomeSourceRepository for PgStore {
                         .take()
                         .ok_or_else(|| conflict("outcome_duplicate_trigger"))?
                 } else {
-                    if !self.state_ancestry(id).await?.contains(&last_episode) {
+                    // Resolve episode ancestry inside the SAME REPEATABLE READ transaction
+                    // (fixes pool-starvation deadlock & RR snapshot violation).
+                    let is_descendant: bool = sqlx::query_scalar(
+                        "WITH RECURSIVE chain AS (
+                            SELECT id,previous_run_id,0 AS depth FROM episode_run WHERE id=$1 AND sealed
+                            UNION ALL
+                            SELECT p.id,p.previous_run_id,c.depth+1 FROM episode_run p
+                            JOIN chain c ON p.id=c.previous_run_id
+                            WHERE p.sealed AND c.depth<$2
+                         ) SELECT EXISTS(SELECT 1 FROM chain WHERE id=$3)",
+                    )
+                    .bind(id)
+                    .bind(super::episode_history::MAX_HISTORY_SESSIONS as i32)
+                    .bind(last_episode)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !is_descendant {
                         return Err(conflict("outcome_episode_branch").into());
                     }
                     source_day(
@@ -200,7 +236,6 @@ impl OutcomeSourceRepository for PgStore {
                 };
                 if source.context.chain_id != trigger_context.chain_id
                     || source.context.policy_hash != trigger_context.policy_hash
-                    || source.context.build_fingerprint != trigger_context.build_fingerprint
                     || source.context.sequence < trigger_context.sequence
                     || source.report.id != selected.report_id
                 {

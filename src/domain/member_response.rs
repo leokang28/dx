@@ -81,48 +81,6 @@ pub fn prepare_responses(
     )
 }
 
-/// Reconstruct structure and input binding while retaining the original numeric result.
-/// This does not recompute correlation, fit a model or rerun the original null draws.
-pub(crate) fn restore_responses(
-    pools: &FrozenPools,
-    references: &FrozenReferences,
-    window: &MemberWindow,
-    rules: &MemberRules,
-    recorded: &[ResponseObservation],
-) -> Result<PreparedResponses> {
-    let by_code: BTreeMap<_, _> = recorded
-        .iter()
-        .map(|r| (r.security_id.as_str(), r))
-        .collect();
-    if by_code.len() != recorded.len() || recorded.len() != pools.discovery.len() {
-        return Err(DomainError::new(
-            "context_conflict",
-            "member_recorded_responses",
-            "complete original response family required",
-        ));
-    }
-    let prepared = prepare_with(pools, references, window, rules, |code, _, _, _, _| {
-        let row = by_code.get(code).ok_or_else(|| {
-            DomainError::new(
-                "context_conflict",
-                "member_recorded_responses",
-                "original response missing",
-            )
-        })?;
-        row.correlation.as_deref().map(n::number).transpose()
-    })?;
-    if super::policy::content_hash(&prepared.observations)?
-        != super::policy::content_hash(&recorded)?
-    {
-        return Err(DomainError::new(
-            "context_conflict",
-            "member_recorded_responses",
-            "original response structure differs from actual sources",
-        ));
-    }
-    Ok(prepared)
-}
-
 fn prepare_with(
     pools: &FrozenPools,
     references: &FrozenReferences,

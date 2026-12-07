@@ -8,6 +8,7 @@ use crate::{
 };
 use sqlx::Row;
 use std::collections::BTreeMap;
+
 impl FinishRepository for PgStore {
     async fn finish(&self, lease: &Lease) -> Result<Job> {
         let mut tx = self.pool.begin().await?;
@@ -17,8 +18,18 @@ impl FinishRepository for PgStore {
                 DomainError::new("invalid_checkpoint", "finish", "pending work remains").into(),
             );
         }
-        let rows=sqlx::query("SELECT as_of,content->>'observation_count' AS observations,content->'quality'->>'status' AS quality,content->'quality'->>'research_blocked' AS blocked FROM input_snapshot WHERE run_id=$1 ORDER BY as_of")
-            .bind(job.id).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT as_of,
+                    content->>'observation_count' AS observations,
+                    content->'quality'->>'status' AS quality,
+                    content->'quality'->>'research_blocked' AS blocked
+             FROM job_unit_receipt
+             WHERE job_id=$1 AND unit_kind='input_snapshot'
+             ORDER BY as_of",
+        )
+        .bind(job.id)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut actual = Vec::new();
         let mut quality: BTreeMap<String, u32> = BTreeMap::new();
         let mut observations = 0_u64;
@@ -46,10 +57,39 @@ impl FinishRepository for PgStore {
             )
             .into());
         }
-        let summary = serde_json::json!({"ticks":job.tick_count,"quality":quality,"observation_count":observations,"research_blocked_ticks":blocked});
-        let row=sqlx::query("UPDATE replay_job SET state='succeeded',empty_result=$4,quality_summary=$5,owner_token=NULL,lease_until=NULL,last_error=NULL,updated_at=clock_timestamp() WHERE id=$1 AND state='running' AND owner_token=$2 AND generation=$3 AND lease_until>clock_timestamp() AND deadline_at>clock_timestamp() RETURNING *")
-            .bind(job.id).bind(lease.owner_token).bind(lease.generation).bind(observations==0).bind(summary).fetch_optional(&mut *tx).await?.ok_or_else(||DomainError::new("ownership_lost","finish","lease lost before finalization"))?;
-        sqlx::query("UPDATE replay_attempt SET ended_at=clock_timestamp(),outcome='succeeded' WHERE job_id=$1 AND generation=$2 AND owner_token=$3 AND ended_at IS NULL").bind(job.id).bind(lease.generation).bind(lease.owner_token).execute(&mut *tx).await?;
+        let summary = serde_json::json!({
+            "ticks": job.tick_count,
+            "quality": quality,
+            "observation_count": observations,
+            "research_blocked_ticks": blocked
+        });
+        let row = sqlx::query(
+            "UPDATE job
+             SET state='succeeded',empty_result=$4,quality_summary=$5,
+                 owner_token=NULL,lease_until=NULL,last_error=NULL,updated_at=clock_timestamp()
+             WHERE id=$1 AND state='running' AND owner_token=$2 AND generation=$3
+               AND lease_until>clock_timestamp() AND deadline_at>clock_timestamp()
+             RETURNING *",
+        )
+        .bind(job.id)
+        .bind(lease.owner_token)
+        .bind(lease.generation)
+        .bind(observations == 0)
+        .bind(summary)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            DomainError::new("ownership_lost", "finish", "lease lost before finalization")
+        })?;
+        sqlx::query(
+            "UPDATE job_attempt SET ended_at=clock_timestamp(),outcome='succeeded'
+             WHERE job_id=$1 AND generation=$2 AND owner_token=$3 AND ended_at IS NULL",
+        )
+        .bind(job.id)
+        .bind(lease.generation)
+        .bind(lease.owner_token)
+        .execute(&mut *tx)
+        .await?;
         let job = decode_job(row)?;
         tx.commit().await?;
         Ok(job)

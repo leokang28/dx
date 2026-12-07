@@ -220,8 +220,11 @@ async fn old_build_business_hash_is_preserved_and_unsealed_source_rejected(pool:
         .unwrap();
     // An old release numerical environment is evidence, not a prerequisite to
     // reading already computed memberships in a debug/new-toolchain executable.
-    sqlx::raw_sql("ALTER TABLE candidate_report_intent DISABLE TRIGGER USER; ALTER TABLE market_discovery_run DISABLE TRIGGER USER").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE candidate_report_intent SET payload=jsonb_set(payload,'{numeric_environment}',to_jsonb('old-release-numeric-abi'::text)) WHERE job_id=$1").bind(before.report.id).execute(&pool).await.unwrap();
+    sqlx::raw_sql("ALTER TABLE market_discovery_run DISABLE TRIGGER USER")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE job SET request_payload=jsonb_set(request_payload,'{numeric_environment}',to_jsonb('old-release-numeric-abi'::text)) WHERE id=$1").bind(before.report.id).execute(&pool).await.unwrap();
     sqlx::query(
         "UPDATE market_discovery_run SET numeric_environment='old-release-numeric-abi' WHERE id=$1",
     )
@@ -260,8 +263,11 @@ async fn old_build_business_hash_is_preserved_and_unsealed_source_rejected(pool:
         before.run.summary.as_ref().unwrap(),
     ))
     .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_evidence_intent DISABLE TRIGGER USER; ALTER TABLE theme_evidence_run DISABLE TRIGGER USER").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE theme_evidence_intent SET business_hash=$2 WHERE job_id=$1")
+    sqlx::raw_sql("ALTER TABLE theme_evidence_run DISABLE TRIGGER USER")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE job SET business_hash=$2 WHERE id=$1")
         .bind(c.source_run_id)
         .bind(old_business_hash)
         .execute(&pool)

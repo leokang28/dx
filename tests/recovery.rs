@@ -21,7 +21,7 @@ async fn retries_are_bounded_and_deterministic_failures_stop(pool: PgPool) {
             if attempt < 3 { "retry_wait" } else { "failed" }
         );
         if attempt < 3 {
-            sqlx::query("UPDATE replay_job SET next_run_at=clock_timestamp() WHERE id=$1")
+            sqlx::query("UPDATE job SET next_run_at=clock_timestamp() WHERE id=$1")
                 .bind(job.id)
                 .execute(&pool)
                 .await
@@ -48,7 +48,7 @@ async fn heartbeat_does_not_reset_business_progress_deadline(pool: PgPool) {
     let job = common::create_job(&store, "stuck-test").await;
     let lease = store.claim().await.unwrap().unwrap();
     sqlx::query(
-        "UPDATE replay_job SET last_progress_at=clock_timestamp()-interval '2 minutes' WHERE id=$1",
+        "UPDATE job SET last_progress_at=clock_timestamp()-interval '2 minutes' WHERE id=$1",
     )
     .bind(job.id)
     .execute(&pool)
@@ -93,7 +93,7 @@ async fn queued_jobs_expire_under_total_deadline(pool: PgPool) {
         ..RetryPolicy::default()
     };
     let job = common::create_job_with_retry(&store, "deadline-test", retry).await;
-    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM(deadline_at-clock_timestamp())))+0.05) FROM replay_job WHERE id=$1").bind(job.id).execute(&pool).await.unwrap();
+    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM(deadline_at-clock_timestamp())))+0.05) FROM job WHERE id=$1").bind(job.id).execute(&pool).await.unwrap();
     assert_eq!(store.reap().await.unwrap(), 1);
     let job = store.job(job.id).await.unwrap();
     assert_eq!(job.state, "failed");
@@ -144,10 +144,12 @@ async fn work_timeout_is_bounded_and_does_not_publish_a_partial_unit(pool: PgPoo
     assert_eq!(job.state, "retry_wait");
     assert_eq!(job.checkpoint, 0);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM input_snapshot")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM job_unit_receipt WHERE unit_kind='input_snapshot'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         0
     );
 }

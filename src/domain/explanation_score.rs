@@ -120,10 +120,13 @@ fn channel(
                 if member.is_some_and(|m|m.confirmations.iter().any(|c|matches!(&c.basis,ConfirmationBasis::CoreNews{link_id,..} if identified.iter().any(|e| &e.link_id==link_id)))) {score=rules.independent_fact_points;status="confirmed_fact";}
             }
             LinkKind::TradingLink => {
-                if supporting
-                    .iter()
-                    .any(|e| e.quality == EvidenceQuality::PassedRegisteredNull)
-                {
+                // Daily post-close statistical groups are evaluated at as_of >= close and
+                // intentionally carry EvidenceSupport::Uncertain (not independent fact proof).
+                if links.iter().any(|e| {
+                    e.active_at_evaluation
+                        && e.support != EvidenceSupport::Refutes
+                        && e.quality == EvidenceQuality::PassedRegisteredNull
+                }) {
                     score = rules.discovery_control_points;
                     status = "discovery_statistic";
                 }

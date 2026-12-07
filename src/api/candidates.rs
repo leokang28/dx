@@ -54,8 +54,7 @@ pub async fn create(
     State(store): State<PgStore>,
     body: Result<Json<DailyReportRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CandidateJobView>), ApiError> {
-    let Json(request) =
-        body.map_err(|_| ApiError(DomainError::invalid("body", "invalid request JSON").into()))?;
+    let Json(request) = body.map_err(super::error::json_rejection)?;
     Ok((
         StatusCode::ACCEPTED,
         Json(store.create_report_job(&request).await?.into()),

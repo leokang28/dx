@@ -95,14 +95,13 @@ async fn member_worker_recovers_partial_staging_and_fences_old_and_cancelled_own
         .stage_member_observations(job.id, &prepared.rows.observations[..1])
         .await
         .unwrap();
-    let recorded: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-        "SELECT recorded_at FROM member_source_observation WHERE run_id=$1 LIMIT 1",
-    )
-    .bind(job.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    let recorded: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT created_at FROM theme_member_run WHERE id=$1")
+            .bind(job.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await
@@ -129,13 +128,12 @@ async fn member_worker_recovers_partial_staging_and_fences_old_and_cancelled_own
         store.member_run(job.id).await.unwrap().content_hash,
         Some(prepared.output.content_hash.clone())
     );
-    let kept: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-        "SELECT recorded_at FROM member_source_observation WHERE run_id=$1 LIMIT 1",
-    )
-    .bind(job.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let kept: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT created_at FROM theme_member_run WHERE id=$1")
+            .bind(job.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(recorded, kept);
     assert!(store.claim_m1(Some(job.id)).await.unwrap().is_none());
     let mut cancelled = request.clone();
@@ -204,7 +202,7 @@ async fn member_worker_shutdown_during_actual_staging_lock_releases_and_resumes(
             async move { run_m1_owned(&worker_store, &FrozenEvidenceOnly, lease, stop).await },
         );
     tokio::time::timeout(std::time::Duration::from_secs(5),async {
-        loop { let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM theme_member_run WHERE id=$1 AND NOT sealed%')").fetch_one(&pool).await.unwrap();
+        loop { let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE%')").fetch_one(&pool).await.unwrap();
             if waiting { break; }tokio::task::yield_now().await;
         }
     }).await.expect("worker reaches real staging lock");
@@ -303,12 +301,12 @@ async fn member_staging_is_idempotent_and_seals_only_exact_complete_output(pool:
         Some(prepared.output.content_hash.as_str())
     );
     let receipt =
-        sqlx::query("SELECT member_run_id,generation FROM m1_committed_unit WHERE job_id=$1")
+        sqlx::query("SELECT artifact_id,generation FROM job_unit_receipt WHERE job_id=$1")
             .bind(job.id)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(receipt.get::<Uuid, _>("member_run_id"), job.id);
+    assert_eq!(receipt.get::<Uuid, _>("artifact_id"), job.id);
     assert!(
         store
             .stage_member_results(job.id, &prepared.rows.members)
@@ -391,12 +389,11 @@ async fn equal_count_different_member_content_cannot_be_published(pool: PgPool) 
             .is_err()
     );
     assert!(!store.member_run(job.id).await.unwrap().sealed);
-    let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(receipts, 0);
     assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
     let mut corrupted = prepared.output.clone();
@@ -629,7 +626,7 @@ async fn completed_responsive_result_seals_but_partial_control_cannot_publish(po
         assert!(!store.member_run(job.id).await.unwrap().sealed);
         assert_eq!(store.m1_job(job.id).await.unwrap().checkpoint, 0);
         let receipts: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM m1_committed_unit WHERE job_id=$1")
+            sqlx::query_scalar("SELECT count(*) FROM job_unit_receipt WHERE job_id=$1")
                 .bind(job.id)
                 .fetch_one(&pool)
                 .await

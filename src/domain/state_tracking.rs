@@ -2,9 +2,7 @@
 use super::{
     error::Result,
     policy::content_hash,
-    state_features::{
-        MetricStatus, StateFeatureFrame, check_cancelled, state_features_cancellable,
-    },
+    state_features::{MetricStatus, StateFeatureFrame, check_cancelled, state_features_with_prior},
     state_inputs::{StateInputs, bounded_encoding, conflict},
     state_numeric as n,
     state_rules::{Comparison, StateCondition, StatePredicate, StateRules, ThemeState},
@@ -310,7 +308,15 @@ fn choose(
         if !r.allowed || r.state == previous {
             continue;
         }
-        let can_leave = r.priority < current.priority || current.exit.truth == Truth::True;
+        let recover_graduate = previous == ThemeState::Recovering
+            && matches!(
+                r.state,
+                ThemeState::Crowded | ThemeState::Expanding | ThemeState::Consolidating
+            )
+            && current.exit.truth == Truth::False
+            && r.enter.truth == Truth::True;
+        let can_leave =
+            r.priority < current.priority || current.exit.truth == Truth::True || recover_graduate;
         if !can_leave {
             continue;
         }
@@ -388,7 +394,7 @@ pub fn track_states_cancellable(
     previous: Option<&StateSnapshot>,
     cancelled: impl Fn() -> bool,
 ) -> Result<StateResult> {
-    let frames = state_features_cancellable(input, rules, &cancelled)?;
+    let frames = state_features_with_prior(input, rules, previous.map(|p| &p.frame), &cancelled)?;
     let input_hash = input.content_hash(rules)?;
     let rule_hash = rules.content_hash()?;
     if let Some(prior) = previous {
@@ -746,5 +752,45 @@ mod tests {
             track_states(&next, &rules, Some(&prior)).unwrap_err().field,
             "state_predecessor"
         );
+    }
+
+    #[test]
+    fn cross_window_day_zero_computes_changes_from_prior_and_recovering_can_graduate() {
+        let rules = StateRules::baseline();
+        let input = fixture();
+        let mut first = input.clone();
+        first.days.truncate(3);
+        let prior = track_states(&first, &rules, None)
+            .unwrap()
+            .snapshots
+            .pop()
+            .unwrap();
+        let mut next = input.clone();
+        next.days.drain(..3);
+        let out = track_states(&next, &rules, Some(&prior)).unwrap();
+        assert_eq!(
+            out.snapshots[0].frame.metrics[&StateMetric::BreadthChange].status,
+            crate::domain::state_features::MetricStatus::Observed
+        );
+        assert_eq!(
+            out.snapshots[0].frame.metrics[&StateMetric::ActivityChange].status,
+            crate::domain::state_features::MetricStatus::Observed
+        );
+
+        // Verify Recovering can graduate cleanly into Crowded when healthy conditions hold.
+        let mut rec_prior = prior;
+        rec_prior.state = ThemeState::Recovering;
+        rec_prior.content_hash = rec_prior.fingerprint().unwrap();
+        let mut surge = input;
+        surge.days.drain(..3);
+        for row in &mut surge.days[0].observations {
+            row.raw_close = Some("10".into());
+        }
+        for row in &mut surge.days[1].observations {
+            row.raw_close = Some("12".into());
+            row.amount_cny = Some("250".into());
+        }
+        let graduated = track_states(&surge, &rules, Some(&rec_prior)).unwrap();
+        assert_eq!(graduated.snapshots[1].state, ThemeState::Crowded);
     }
 }

@@ -127,6 +127,69 @@ struct SourceDaily {
     amount: Option<String>,
 }
 
+/// Expand PostgreSQL `float8::text` scientific notation (e.g. `5e-05`, `1.2e+06`)
+/// into exact plain decimal text without routing through `f64`. Any string with
+/// invalid syntax, NaN/Inf, or out-of-range precision is returned unchanged so
+/// `Exact::parse` quarantines it with its full raw evidence.
+fn normalize_pg_scientific(value: Option<String>) -> Option<String> {
+    let raw = value?;
+    let Some(e_pos) = raw.find(['e', 'E']) else {
+        return Some(raw);
+    };
+    let (mantissa, exp_part) = raw.split_at(e_pos);
+    let exp: i32 = exp_part[1..].parse().ok()?;
+    if !(-10..=20).contains(&exp) {
+        return Some(raw);
+    }
+    let (neg, unsigned) = match mantissa.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
+    };
+    let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(raw);
+    }
+    let digits = format!("{int_part}{frac_part}");
+    let decimal_pos = int_part.len() as i32 + exp;
+    let plain = if decimal_pos <= 0 {
+        let zeros = "0".repeat((-decimal_pos) as usize);
+        let frac = format!("{zeros}{digits}");
+        let trimmed = frac.trim_end_matches('0');
+        if trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            format!("0.{trimmed}")
+        }
+    } else if (decimal_pos as usize) >= digits.len() {
+        let zeros = "0".repeat(decimal_pos as usize - digits.len());
+        let int_str = format!("{digits}{zeros}");
+        let trimmed = int_str.trim_start_matches('0');
+        if trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        let split = decimal_pos as usize;
+        let int_str = digits[..split].trim_start_matches('0');
+        let int_str = if int_str.is_empty() { "0" } else { int_str };
+        let frac_str = digits[split..].trim_end_matches('0');
+        if frac_str.is_empty() {
+            int_str.to_string()
+        } else {
+            format!("{int_str}.{frac_str}")
+        }
+    };
+    if neg && plain != "0" {
+        Some(format!("-{plain}"))
+    } else {
+        Some(plain)
+    }
+}
+
 /// Preserve nullable/invalid decimals in the normalized envelope so the existing
 /// importer quarantines them together with full raw evidence, never as zero.
 pub fn map_daily(
@@ -169,8 +232,13 @@ pub fn map_daily(
             "security_id":row.code,"exchange":exchange,"session_date":date,
             "interval_kind":"daily","interval_start":sessions[0].start,"interval_end":close,
             "price_basis":PriceBasis::Raw,
-            "open":row.open,"high":row.high,"low":row.low,"close":row.close,
-            "volume":row.volume,"volume_unit":"share","amount":row.amount,
+            "open":normalize_pg_scientific(row.open),
+            "high":normalize_pg_scientific(row.high),
+            "low":normalize_pg_scientific(row.low),
+            "close":normalize_pg_scientific(row.close),
+            "volume":normalize_pg_scientific(row.volume),
+            "volume_unit":"share",
+            "amount":normalize_pg_scientific(row.amount),
             "amount_unit":{"currency":"CNY","multiplier":"1"}
         }
     }))

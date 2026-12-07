@@ -14,10 +14,12 @@ use crate::{
         policy::content_hash,
     },
 };
-use serde::{Serialize, de::DeserializeOwned};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+
 fn json<T: Serialize>(v: &T) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(v).map_err(|_| DomainError::invalid("member", "cannot encode"))?)
 }
@@ -38,6 +40,15 @@ fn conflict(field: &str) -> AppError {
     )
     .into()
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct StoredFrozenSecurity {
+    pub security_id: String,
+    pub content: FrozenSecurity,
+    pub content_hash: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
 pub(super) fn run(row: sqlx::postgres::PgRow) -> Result<MemberRun> {
     Ok(MemberRun {
         id: row.try_get("id")?,
@@ -66,6 +77,7 @@ pub(super) fn run(row: sqlx::postgres::PgRow) -> Result<MemberRun> {
             .transpose()?,
     })
 }
+
 impl MemberRepository for PgStore {
     async fn create_member_job(&self, r: &MemberRunRequest) -> Result<M1Job> {
         r.validate()?;
@@ -106,10 +118,26 @@ impl MemberRepository for PgStore {
         let business = r.business_hash()?;
         let request_hash = r.request_hash()?;
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) VALUES($1,'theme_members',$2,$3,$4,$5,$6,1,clock_timestamp()+$7::int*interval '1 second') ON CONFLICT(intent_key) DO NOTHING")
-            .bind(Uuid::new_v4()).bind(&r.intent_key).bind(&request_hash).bind(evaluation.input_manifest_id).bind(json(&r.retry)?).bind(crate::BUILD_FINGERPRINT).bind(r.retry.total_timeout_seconds as i32).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO job(
+                id,kind,intent_key,request_hash,business_hash,request_payload,
+                manifest_id,retry,build_fingerprint,total_units,deadline_at
+             ) VALUES($1,'theme_members',$2,$3,$4,$5,$6,$7,$8,1,clock_timestamp()+$9::int*interval '1 second')
+             ON CONFLICT(intent_key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&r.intent_key)
+        .bind(&request_hash)
+        .bind(&business)
+        .bind(json(r)?)
+        .bind(evaluation.input_manifest_id)
+        .bind(json(&r.retry)?)
+        .bind(crate::BUILD_FINGERPRINT)
+        .bind(r.retry.total_timeout_seconds as i32)
+        .execute(&mut *tx)
+        .await?;
         let row =
-            sqlx::query("SELECT id,kind,request_hash FROM m1_job WHERE intent_key=$1 FOR UPDATE")
+            sqlx::query("SELECT id,kind,request_hash FROM job WHERE intent_key=$1 FOR UPDATE")
                 .bind(&r.intent_key)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -119,15 +147,13 @@ impl MemberRepository for PgStore {
             return Err(conflict("intent_key"));
         }
         let id: Uuid = row.try_get("id")?;
-        sqlx::query("INSERT INTO theme_member_intent(job_id,evidence_run_id,theme_id,freeze_report_id,evaluation_report_id,previous_member_run_id,business_hash,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
-            .bind(id).bind(r.evidence_run_id).bind(&r.theme_id).bind(r.freeze_report_id).bind(r.evaluation_report_id).bind(r.previous_member_run_id).bind(&business).bind(json(r)?).execute(&mut *tx).await?;
         tx.commit().await?;
         self.m1_job(id).await
     }
     async fn member_request(&self, id: Uuid) -> Result<MemberRunRequest> {
         decode(
             sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT payload FROM theme_member_intent WHERE job_id=$1",
+                "SELECT request_payload FROM job WHERE id=$1 AND kind='theme_members'",
             )
             .bind(id)
             .fetch_optional(&self.pool)
@@ -149,17 +175,40 @@ impl MemberRepository for PgStore {
             return Err(conflict("business_hash"));
         }
         let mut tx = self.pool.begin().await?;
-        let original: String =
-            sqlx::query_scalar("SELECT business_hash FROM theme_member_intent WHERE job_id=$1")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let original: String = sqlx::query_scalar("SELECT business_hash FROM job WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
         if original != output.business_hash {
             return Err(conflict("build_or_request"));
         }
-        sqlx::query("INSERT INTO theme_member_run(id,evidence_run_id,theme_id,freeze_report_id,evaluation_report_id,previous_member_run_id,input_manifest_id,as_of,mode,rule_version,rule_hash,expected_observations,expected_links,expected_members,frozen_context,prepared_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'exploratory',$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING")
-            .bind(id).bind(request.evidence_run_id).bind(&request.theme_id).bind(request.freeze_report_id).bind(request.evaluation_report_id).bind(request.previous_member_run_id).bind(request.evaluation_context.input_manifest_id).bind(request.evaluation_context.as_of)
-            .bind(&request.rules.version).bind(request.rules.content_hash()?).bind(output.observation_hashes.len() as i32).bind(output.link_hashes.len() as i32).bind(output.member_hashes.len() as i32).bind(json(&output.frozen_context)?).bind(&output.content_hash).execute(&mut *tx).await?;
+        let mode_val = json(&request.evaluation_context.mode)?;
+        sqlx::query(
+            "INSERT INTO theme_member_run(
+                id,evidence_run_id,theme_id,freeze_report_id,evaluation_report_id,
+                previous_member_run_id,input_manifest_id,as_of,mode,rule_version,rule_hash,
+                expected_observations,expected_links,expected_members,frozen_context,prepared_hash
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(request.evidence_run_id)
+        .bind(&request.theme_id)
+        .bind(request.freeze_report_id)
+        .bind(request.evaluation_report_id)
+        .bind(request.previous_member_run_id)
+        .bind(request.evaluation_context.input_manifest_id)
+        .bind(request.evaluation_context.as_of)
+        .bind(mode_val.as_str().unwrap())
+        .bind(&request.rules.version)
+        .bind(request.rules.content_hash()?)
+        .bind(output.observation_hashes.len() as i32)
+        .bind(output.link_hashes.len() as i32)
+        .bind(output.member_hashes.len() as i32)
+        .bind(json(&output.frozen_context)?)
+        .bind(&output.content_hash)
+        .execute(&mut *tx)
+        .await?;
         let saved = run(sqlx::query("SELECT * FROM theme_member_run WHERE id=$1")
             .bind(id)
             .fetch_one(&mut *tx)
@@ -184,33 +233,110 @@ impl MemberRepository for PgStore {
                 .map(|r| (r.observation_id.clone(), r.source_hash.clone())),
         )?;
         let mut tx = self.pool.begin().await?;
-        lock(&mut tx, id).await?;
-        sqlx::query("INSERT INTO member_source_observation(run_id,observation_id,evidence_run_id,theme_id) SELECT r.id,x.observation_id,r.evidence_run_id,r.theme_id FROM theme_member_run r CROSS JOIN jsonb_to_recordset($2) AS x(observation_id text,source_hash text) JOIN theme_observation o ON o.id=x.observation_id AND o.run_id=r.evidence_run_id AND o.theme_id=r.theme_id AND o.content_hash=x.source_hash WHERE r.id=$1 ON CONFLICT DO NOTHING")
-            .bind(id).bind(json(&rows)?).execute(&mut *tx).await?;
-        verify(&mut tx, id, Collection::Observations, &expected).await?;
+        let run_row = sqlx::query(
+            "SELECT evidence_run_id,theme_id,expected_observations,source_observations
+             FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| conflict("sealed"))?;
+        let ev_run: Uuid = run_row.try_get("evidence_run_id")?;
+        let theme_id: String = run_row.try_get("theme_id")?;
+        let cap: i32 = run_row.try_get("expected_observations")?;
+        let obs_ids: Vec<String> = expected.keys().cloned().collect();
+        let found: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,content_hash FROM theme_observation
+             WHERE run_id=$1 AND theme_id=$2 AND id=ANY($3)",
+        )
+        .bind(ev_run)
+        .bind(&theme_id)
+        .bind(&obs_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let found_map: BTreeMap<String, String> = found.into_iter().collect();
+        if found_map != expected {
+            return Err(conflict("staged_content"));
+        }
+        let mut map: BTreeMap<String, String> =
+            decode::<Vec<(String, String)>>(run_row.try_get("source_observations")?)?
+                .into_iter()
+                .collect();
+        for (k, v) in expected {
+            if let Some(prev) = map.insert(k, v.clone())
+                && prev != v
+            {
+                return Err(conflict("staged_content"));
+            }
+        }
+        if map.len() > cap as usize {
+            return Err(conflict("staged_content"));
+        }
+        let stored: Vec<(String, String)> = map.into_iter().collect();
+        sqlx::query("UPDATE theme_member_run SET source_observations=$2 WHERE id=$1")
+            .bind(id)
+            .bind(json(&stored)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
     async fn stage_member_pool(&self, id: Uuid, rows: &[FrozenSecurity]) -> Result<()> {
         page(rows.len())?;
-        let mut values = Vec::new();
-        let mut expected = BTreeMap::new();
+        let mut tx = self.pool.begin().await?;
+        let run_row = sqlx::query(
+            "SELECT previous_member_run_id,expected_members,frozen_securities
+             FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| conflict("sealed"))?;
+        let prev_run: Option<Uuid> = run_row.try_get("previous_member_run_id")?;
+        let cap: i32 = run_row.try_get("expected_members")?;
+        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let mut map: BTreeMap<String, StoredFrozenSecurity> =
+            decode::<Vec<StoredFrozenSecurity>>(run_row.try_get("frozen_securities")?)?
+                .into_iter()
+                .map(|s| (s.security_id.clone(), s))
+                .collect();
+        let mut page_seen = std::collections::BTreeSet::new();
         for row in rows {
             row.validate()?;
-            let hash = content_hash(row)?;
-            if expected
-                .insert(row.security_id.clone(), hash.clone())
-                .is_some()
-            {
+            if !page_seen.insert(row.security_id.clone()) {
                 return Err(conflict("duplicate_page_identity"));
             }
-            values.push(serde_json::json!({"security_id":row.security_id,"discovered":row.discovered,"has_prior":row.prior.is_some(),"formal_rank":row.formal_rank,"response_rank":row.response_rank,"content":row,"content_hash":hash}));
+            if row.prior.is_some() && prev_run.is_none() {
+                return Err(conflict("previous_member_run"));
+            }
+            let hash = content_hash(row)?;
+            if let Some(existing) = map.get(&row.security_id) {
+                if existing.content_hash != hash {
+                    return Err(conflict("staged_content"));
+                }
+            } else {
+                map.insert(
+                    row.security_id.clone(),
+                    StoredFrozenSecurity {
+                        security_id: row.security_id.clone(),
+                        content: row.clone(),
+                        content_hash: hash,
+                        recorded_at: now,
+                    },
+                );
+            }
         }
-        let mut tx = self.pool.begin().await?;
-        lock(&mut tx, id).await?;
-        sqlx::query("INSERT INTO member_frozen_security(run_id,security_id,discovered,previous_member_run_id,formal_rank,response_rank,content,content_hash) SELECT r.id,x.security_id,x.discovered,CASE WHEN x.has_prior THEN r.previous_member_run_id END,x.formal_rank,x.response_rank,x.content,x.content_hash FROM theme_member_run r CROSS JOIN jsonb_to_recordset($2) AS x(security_id text,discovered boolean,has_prior boolean,formal_rank smallint,response_rank smallint,content jsonb,content_hash text) WHERE r.id=$1 AND (NOT x.has_prior OR r.previous_member_run_id IS NOT NULL) ON CONFLICT DO NOTHING")
-            .bind(id).bind(json(&values)?).execute(&mut *tx).await?;
-        verify(&mut tx, id, Collection::Pool, &expected).await?;
+        if map.len() > cap as usize {
+            return Err(conflict("staged_content"));
+        }
+        let stored: Vec<StoredFrozenSecurity> = map.into_values().collect();
+        sqlx::query("UPDATE theme_member_run SET frozen_securities=$2 WHERE id=$1")
+            .bind(id)
+            .bind(json(&stored)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -221,10 +347,47 @@ impl MemberRepository for PgStore {
                 .map(|r| (r.link_id.clone(), r.source_hash.clone())),
         )?;
         let mut tx = self.pool.begin().await?;
-        lock(&mut tx, id).await?;
-        sqlx::query("INSERT INTO member_discovery_link(run_id,security_id,link_id,observation_id,evidence_run_id) SELECT r.id,x.security_id,x.link_id,x.observation_id,r.evidence_run_id FROM theme_member_run r CROSS JOIN jsonb_to_recordset($2) AS x(security_id text,link_id text,observation_id text,source_hash text) JOIN theme_link l ON l.run_id=r.evidence_run_id AND l.id=x.link_id AND l.security_id=x.security_id AND l.observation_id=x.observation_id AND l.content_hash=x.source_hash WHERE r.id=$1 ON CONFLICT DO NOTHING")
-            .bind(id).bind(json(&rows)?).execute(&mut *tx).await?;
-        verify(&mut tx, id, Collection::Links, &expected).await?;
+        let run_row = sqlx::query(
+            "SELECT evidence_run_id,expected_links,discovery_links
+             FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| conflict("sealed"))?;
+        let ev_run: Uuid = run_row.try_get("evidence_run_id")?;
+        let cap: i32 = run_row.try_get("expected_links")?;
+        let link_ids: Vec<String> = expected.keys().cloned().collect();
+        let found: Vec<(String, String)> =
+            sqlx::query_as("SELECT id,content_hash FROM theme_link WHERE run_id=$1 AND id=ANY($2)")
+                .bind(ev_run)
+                .bind(&link_ids)
+                .fetch_all(&mut *tx)
+                .await?;
+        let found_map: BTreeMap<String, String> = found.into_iter().collect();
+        if found_map != expected {
+            return Err(conflict("staged_content"));
+        }
+        let mut map: BTreeMap<String, String> =
+            decode::<Vec<(String, String)>>(run_row.try_get("discovery_links")?)?
+                .into_iter()
+                .collect();
+        for (k, v) in expected {
+            if let Some(prev) = map.insert(k, v.clone())
+                && prev != v
+            {
+                return Err(conflict("staged_content"));
+            }
+        }
+        if map.len() > cap as usize {
+            return Err(conflict("staged_content"));
+        }
+        let stored: Vec<(String, String)> = map.into_iter().collect();
+        sqlx::query("UPDATE theme_member_run SET discovery_links=$2 WHERE id=$1")
+            .bind(id)
+            .bind(json(&stored)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -241,17 +404,55 @@ impl MemberRepository for PgStore {
             {
                 return Err(conflict("duplicate_page_identity"));
             }
-            values.push(serde_json::json!({"security_id":row.security_id,"membership":row.membership,"discovered":row.discovered,"valid_from":row.valid_from,"content":row,"content_hash":hash}));
+            values.push(serde_json::json!({
+                "security_id": row.security_id,
+                "membership": row.membership,
+                "discovered": row.discovered,
+                "valid_from": row.valid_from,
+                "content": row,
+                "content_hash": hash
+            }));
         }
         let mut tx = self.pool.begin().await?;
-        lock(&mut tx, id).await?;
-        sqlx::query("INSERT INTO theme_member_result(run_id,security_id,membership,discovered,valid_from,content,content_hash) SELECT $1,x.* FROM jsonb_to_recordset($2) AS x(security_id text,membership text,discovered boolean,valid_from timestamptz,content jsonb,content_hash text) ON CONFLICT DO NOTHING")
-            .bind(id).bind(json(&values)?).execute(&mut *tx).await?;
-        verify(&mut tx, id, Collection::Members, &expected).await?;
+        sqlx::query("SELECT id FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| conflict("sealed"))?;
+        sqlx::query(
+            "INSERT INTO theme_member_result(run_id,security_id,membership,discovered,valid_from,content,content_hash)
+             SELECT $1,x.* FROM jsonb_to_recordset($2)
+             AS x(security_id text,membership text,discovered boolean,valid_from timestamptz,content jsonb,content_hash text)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(json(&values)?)
+        .execute(&mut *tx)
+        .await?;
+        let keys: Vec<&String> = expected.keys().collect();
+        let saved: BTreeMap<String, String> = sqlx::query_as(
+            "SELECT security_id,content_hash FROM theme_member_result WHERE run_id=$1 AND security_id=ANY($2)",
+        )
+        .bind(id)
+        .bind(keys)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let ok: bool = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM theme_member_result WHERE run_id=$1)<=expected_members FROM theme_member_run WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if saved != expected || !ok {
+            return Err(conflict("staged_content"));
+        }
         tx.commit().await?;
         Ok(())
     }
 }
+
 fn page(n: usize) -> Result<()> {
     if !(1..=128).contains(&n) {
         return Err(DomainError::invalid("member_page", "1..128 rows required").into());
@@ -267,107 +468,51 @@ fn unique(items: impl Iterator<Item = (String, String)>) -> Result<BTreeMap<Stri
     }
     Ok(map)
 }
-async fn lock(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<()> {
-    sqlx::query("SELECT id FROM theme_member_run WHERE id=$1 AND NOT sealed FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or_else(|| conflict("sealed"))?;
-    Ok(())
-}
-#[derive(Clone, Copy)]
-enum Collection {
-    Observations,
-    Pool,
-    Links,
-    Members,
-}
-impl Collection {
-    fn select(self) -> &'static str {
-        match self {
-            Self::Observations => {
-                "SELECT x.observation_id AS id,o.content_hash FROM member_source_observation x JOIN theme_observation o ON o.run_id=x.evidence_run_id AND o.id=x.observation_id WHERE x.run_id=$1 AND ($2::text[] IS NULL OR x.observation_id=ANY($2))"
-            }
-            Self::Links => {
-                "SELECT x.link_id AS id,l.content_hash FROM member_discovery_link x JOIN theme_link l ON l.run_id=x.evidence_run_id AND l.id=x.link_id WHERE x.run_id=$1 AND ($2::text[] IS NULL OR x.link_id=ANY($2))"
-            }
-            Self::Pool => {
-                "SELECT security_id AS id,content_hash FROM member_frozen_security WHERE run_id=$1 AND ($2::text[] IS NULL OR security_id=ANY($2))"
-            }
-            Self::Members => {
-                "SELECT security_id AS id,content_hash FROM theme_member_result WHERE run_id=$1 AND ($2::text[] IS NULL OR security_id=ANY($2))"
-            }
-        }
-    }
-    fn within_capacity(self) -> &'static str {
-        match self {
-            Self::Observations => {
-                "SELECT (SELECT count(*) FROM member_source_observation WHERE run_id=$1)<=expected_observations FROM theme_member_run WHERE id=$1"
-            }
-            Self::Links => {
-                "SELECT (SELECT count(*) FROM member_discovery_link WHERE run_id=$1)<=expected_links FROM theme_member_run WHERE id=$1"
-            }
-            Self::Pool => {
-                "SELECT (SELECT count(*) FROM member_frozen_security WHERE run_id=$1)<=expected_members FROM theme_member_run WHERE id=$1"
-            }
-            Self::Members => {
-                "SELECT (SELECT count(*) FROM theme_member_result WHERE run_id=$1)<=expected_members FROM theme_member_run WHERE id=$1"
-            }
-        }
-    }
-}
-async fn saved_hashes(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-    collection: Collection,
-    ids: Option<Vec<&String>>,
-) -> Result<BTreeMap<String, String>> {
-    sqlx::query(collection.select())
-        .bind(id)
-        .bind(ids)
-        .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .map(|r| Ok((r.try_get("id")?, r.try_get("content_hash")?)))
-        .collect()
-}
-async fn verify(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-    collection: Collection,
-    expected: &BTreeMap<String, String>,
-) -> Result<()> {
-    if saved_hashes(tx, id, collection, Some(expected.keys().collect())).await? != *expected
-        || !sqlx::query_scalar::<_, bool>(collection.within_capacity())
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?
-    {
-        return Err(conflict("staged_content"));
-    }
-    Ok(())
-}
+
 pub(crate) async fn seal_member_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     output: &MemberOutputManifest,
 ) -> Result<()> {
     output.validate()?;
-    let row=sqlx::query("SELECT r.*,i.business_hash FROM theme_member_run r JOIN theme_member_intent i ON i.job_id=r.id WHERE r.id=$1 FOR UPDATE OF r").bind(id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT r.*,j.business_hash FROM theme_member_run r JOIN job j ON j.id=r.id WHERE r.id=$1 FOR UPDATE OF r",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     if row.try_get::<String, _>("business_hash")? != output.business_hash
         || row.try_get::<String, _>("prepared_hash")? != output.content_hash
     {
         return Err(conflict("prepared_output"));
     }
-    for (collection, expected) in [
-        (Collection::Observations, &output.observation_hashes),
-        (Collection::Links, &output.link_hashes),
-        (Collection::Pool, &output.pool_hashes),
-        (Collection::Members, &output.member_hashes),
-    ] {
-        if saved_hashes(tx, id, collection, None).await? != *expected {
-            return Err(conflict("incomplete_output"));
-        }
+    let obs: BTreeMap<String, String> =
+        decode::<Vec<(String, String)>>(row.try_get("source_observations")?)?
+            .into_iter()
+            .collect();
+    let links: BTreeMap<String, String> =
+        decode::<Vec<(String, String)>>(row.try_get("discovery_links")?)?
+            .into_iter()
+            .collect();
+    let pool: BTreeMap<String, String> =
+        decode::<Vec<StoredFrozenSecurity>>(row.try_get("frozen_securities")?)?
+            .into_iter()
+            .map(|s| (s.security_id, s.content_hash))
+            .collect();
+    let members: BTreeMap<String, String> =
+        sqlx::query_as("SELECT security_id,content_hash FROM theme_member_result WHERE run_id=$1")
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .collect();
+    if obs != output.observation_hashes
+        || links != output.link_hashes
+        || pool != output.pool_hashes
+        || members != output.member_hashes
+    {
+        return Err(conflict("incomplete_output"));
     }
     if row.try_get::<bool, _>("sealed")? {
         if row.try_get::<String, _>("content_hash")? != output.content_hash {

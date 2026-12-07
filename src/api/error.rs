@@ -1,6 +1,7 @@
-use crate::application::error::AppError;
+use crate::{application::error::AppError, domain::error::DomainError};
 use axum::{
     Json,
+    extract::rejection::JsonRejection,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -39,6 +40,19 @@ pub fn response(
         }),
     )
         .into_response()
+}
+pub(crate) fn json_rejection(rejection: JsonRejection) -> ApiError {
+    match rejection {
+        JsonRejection::BytesRejection(_) => ApiError(
+            DomainError::new(
+                "payload_too_large",
+                "body",
+                "request body exceeds size limit or could not be buffered",
+            )
+            .into(),
+        ),
+        _ => ApiError(DomainError::invalid("body", "invalid request JSON").into()),
+    }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

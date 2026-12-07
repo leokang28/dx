@@ -1,5 +1,5 @@
 //! Bounded ordinal pages transfer payloads only after checking their stored size.
-use super::facts::PgStore;
+use super::{facts::PgStore, state_runs::StoredStateSource};
 use crate::{
     application::{error::Result, state_queries::*, state_runs::StateRepository},
     domain::{
@@ -52,9 +52,33 @@ impl StateQueryRepository for PgStore {
         sqlx::query("SET LOCAL statement_timeout='5s'")
             .execute(&mut *tx)
             .await?;
-        let mut selected = sqlx::query("SELECT s.ordinal,s.as_of,s.source_episode_run_id,s.episode_id,s.state,s.state_status,s.changed_at,s.content_hash,octet_length(s.content::text)::bigint AS bytes,d.episode_run_id AS expected_episode_run_id,d.as_of AS expected_as_of,d.episode_hash AS expected_episode_hash,e.session_date,e.as_of AS episode_as_of,e.content_hash AS episode_hash,e.policy_hash AS episode_policy_hash,e.sealed AS episode_sealed,CASE WHEN s.ordinal=0 THEN (SELECT i.frozen_input#>>'{previous,content_hash}' FROM theme_state_intent i WHERE i.job_id=s.run_id) ELSE (SELECT p.content_hash FROM theme_state_snapshot p WHERE p.run_id=s.run_id AND p.ordinal=s.ordinal-1) END AS previous_hash FROM theme_state_snapshot s JOIN theme_state_source d ON d.job_id=s.run_id AND d.ordinal=s.ordinal JOIN episode_run e ON e.id=d.episode_run_id WHERE s.run_id=$1 AND s.ordinal>$2 ORDER BY s.ordinal LIMIT $3")
-            .bind(run.id).bind(after.map_or(-1, |ordinal| ordinal as i32))
-            .bind((request.limit + 1) as i64).fetch_all(&mut *tx).await?;
+        let run_meta = sqlx::query(
+            "SELECT r.sources, j.request_payload#>>'{frozen_input,previous,content_hash}' AS prev_hash
+             FROM theme_state_run r JOIN job j ON j.id=r.id WHERE r.id=$1",
+        )
+        .bind(run.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let sources: Vec<StoredStateSource> = typed(run_meta.try_get("sources")?)?;
+        let prev_window_hash: Option<String> = run_meta.try_get("prev_hash")?;
+
+        let mut selected = sqlx::query(
+            "SELECT s.ordinal,s.as_of,s.source_episode_run_id,s.episode_id,s.state,s.state_status,
+                    s.changed_at,s.content_hash,octet_length(s.content::text)::bigint AS bytes,
+                    e.session_date,e.as_of AS episode_as_of,e.content_hash AS episode_hash,
+                    e.policy_hash AS episode_policy_hash,e.sealed AS episode_sealed,
+                    (SELECT p.content_hash FROM theme_state_snapshot p
+                     WHERE p.run_id=s.run_id AND p.ordinal=s.ordinal-1) AS prev_local_hash
+             FROM theme_state_snapshot s
+             JOIN episode_run e ON e.id=s.source_episode_run_id
+             WHERE s.run_id=$1 AND s.ordinal>$2
+             ORDER BY s.ordinal LIMIT $3",
+        )
+        .bind(run.id)
+        .bind(after.map_or(-1, |ordinal| ordinal as i32))
+        .bind((request.limit + 1) as i64)
+        .fetch_all(&mut *tx)
+        .await?;
         if selected.len() != remaining.min(request.limit + 1) {
             return Err(conflict("state_page_rows").into());
         }
@@ -65,8 +89,13 @@ impl StateQueryRepository for PgStore {
             .iter()
             .map(|row| row.get::<i32, _>("ordinal"))
             .collect::<Vec<_>>();
-        let rows = sqlx::query("SELECT ordinal,content FROM theme_state_snapshot WHERE run_id=$1 AND ordinal=ANY($2) ORDER BY ordinal")
-            .bind(run.id).bind(&ordinals).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT ordinal,content FROM theme_state_snapshot WHERE run_id=$1 AND ordinal=ANY($2) ORDER BY ordinal",
+        )
+        .bind(run.id)
+        .bind(&ordinals)
+        .fetch_all(&mut *tx)
+        .await?;
         if rows.len() != selected.len() {
             return Err(conflict("state_page_rows").into());
         }
@@ -74,6 +103,9 @@ impl StateQueryRepository for PgStore {
         let mut items = Vec::with_capacity(rows.len());
         for (index, (row, metadata)) in rows.into_iter().zip(selected).enumerate() {
             let ordinal = row.try_get::<i32, _>("ordinal")?;
+            let src = sources
+                .get(ordinal as usize)
+                .ok_or_else(|| conflict("state_page_rows"))?;
             let snapshot: StateSnapshot = typed(row.try_get("content")?)?;
             snapshot.validate(&rules)?;
             validate_timestamp(snapshot.frame.as_of, "snapshot_as_of")?;
@@ -81,6 +113,11 @@ impl StateQueryRepository for PgStore {
             let state: ThemeState = typed(serde_json::Value::String(metadata.try_get("state")?))?;
             let status: StateStatus =
                 typed(serde_json::Value::String(metadata.try_get("state_status")?))?;
+            let expected_prev_hash = if ordinal == 0 {
+                prev_window_hash.clone()
+            } else {
+                metadata.try_get::<Option<String>, _>("prev_local_hash")?
+            };
             if usize::try_from(ordinal).ok() != Some(start + index)
                 || ordinal != metadata.try_get::<i32, _>("ordinal")?
                 || snapshot.episode_id != run.episode_id
@@ -90,13 +127,12 @@ impl StateQueryRepository for PgStore {
                 || snapshot.policy_hash != run.policy_hash
                 || snapshot.rule_hash != run.rule_hash
                 || snapshot.content_hash != metadata.try_get::<String, _>("content_hash")?
-                || snapshot.previous_hash
-                    != metadata.try_get::<Option<String>, _>("previous_hash")?
+                || snapshot.previous_hash != expected_prev_hash
                 || snapshot.state != state
                 || snapshot.state_status != status
                 || snapshot.changed_at != metadata.try_get::<DateTime<Utc>, _>("changed_at")?
                 || snapshot.frame.as_of != metadata.try_get::<DateTime<Utc>, _>("as_of")?
-                || snapshot.frame.as_of != metadata.try_get::<DateTime<Utc>, _>("expected_as_of")?
+                || snapshot.frame.as_of != src.as_of
                 || snapshot.frame.as_of != metadata.try_get::<DateTime<Utc>, _>("episode_as_of")?
                 || snapshot.frame.session_date
                     != metadata.try_get::<NaiveDate, _>("session_date")?
@@ -104,10 +140,8 @@ impl StateQueryRepository for PgStore {
                 || snapshot.frame.as_of > run.last_as_of
                 || (ordinal == 0 && snapshot.frame.as_of != run.first_as_of)
                 || (start + index + 1 == run.snapshots && snapshot.frame.as_of != run.last_as_of)
-                || metadata.try_get::<Uuid, _>("source_episode_run_id")?
-                    != metadata.try_get::<Uuid, _>("expected_episode_run_id")?
-                || metadata.try_get::<String, _>("episode_hash")?
-                    != metadata.try_get::<String, _>("expected_episode_hash")?
+                || metadata.try_get::<Uuid, _>("source_episode_run_id")? != src.episode_run_id
+                || metadata.try_get::<String, _>("episode_hash")? != src.episode_hash
                 || metadata.try_get::<String, _>("episode_policy_hash")? != run.policy_hash
                 || !metadata.try_get::<bool, _>("episode_sealed")?
             {

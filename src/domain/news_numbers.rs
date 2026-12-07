@@ -199,7 +199,16 @@ fn exact_number(text: &str) -> Option<Decimal> {
     let text = text.strip_prefix('+').unwrap_or(text);
     if text.contains(',') {
         let unsigned = text.strip_prefix('-').unwrap_or(text);
-        let integer = unsigned.split('.').next()?;
+        let mut parts = unsigned.split('.');
+        let integer = parts.next()?;
+        if let Some(fraction) = parts.next()
+            && fraction.contains(',')
+        {
+            return None;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
         let groups = integer.split(',').collect::<Vec<_>>();
         if groups[0].is_empty()
             || groups[0].len() > 3
@@ -311,12 +320,16 @@ pub fn numbers(article: &Article, span: &TextSpan) -> Result<NumericEvidence> {
             if mentions[left].unit.is_none() && mentions[right].unit.is_some() {
                 mentions[left].unit = mentions[right].unit.clone();
                 mentions[left].currency = mentions[right].currency.clone();
-                mentions[left].magnitude = mentions[right].magnitude.clone();
+                if mentions[left].magnitude == "1" {
+                    mentions[left].magnitude = mentions[right].magnitude.clone();
+                }
                 set_value(&mut mentions[left]);
             } else if mentions[right].unit.is_none() && mentions[left].unit.is_some() {
                 mentions[right].unit = mentions[left].unit.clone();
                 mentions[right].currency = mentions[left].currency.clone();
-                mentions[right].magnitude = mentions[left].magnitude.clone();
+                if mentions[right].magnitude == "1" {
+                    mentions[right].magnitude = mentions[left].magnitude.clone();
+                }
                 set_value(&mut mentions[right]);
             }
             let compatible = mentions[left].unit == mentions[right].unit
@@ -384,15 +397,21 @@ mod tests {
         let range = extract("合同1至2亿元");
         assert_eq!(range.mentions[0].value.as_deref(), Some("100000000"));
         assert_eq!(range.mentions[1].value.as_deref(), Some("200000000"));
+        let mixed = extract("预计合同金额5000万至1亿元");
+        assert_eq!(mixed.mentions[0].value.as_deref(), Some("50000000"));
+        assert_eq!(mixed.mentions[0].currency.as_deref(), Some("CNY"));
+        assert_eq!(mixed.mentions[1].value.as_deref(), Some("100000000"));
+        assert_eq!(mixed.ranges[0].status, "reported_range");
     }
     #[test]
     fn unsupported_or_malformed_values_are_not_guessed() {
-        let r = extract("一亿元、1,22元、0.12345678901元、1.2亿、99未知单位");
+        let r = extract("一亿元、1,22元、0.12345678901元、1.2亿、99未知单位、1.2,3亿元");
         assert_eq!(r.mentions[0].status, "numeric_unparsed");
         assert_eq!(r.mentions[1].status, "numeric_unparsed");
         assert_eq!(r.mentions[2].status, "numeric_unparsed");
         assert_eq!(r.mentions[3].currency, None);
         assert_eq!(r.mentions[4].unit, None);
+        assert_eq!(r.mentions[5].status, "numeric_unparsed");
     }
     #[test]
     fn periods_and_qualifiers_retain_original_evidence() {

@@ -140,6 +140,15 @@ pub(crate) fn state_features_cancellable(
     rules: &StateRules,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<StateFeatureFrame>> {
+    state_features_with_prior(input, rules, None, cancelled)
+}
+
+pub(crate) fn state_features_with_prior(
+    input: &StateInputs,
+    rules: &StateRules,
+    previous_frame: Option<&StateFeatureFrame>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<StateFeatureFrame>> {
     check_cancelled(cancelled)?;
     input.validate(rules)?;
     use StateMetric::*;
@@ -302,12 +311,32 @@ pub(crate) fn state_features_cancellable(
         );
         for (metric, base) in [(BreadthChange, Breadth), (ActivityChange, Activity)] {
             let change = if t == 0 {
-                StateMeasure::unavailable(
-                    MetricStatus::WaitingWindow,
-                    0,
-                    size,
-                    "previous_session_required",
-                )
+                if let Some(prev) = previous_frame {
+                    match (
+                        metrics[&base].decimal()?,
+                        prev.metrics
+                            .get(&base)
+                            .and_then(|m| m.decimal().ok())
+                            .flatten(),
+                    ) {
+                        (Some(now), Some(prior)) => {
+                            StateMeasure::measured(n::difference(now, prior)?, size, size)
+                        }
+                        _ => StateMeasure::unavailable(
+                            MetricStatus::Unknown,
+                            0,
+                            size,
+                            "consecutive_observations_missing",
+                        ),
+                    }
+                } else {
+                    StateMeasure::unavailable(
+                        MetricStatus::WaitingWindow,
+                        0,
+                        size,
+                        "previous_session_required",
+                    )
+                }
             } else {
                 match (
                     metrics[&base].decimal()?,

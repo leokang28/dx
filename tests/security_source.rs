@@ -69,14 +69,24 @@ async fn current_security_source_keeps_unknowns_and_resumes_without_backdating(p
     assert_ne!(changed.revision_ids, first.revision_ids);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM source_fact_version WHERE source='security.postgres'"
+            "SELECT count(DISTINCT source_version_id) FROM fact_version WHERE source='security.postgres'"
         )
         .fetch_one(&pool)
         .await
         .unwrap(),
         3
     );
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM security_version v JOIN fact_revision r ON r.id=v.revision_id JOIN source_fact_version s ON s.id=r.source_version_id WHERE v.valid_from=s.ingested_at").fetch_one(&pool).await.unwrap(),3);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM fact_version
+             WHERE fact_kind='security'
+               AND (normalized_evidence#>>'{payload,validity,valid_from}')::timestamptz=ingested_at"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        3
+    );
     source.close().await;
 }
 

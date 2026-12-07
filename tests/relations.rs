@@ -39,7 +39,8 @@ async fn relation_kinds_and_evidence_are_explicit(pool: PgPool) {
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(DISTINCT relation_type) FROM security_relation_version"
+            "SELECT count(DISTINCT normalized_evidence#>>'{payload,relation_type}')
+             FROM fact_version WHERE fact_kind='security_relation'",
         )
         .fetch_one(&pool)
         .await

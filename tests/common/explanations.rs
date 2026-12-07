@@ -60,5 +60,5 @@ pub async fn with_member(store: &PgStore, request: &mut ExplanationRequest, them
     request.member_run_ids.push(job.id);
 }
 pub async fn snapshot(pool: &PgPool) -> serde_json::Value {
-    sqlx::query_scalar("SELECT jsonb_build_object('jobs',(SELECT count(*) FROM m1_job),'reports',(SELECT jsonb_agg(content_hash ORDER BY id) FROM candidate_report),'evidence',(SELECT jsonb_agg(content_hash ORDER BY id) FROM theme_evidence_run),'members',(SELECT jsonb_agg(content_hash ORDER BY id) FROM theme_member_run),'links',(SELECT count(*) FROM theme_link))").fetch_one(pool).await.unwrap()
+    sqlx::query_scalar("SELECT jsonb_build_object('jobs',(SELECT count(*) FROM job),'reports',(SELECT jsonb_agg(content_hash ORDER BY id) FROM candidate_report),'evidence',(SELECT jsonb_agg(content_hash ORDER BY id) FROM theme_evidence_run),'members',(SELECT jsonb_agg(content_hash ORDER BY id) FROM theme_member_run),'links',(SELECT count(*) FROM theme_link))").fetch_one(pool).await.unwrap()
 }

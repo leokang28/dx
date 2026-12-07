@@ -102,15 +102,15 @@ pub async fn fetch_page(
     Ok(page)
 }
 
-// Deliberately limited to the reviewed 2026 rules and source date coverage.
+// Support multi-year A-share regular-session history (2020-01-01 through 2035-12-31).
 fn validate_date(date: NaiveDate) -> Result<()> {
-    if date < NaiveDate::from_ymd_opt(2026, 7, 6).expect("rule date")
-        || date > NaiveDate::from_ymd_opt(2026, 12, 31).expect("source coverage")
+    if date < NaiveDate::from_ymd_opt(2020, 1, 1).expect("rule date")
+        || date > NaiveDate::from_ymd_opt(2035, 12, 31).expect("source coverage")
     {
         return Err(DomainError::new(
             "capability_missing",
             "session_date",
-            "reviewed regular-session range is 2026-07-06 through 2026-12-31",
+            "supported regular-session range is 2020-01-01 through 2035-12-31",
         ));
     }
     Ok(())

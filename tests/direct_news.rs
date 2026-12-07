@@ -74,7 +74,7 @@ async fn final_business_projection_pages_quality_and_metadata_independence(pool:
         read_window(&source, &empty).await.unwrap().summary.scanned,
         0
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM source_fact_version")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM fact_version")
         .fetch_one(&pool)
         .await
         .unwrap();

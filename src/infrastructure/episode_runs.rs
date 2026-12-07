@@ -11,9 +11,9 @@ use crate::{
         episode_tracking::EpisodeStep, m1_job::M1Job, policy::content_hash,
     },
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::{Postgres, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 fn json<T: Serialize>(value: &T) -> Result<serde_json::Value> {
@@ -21,6 +21,16 @@ fn json<T: Serialize>(value: &T) -> Result<serde_json::Value> {
 }
 fn typed<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
     decode(value, &mut 0)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct StoredFrontierRow {
+    pub episode_id: String,
+    pub snapshot_run_id: Uuid,
+    pub snapshot_id: String,
+    pub missing_sessions: u32,
+    pub unknown_sessions: u32,
+    pub content_hash: String,
 }
 
 impl PgStore {
@@ -48,26 +58,21 @@ impl PgStore {
                 &request.context,
                 request.previous_run_id,
                 &request.rules,
-                crate::BUILD_FINGERPRINT,
                 selected,
             ))?,
-            // Preserve the original request identity for ordinary episode jobs.
             None => content_hash(&(
                 "episode-request-v1",
                 request.evidence_run_id,
                 &request.context,
                 request.previous_run_id,
                 &request.rules,
-                crate::BUILD_FINGERPRINT,
             ))?,
         };
         let request_hash = content_hash(&(&business_hash, &request.retry))?;
-        // First honor an existing immutable intent: late relations cannot alter retries.
-        if let Some(row) =
-            sqlx::query("SELECT id,kind,request_hash FROM m1_job WHERE intent_key=$1")
-                .bind(&request.intent_key)
-                .fetch_optional(&self.pool)
-                .await?
+        if let Some(row) = sqlx::query("SELECT id,kind,request_hash FROM job WHERE intent_key=$1")
+            .bind(&request.intent_key)
+            .fetch_optional(&self.pool)
+            .await?
         {
             if row.try_get::<String, _>("kind")? != "theme_episodes"
                 || row.try_get::<String, _>("request_hash")? != request_hash
@@ -83,11 +88,32 @@ impl PgStore {
         .await
         .map_err(|_| AppError::WorkTimeout)??;
         let input_hash = input.content_hash()?;
+        let payload = serde_json::json!({
+            "request": request,
+            "frozen_input": input,
+            "input_hash": input_hash,
+        });
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO m1_job(id,kind,intent_key,request_hash,manifest_id,retry,build_fingerprint,total_units,deadline_at) VALUES($1,'theme_episodes',$2,$3,$4,$5,$6,1,clock_timestamp()+$7::int*interval '1 second') ON CONFLICT(intent_key) DO NOTHING")
-            .bind(Uuid::new_v4()).bind(&request.intent_key).bind(&request_hash).bind(request.context.input_manifest_id).bind(json(&request.retry)?).bind(crate::BUILD_FINGERPRINT).bind(request.retry.total_timeout_seconds as i32).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO job(
+                id,kind,intent_key,request_hash,business_hash,request_payload,
+                manifest_id,retry,build_fingerprint,total_units,deadline_at
+             ) VALUES($1,'theme_episodes',$2,$3,$4,$5,$6,$7,$8,1,clock_timestamp()+$9::int*interval '1 second')
+             ON CONFLICT(intent_key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&request.intent_key)
+        .bind(&request_hash)
+        .bind(&business_hash)
+        .bind(&payload)
+        .bind(request.context.input_manifest_id)
+        .bind(json(&request.retry)?)
+        .bind(crate::BUILD_FINGERPRINT)
+        .bind(request.retry.total_timeout_seconds as i32)
+        .execute(&mut *tx)
+        .await?;
         let row =
-            sqlx::query("SELECT id,kind,request_hash FROM m1_job WHERE intent_key=$1 FOR UPDATE")
+            sqlx::query("SELECT id,kind,request_hash FROM job WHERE intent_key=$1 FOR UPDATE")
                 .bind(&request.intent_key)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -97,16 +123,6 @@ impl PgStore {
             return Err(conflict("intent_key").into());
         }
         let id = row.try_get("id")?;
-        // A concurrent creator's first committed input is authoritative for this intent.
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM episode_intent WHERE job_id=$1)")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if !exists {
-            sqlx::query("INSERT INTO episode_intent(job_id,source_run_id,previous_run_id,business_hash,payload,frozen_input,input_hash) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                .bind(id).bind(request.evidence_run_id).bind(request.previous_run_id).bind(&business_hash).bind(json(request)?).bind(json(&input)?).bind(&input_hash).execute(&mut *tx).await?;
-        }
         tx.commit().await?;
         self.m1_job(id).await
     }
@@ -119,19 +135,25 @@ impl EpisodeRepository for PgStore {
 
     async fn episode_request(&self, id: Uuid) -> Result<EpisodeRunRequest> {
         typed(
-            sqlx::query_scalar("SELECT payload FROM episode_intent WHERE job_id=$1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?
-                .ok_or(AppError::NotFound)?,
-        )
-    }
-    async fn episode_input(&self, id: Uuid) -> Result<EpisodeInputs> {
-        let row = sqlx::query("SELECT frozen_input,input_hash FROM episode_intent WHERE job_id=$1")
+            sqlx::query_scalar(
+                "SELECT request_payload->'request' FROM job WHERE id=$1 AND kind='theme_episodes'",
+            )
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
-            .ok_or(AppError::NotFound)?;
+            .ok_or(AppError::NotFound)?,
+        )
+    }
+    async fn episode_input(&self, id: Uuid) -> Result<EpisodeInputs> {
+        let row = sqlx::query(
+            "SELECT request_payload->'frozen_input' AS frozen_input,
+                    request_payload->>'input_hash' AS input_hash
+             FROM job WHERE id=$1 AND kind='theme_episodes'",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
         let input: EpisodeInputs = typed(row.try_get("frozen_input")?)?;
         if input.content_hash()? != row.try_get::<String, _>("input_hash")? {
             return Err(conflict("episode_frozen_input").into());
@@ -139,7 +161,17 @@ impl EpisodeRepository for PgStore {
         Ok(input)
     }
     async fn episode_run(&self, id: Uuid) -> Result<EpisodeRun> {
-        let r = sqlx::query("SELECT r.previous_run_id,r.input_hash,r.prepared_hash,r.sealed,r.content_hash,r.expected_snapshots,r.expected_relations,r.expected_frontier,r.expected_expiries,i.frozen_input->'context' AS context,i.frozen_input->'coverage' AS coverage FROM episode_run r JOIN episode_intent i ON i.job_id=r.id WHERE r.id=$1").bind(id).fetch_optional(&self.pool).await?.ok_or(AppError::NotFound)?;
+        let r = sqlx::query(
+            "SELECT r.previous_run_id,r.input_hash,r.prepared_hash,r.sealed,r.content_hash,
+                    r.expected_snapshots,r.expected_relations,r.expected_frontier,r.expected_expiries,
+                    j.request_payload#>'{frozen_input,context}' AS context,
+                    j.request_payload#>'{frozen_input,coverage}' AS coverage
+             FROM episode_run r JOIN job j ON j.id=r.id WHERE r.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
         Ok(EpisodeRun {
             id,
             previous_run_id: r.try_get("previous_run_id")?,
@@ -195,9 +227,38 @@ impl EpisodeRepository for PgStore {
         }
         let rows = output_rows(self, id, request.previous_run_id, input, step).await?;
         let c = &step.context;
-        sqlx::query("INSERT INTO episode_run(id,chain_id,previous_run_id,source_run_id,input_manifest_id,as_of,session_date,sequence,policy_hash,build_fingerprint,rule_hash,input_hash,prepared_hash,expected_snapshots,expected_relations,expected_frontier,expected_expiries) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING")
-            .bind(id).bind(&c.chain_id).bind(request.previous_run_id).bind(c.source_run_id).bind(c.input_manifest_id).bind(c.as_of).bind(c.session_date).bind(c.sequence as i32).bind(&c.policy_hash).bind(&c.build_fingerprint).bind(&step.rule_hash).bind(&step.input_hash).bind(&step.content_hash)
-            .bind(rows.snapshots.len() as i32).bind(rows.relations.len() as i32).bind(rows.frontier.len() as i32).bind(rows.expiries.len() as i32).execute(&self.pool).await?;
+        let mode_val = json(&c.mode)?;
+        sqlx::query(
+            "INSERT INTO episode_run(
+                id,chain_id,previous_run_id,source_run_id,input_manifest_id,as_of,session_date,mode,
+                sequence,policy_hash,build_fingerprint,rule_hash,input_hash,prepared_hash,
+                expected_snapshots,expected_relations,expected_frontier,expected_expiries,
+                frontier,expiries
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(&c.chain_id)
+        .bind(request.previous_run_id)
+        .bind(c.source_run_id)
+        .bind(c.input_manifest_id)
+        .bind(c.as_of)
+        .bind(c.session_date)
+        .bind(mode_val.as_str().unwrap())
+        .bind(c.sequence as i32)
+        .bind(&c.policy_hash)
+        .bind(&c.build_fingerprint)
+        .bind(&step.rule_hash)
+        .bind(&step.input_hash)
+        .bind(&step.content_hash)
+        .bind(rows.snapshots.len() as i32)
+        .bind(rows.relations.len() as i32)
+        .bind(rows.frontier.len() as i32)
+        .bind(rows.expiries.len() as i32)
+        .bind(json(&rows.frontier)?)
+        .bind(json(&rows.expiries)?)
+        .execute(&self.pool)
+        .await?;
         let run = self.episode_run(id).await?;
         if run.prepared_hash != step.content_hash {
             return Err(conflict("episode_prepared_output").into());
@@ -205,10 +266,11 @@ impl EpisodeRepository for PgStore {
         if run.sealed {
             return Ok(());
         }
-        for (table, values) in rows.tables() {
-            for page in values.chunks(128) {
-                stage_page(self, id, table, page).await?;
-            }
+        for page in rows.snapshots.chunks(128) {
+            stage_table_page(self, id, "episode_snapshot", page).await?;
+        }
+        for page in rows.relations.chunks(128) {
+            stage_table_page(self, id, "episode_relation", page).await?;
         }
         Ok(())
     }
@@ -216,21 +278,9 @@ impl EpisodeRepository for PgStore {
 
 struct OutputRows {
     snapshots: Vec<serde_json::Value>,
-    sources: Vec<serde_json::Value>,
     relations: Vec<serde_json::Value>,
-    frontier: Vec<serde_json::Value>,
-    expiries: Vec<serde_json::Value>,
-}
-impl OutputRows {
-    fn tables(&self) -> [(&'static str, &[serde_json::Value]); 5] {
-        [
-            ("episode_snapshot", &self.snapshots),
-            ("episode_source_observation", &self.sources),
-            ("episode_relation", &self.relations),
-            ("episode_frontier", &self.frontier),
-            ("episode_expiry", &self.expiries),
-        ]
-    }
+    frontier: Vec<StoredFrontierRow>,
+    expiries: Vec<StoredFrontierRow>,
 }
 
 async fn output_rows(
@@ -249,7 +299,13 @@ async fn output_rows(
         .collect::<Vec<_>>();
     let mut locations = BTreeMap::<String, Uuid>::new();
     for page in snapshot_ids.chunks(128) {
-        let rows = sqlx::query("SELECT snapshot_id,run_id FROM episode_snapshot WHERE run_id=ANY($1) AND snapshot_id=ANY($2)").bind(&ancestors).bind(page).fetch_all(&store.pool).await?;
+        let rows = sqlx::query(
+            "SELECT snapshot_id,run_id FROM episode_snapshot WHERE run_id=ANY($1) AND snapshot_id=ANY($2)",
+        )
+        .bind(&ancestors)
+        .bind(page)
+        .fetch_all(&store.pool)
+        .await?;
         for r in rows {
             if locations
                 .insert(r.try_get("snapshot_id")?, r.try_get("run_id")?)
@@ -273,19 +329,32 @@ fn build_rows(
 ) -> Result<OutputRows> {
     let mut rows = OutputRows {
         snapshots: vec![],
-        sources: vec![],
         relations: vec![],
         frontier: vec![],
         expiries: vec![],
     };
     for s in &step.snapshots {
         s.validate(&input.rules)?;
-        rows.snapshots.push(serde_json::json!({"snapshot_id":s.snapshot_id,"episode_id":s.episode_id,"theme_id":s.observation.theme_id()?,"source_run_id":s.context.source_run_id,"members":s.observation.members,"origin":s.observation.origin,"content":s,"content_hash":content_hash(s)?}));
-        for observation in &s.observation.source_observation_ids {
-            rows.sources.push(serde_json::json!({"snapshot_id":s.snapshot_id,"source_run_id":s.context.source_run_id,"observation_id":observation}));
-        }
+        rows.snapshots.push(serde_json::json!({
+            "snapshot_id": s.snapshot_id,
+            "episode_id": s.episode_id,
+            "theme_id": s.observation.theme_id()?,
+            "source_run_id": s.context.source_run_id,
+            "members": s.observation.members,
+            "source_observation_ids": s.observation.source_observation_ids,
+            "origin": s.observation.origin,
+            "content": s,
+            "content_hash": content_hash(s)?
+        }));
         for parent in &s.parents {
-            rows.relations.push(serde_json::json!({"child_snapshot_id":s.snapshot_id,"parent_run_id":locations.get(&parent.snapshot_id).ok_or_else(|| conflict("episode_parent_location"))?,"parent_snapshot_id":parent.snapshot_id,"transition":s.transition,"evidence":parent.evidence,"content_hash":content_hash(&(s.snapshot_id.as_str(),parent))?}));
+            rows.relations.push(serde_json::json!({
+                "child_snapshot_id": s.snapshot_id,
+                "parent_run_id": locations.get(&parent.snapshot_id).ok_or_else(|| conflict("episode_parent_location"))?,
+                "parent_snapshot_id": parent.snapshot_id,
+                "transition": s.transition,
+                "evidence": parent.evidence,
+                "content_hash": content_hash(&(s.snapshot_id.as_str(), parent))?
+            }));
         }
         rows.frontier
             .push(frontier(&s.episode_id, id, &s.snapshot_id, 0, 0)?);
@@ -312,19 +381,25 @@ fn build_rows(
     }
     Ok(rows)
 }
+
 fn frontier(
     episode: &str,
     run: Uuid,
     snapshot: &str,
     missing: u32,
     unknown: u32,
-) -> Result<serde_json::Value> {
-    Ok(
-        serde_json::json!({"episode_id":episode,"snapshot_run_id":run,"snapshot_id":snapshot,"missing_sessions":missing,"unknown_sessions":unknown,"content_hash":content_hash(&(episode,snapshot,missing,unknown))?}),
-    )
+) -> Result<StoredFrontierRow> {
+    Ok(StoredFrontierRow {
+        episode_id: episode.to_owned(),
+        snapshot_run_id: run,
+        snapshot_id: snapshot.to_owned(),
+        missing_sessions: missing,
+        unknown_sessions: unknown,
+        content_hash: content_hash(&(episode, snapshot, missing, unknown))?,
+    })
 }
 
-async fn stage_page(
+async fn stage_table_page(
     store: &PgStore,
     id: Uuid,
     table: &str,
@@ -332,14 +407,10 @@ async fn stage_page(
 ) -> Result<()> {
     let columns = match table {
         "episode_snapshot" => {
-            "snapshot_id text,episode_id text,theme_id text,source_run_id uuid,members text[],origin jsonb,content jsonb,content_hash text"
+            "snapshot_id text,episode_id text,theme_id text,source_run_id uuid,members text[],source_observation_ids text[],origin jsonb,content jsonb,content_hash text"
         }
-        "episode_source_observation" => "snapshot_id text,source_run_id uuid,observation_id text",
         "episode_relation" => {
             "child_snapshot_id text,parent_run_id uuid,parent_snapshot_id text,transition text,evidence jsonb,content_hash text"
-        }
-        "episode_frontier" | "episode_expiry" => {
-            "episode_id text,snapshot_run_id uuid,snapshot_id text,missing_sessions integer,unknown_sessions integer,content_hash text"
         }
         _ => return Err(conflict("episode_table").into()),
     };
@@ -357,20 +428,16 @@ async fn stage_page(
     let query = format!(
         "INSERT INTO {table}(run_id,{names}) SELECT $1,x.* FROM jsonb_to_recordset($2) AS x({columns}) ON CONFLICT DO NOTHING"
     );
-    // Table and column identifiers above come exclusively from this static allowlist.
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(id)
         .bind(json(&page)?)
         .execute(&mut *tx)
         .await?;
-    // Check page content too: ON CONFLICT must not silently accept a different result.
     let keys = match table {
         "episode_snapshot" => "t.snapshot_id=p.snapshot_id",
-        "episode_source_observation" => "t.observation_id=p.observation_id",
-        "episode_relation" => {
+        _ => {
             "t.child_snapshot_id=p.child_snapshot_id AND t.parent_run_id=p.parent_run_id AND t.parent_snapshot_id=p.parent_snapshot_id"
         }
-        _ => "t.episode_id=p.episode_id",
     };
     let query = format!(
         "SELECT to_jsonb(t)-'recorded_at'-'run_id' FROM {table} t JOIN jsonb_to_recordset($2) AS p({columns}) ON {keys} WHERE t.run_id=$1"
@@ -383,11 +450,11 @@ async fn stage_page(
     let expected = page
         .iter()
         .map(content_hash)
-        .collect::<crate::domain::error::Result<std::collections::BTreeSet<_>>>()?;
+        .collect::<crate::domain::error::Result<BTreeSet<_>>>()?;
     let actual = actual
         .iter()
         .map(content_hash)
-        .collect::<crate::domain::error::Result<std::collections::BTreeSet<_>>>()?;
+        .collect::<crate::domain::error::Result<BTreeSet<_>>>()?;
     if !expected.is_subset(&actual) {
         return Err(conflict("episode_staged_page").into());
     }
@@ -403,7 +470,15 @@ pub(crate) async fn seal_episode_tx(
     if step.fingerprint()? != step.content_hash {
         return Err(conflict("episode_output_hash").into());
     }
-    let row = sqlx::query("SELECT r.prepared_hash,r.input_hash,r.sealed,i.frozen_input FROM episode_run r JOIN episode_intent i ON i.job_id=r.id WHERE r.id=$1 FOR UPDATE OF r").bind(id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT r.prepared_hash,r.input_hash,r.sealed,r.frontier,r.expiries,
+                j.request_payload->'frozen_input' AS frozen_input
+         FROM episode_run r JOIN job j ON j.id=r.id WHERE r.id=$1 FOR UPDATE OF r",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let input: EpisodeInputs = typed(row.try_get("frozen_input")?)?;
     if input.content_hash()? != step.input_hash
         || row.try_get::<String, _>("input_hash")? != step.input_hash
@@ -411,28 +486,41 @@ pub(crate) async fn seal_episode_tx(
     {
         return Err(conflict("episode_prepared_output").into());
     }
+    let stored_frontier: Vec<StoredFrontierRow> = typed(row.try_get("frontier")?)?;
+    let stored_expiries: Vec<StoredFrontierRow> = typed(row.try_get("expiries")?)?;
     let mut locations = BTreeMap::<String, Uuid>::new();
-    // Locations are already constrained by ancestry during staging. Verify all row content
-    // including these references below before making any result publicly visible.
-    let rows = sqlx::query("SELECT parent_snapshot_id AS snapshot_id,parent_run_id AS run_id FROM episode_relation WHERE run_id=$1 UNION SELECT snapshot_id,snapshot_run_id FROM episode_frontier WHERE run_id=$1 AND snapshot_run_id<>$1 UNION SELECT snapshot_id,snapshot_run_id FROM episode_expiry WHERE run_id=$1").bind(id).fetch_all(&mut **tx).await?;
-    for row in rows {
-        if locations
-            .insert(row.try_get("snapshot_id")?, row.try_get("run_id")?)
-            .is_some()
+    let rel_rows = sqlx::query(
+        "SELECT parent_snapshot_id AS snapshot_id,parent_run_id AS run_id FROM episode_relation WHERE run_id=$1",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for r in rel_rows {
+        locations.insert(r.try_get("snapshot_id")?, r.try_get("run_id")?);
+    }
+    for f in stored_frontier
+        .iter()
+        .filter(|f| f.snapshot_run_id != id)
+        .chain(&stored_expiries)
+    {
+        if let Some(prev) = locations.insert(f.snapshot_id.clone(), f.snapshot_run_id)
+            && prev != f.snapshot_run_id
         {
             return Err(conflict("episode_parent_duplicate").into());
         }
     }
     let expected = build_rows(id, &locations, &input, step)?;
-    for (table, values) in expected.tables() {
+    for (table, values) in [
+        ("episode_snapshot", &expected.snapshots),
+        ("episode_relation", &expected.relations),
+    ] {
         let query =
             format!("SELECT to_jsonb(t)-'recorded_at'-'run_id' FROM {table} t WHERE run_id=$1");
-        // `table` is one of OutputRows::tables()'s five static internal identifiers.
         let actual = sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(query))
             .bind(id)
             .fetch_all(&mut **tx)
             .await?;
-        let hashes = |v: &[serde_json::Value]| -> Result<std::collections::BTreeSet<String>> {
+        let hashes = |v: &[serde_json::Value]| -> Result<BTreeSet<String>> {
             Ok(v.iter()
                 .map(content_hash)
                 .collect::<crate::domain::error::Result<_>>()?)
@@ -440,6 +528,11 @@ pub(crate) async fn seal_episode_tx(
         if values.len() != actual.len() || hashes(values)? != hashes(&actual)? {
             return Err(conflict("episode_incomplete_output").into());
         }
+    }
+    if content_hash(&stored_frontier)? != content_hash(&expected.frontier)?
+        || content_hash(&stored_expiries)? != content_hash(&expected.expiries)?
+    {
+        return Err(conflict("episode_incomplete_output").into());
     }
     if !row.try_get::<bool, _>("sealed")? {
         sqlx::query("UPDATE episode_run SET step=$2,content_hash=$3,sealed=true WHERE id=$1")

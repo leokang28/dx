@@ -134,8 +134,12 @@ impl OutcomeQueryRepository for PgStore {
             .await?;
         // PK(run_id, ordinal) plus these global bounds proves the complete four
         // rows even when a cursor skips the damaged position or reaches the end.
-        let counts = sqlx::query("SELECT count(*) AS rows,min(ordinal) AS first,max(ordinal) AS last FROM theme_outcome_window WHERE run_id=$1")
-            .bind(run.id).fetch_one(&mut *tx).await?;
+        let counts = sqlx::query(
+            "SELECT count(*) AS rows,min(ordinal) AS first,max(ordinal) AS last FROM outcome_window WHERE run_id=$1",
+        )
+        .bind(run.id)
+        .fetch_one(&mut *tx)
+        .await?;
         inventory(
             counts.try_get("rows")?,
             counts.try_get("first")?,
@@ -143,9 +147,17 @@ impl OutcomeQueryRepository for PgStore {
         )?;
         // Compare in PostgreSQL, without transferring a second copy of window
         // JSON alongside the full result. Lookahead is bounded and verified too.
-        let metadata = sqlx::query("SELECT w.ordinal,w.horizon,w.content_hash,octet_length(w.content::text)::bigint AS bytes,w.content IS NOT DISTINCT FROM (r.result#>'{returns,windows}'->w.ordinal) AS matches_result FROM theme_outcome_window w JOIN theme_outcome_run r ON r.id=w.run_id WHERE w.run_id=$1 AND r.sealed AND w.ordinal>$2 ORDER BY w.ordinal LIMIT $3")
-            .bind(run.id).bind(after.map_or(-1, |ordinal| ordinal as i32))
-            .bind((request.limit + 1) as i64).fetch_all(&mut *tx).await?;
+        let metadata = sqlx::query(
+            "SELECT w.ordinal,w.horizon,w.content_hash,octet_length(w.content::text)::bigint AS bytes,
+                    w.content IS NOT DISTINCT FROM (r.result#>'{returns,windows}'->w.ordinal) AS matches_result
+             FROM outcome_window w JOIN outcome_run r ON r.id=w.run_id
+             WHERE w.run_id=$1 AND r.sealed AND w.ordinal>$2 ORDER BY w.ordinal LIMIT $3",
+        )
+        .bind(run.id)
+        .bind(after.map_or(-1, |ordinal| ordinal as i32))
+        .bind((request.limit + 1) as i64)
+        .fetch_all(&mut *tx)
+        .await?;
         let rows = metadata
             .into_iter()
             .map(|row| {

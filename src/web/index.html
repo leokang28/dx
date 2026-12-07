@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DX v2 盘后题材研究工作台</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">DX v2</span>
+      <div>
+        <h1>A股盘后题材与事件研究工作台</h1>
+        <p class="subtitle">严格时点安全 · 日线盘后终稿 · 未验证结果显式标注</p>
+      </div>
+    </div>
+    <div class="controls">
+      <label>模式
+        <select id="modeSelect">
+          <option value="exploratory" selected>exploratory (探索)</option>
+          <option value="historical_public">historical_public (历史公开)</option>
+          <option value="strict_live">strict_live (严格实盘)</option>
+        </select>
+      </label>
+      <label>交易日
+        <select id="dateSelect"></select>
+      </label>
+      <button id="refreshBtn" class="btn">刷新</button>
+    </div>
+  </header>
+
+  <section id="disclosureBanner" class="banner banner-warn">
+    <strong>研究边界声明：</strong>
+    本系统仅用于盘后研究与假设验证，所有未通过样本外检验的规则、分数和状态均属探索性结果，绝不构成投资建议。
+    <span id="contextMeta" class="meta-pill">等待加载快照...</span>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">市场总览</button>
+    <button class="tab" data-tab="themes">题材详情与时间轴</button>
+    <button class="tab" data-tab="security">个股多题材归因</button>
+    <button class="tab" data-tab="hypotheses">结构化假设</button>
+    <button class="tab" data-tab="changes">盘后变化与影子监控</button>
+    <button class="tab" data-tab="research">样本外研究与成交模拟</button>
+  </nav>
+
+  <main class="container">
+    <!-- Tab 1: Market Overview -->
+    <section id="tab-overview" class="panel active">
+      <div class="panel-header">
+        <h2>盘后市场快照总览</h2>
+        <div class="inline-actions">
+          <input id="publishDateInput" type="date" />
+          <button id="publishSnapshotBtn" class="btn btn-primary">发布/更新盘后快照</button>
+        </div>
+      </div>
+      <div id="kpiGrid" class="kpi-grid"></div>
+      <div class="split-grid">
+        <div class="card">
+          <h3>题材状态分布</h3>
+          <div id="stateDistBox" class="bar-list"></div>
+        </div>
+        <div class="card">
+          <h3>快照溯源与数据质量说明</h3>
+          <div id="snapshotMetaBox" class="kv-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Themes & Timeline -->
+    <section id="tab-themes" class="panel">
+      <div class="panel-header">
+        <h2>当日活跃题材与状态</h2>
+        <div class="inline-actions">
+          <input id="themeFilterInput" type="text" placeholder="按名称/ID/状态筛选..." />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="themesTable">
+          <thead>
+            <tr>
+              <th>题材标签</th>
+              <th>来源</th>
+              <th>迁移</th>
+              <th>状态</th>
+              <th>成员数 (核心/响应)</th>
+              <th>广度</th>
+              <th>活跃度</th>
+              <th>异常收益</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="timelineCard" class="card hidden">
+        <div class="panel-header">
+          <h3 id="timelineTitle">题材时间轴</h3>
+          <button id="closeTimelineBtn" class="btn">关闭</button>
+        </div>
+        <div id="timelineBody"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Security Multi-Theme Attribution -->
+    <section id="tab-security" class="panel">
+      <div class="panel-header">
+        <h2>个股多题材归因查询</h2>
+        <div class="inline-actions">
+          <input id="symbolInput" type="text" placeholder="输入股票代码，如 000001.SZ" />
+          <button id="lookupSymbolBtn" class="btn btn-primary">查询归因</button>
+        </div>
+      </div>
+      <div id="securityResult" class="card">
+        <p class="muted">请输入标准证券代码（如 <code>000001.SZ</code>、<code>600000.SH</code>）查询当日盘后多题材归因与不复权行情。</p>
+      </div>
+    </section>
+
+    <!-- Tab 4: Structured Hypotheses -->
+    <section id="tab-hypotheses" class="panel">
+      <div class="panel-header">
+        <h2>结构化研究假设与自动评估</h2>
+        <div class="inline-actions">
+          <select id="hypStatusFilter">
+            <option value="">全部状态</option>
+            <option value="active">active</option>
+            <option value="supported">supported</option>
+            <option value="weakened">weakened</option>
+            <option value="invalidated">invalidated</option>
+            <option value="unresolved">unresolved</option>
+            <option value="expired">expired</option>
+            <option value="archived">archived</option>
+          </select>
+          <button id="reEvalHypBtn" class="btn">基于当前快照重新评估</button>
+        </div>
+      </div>
+      <details class="card create-box">
+        <summary><strong>+ 新建结构化假设</strong>（逻辑条件 + 证伪条件 + 独立价格风险边界）</summary>
+        <form id="createHypForm" class="form-grid">
+          <label>假设标题 <input name="title" required maxlength="256" placeholder="例如：AI算力扩散延续" /></label>
+          <label>标的类型
+            <select name="target_kind">
+              <option value="theme">theme</option>
+              <option value="episode">episode</option>
+              <option value="market">market</option>
+              <option value="security">security</option>
+            </select>
+          </label>
+          <label>标的 ID <input name="target_id" required placeholder="theme_id / episode_id / CN_A / 000001.SZ" /></label>
+          <label>有效天数 <input name="valid_days" type="number" min="1" max="365" value="14" /></label>
+          <label>支持条件字段 <input name="cond_field" required value="active_theme_count" /></label>
+          <label>比较符
+            <select name="cond_cmp">
+              <option value="gte">&gt;=</option>
+              <option value="gt">&gt;</option>
+              <option value="lte">&lt;=</option>
+              <option value="lt">&lt;</option>
+              <option value="eq">==</option>
+              <option value="neq">!=</option>
+            </select>
+          </label>
+          <label>支持阈值 <input name="cond_value" required value="1" /></label>
+          <label>证伪条件字段 <input name="inv_field" required value="data_quality" /></label>
+          <label>证伪比较符
+            <select name="inv_cmp">
+              <option value="eq">==</option>
+              <option value="lt">&lt;</option>
+              <option value="lte">&lt;=</option>
+              <option value="gt">&gt;</option>
+              <option value="gte">&gt;=</option>
+            </select>
+          </label>
+          <label>证伪阈值 <input name="inv_value" required value="unavailable" /></label>
+          <label>价格风险标的(可选) <input name="risk_security" placeholder="如 000001.SZ" /></label>
+          <label>最低收盘价红线(可选) <input name="risk_min_close" placeholder="如 10.50" /></label>
+          <label class="full-row">备注 <input name="notes" placeholder="研究前提与观察要点" /></label>
+          <div class="full-row">
+            <button type="submit" class="btn btn-primary">提交假设</button>
+            <span id="createHypMsg" class="muted"></span>
+          </div>
+        </form>
+      </details>
+      <div id="hypothesesList" class="card-stack"></div>
+    </section>
+
+    <!-- Tab 5: Post-Close Changes & Shadow Parity -->
+    <section id="tab-changes" class="panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="panel-header">
+            <h3>盘后变化提醒</h3>
+            <select id="severityFilter">
+              <option value="">全部级别</option>
+              <option value="critical">critical</option>
+              <option value="warning">warning</option>
+              <option value="info">info</option>
+            </select>
+          </div>
+          <div id="changesList" class="feed"></div>
+        </div>
+        <div class="card">
+          <div class="panel-header">
+            <h3>影子运行与回放一致性</h3>
+            <button id="verifyParityBtn" class="btn">校验当前快照一致性</button>
+          </div>
+          <div id="shadowList" class="feed"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 6: M4 Out-of-Sample Research & M4-D Execution Simulation -->
+    <section id="tab-research" class="panel">
+      <div class="split-grid">
+        <div class="card">
+          <div class="panel-header">
+            <h3>样本外统计检验实验 (M4)</h3>
+            <button id="reloadResearchBtn" class="btn">刷新列表</button>
+          </div>
+          <div id="experimentsList" class="feed"></div>
+          <pre id="experimentReportBox" class="code-box hidden"></pre>
+        </div>
+        <div class="card">
+          <div class="panel-header">
+            <h3>保守日线成交模拟 (M4-D)</h3>
+            <button id="reloadSimBtn" class="btn">刷新列表</button>
+          </div>
+          <div id="simulationsList" class="feed"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>DX v2 · 40-Table Clean Architecture · Zero-Node Embedded Axum Workbench</span>
+  </footer>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

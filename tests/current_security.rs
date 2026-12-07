@@ -36,7 +36,14 @@ async fn source_current_state_anchors_to_one_capture_under_concurrent_retries(po
     let a = a.unwrap();
     let b = b.unwrap();
     assert_eq!(a.revision_id, b.revision_id);
-    let times:(chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT s.ingested_at,v.valid_from FROM source_fact_version s JOIN fact_revision r ON r.source_version_id=s.id JOIN security_version v ON v.revision_id=r.id WHERE r.id=$1").bind(a.revision_id).fetch_one(&pool).await.unwrap();
+    let times: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT ingested_at,(normalized_evidence#>>'{payload,validity,valid_from}')::timestamptz
+         FROM fact_version WHERE id=$1",
+    )
+    .bind(a.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(times.0 >= before);
     assert_eq!(times.0, times.1);
     assert!(ingest_one(&store, r).await.unwrap().duplicate);

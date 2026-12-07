@@ -143,17 +143,17 @@ async fn outcome_interfaces_cli_and_http_reject_mismatched_version_metadata(pool
     finish(&store, &FrozenEvidenceOnly, job.id).await;
     let later = request.evaluation_as_of + Duration::seconds(1);
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_run DISABLE TRIGGER USER")
+    sqlx::raw_sql("ALTER TABLE outcome_run DISABLE TRIGGER USER")
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("UPDATE theme_outcome_run SET evaluation_as_of=$2,visible_from=$2 WHERE id=$1")
+    sqlx::query("UPDATE outcome_run SET evaluation_as_of=$2,visible_from=$2 WHERE id=$1")
         .bind(job.id)
         .bind(later)
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_run ENABLE TRIGGER USER")
+    sqlx::raw_sql("ALTER TABLE outcome_run ENABLE TRIGGER USER")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -669,41 +669,25 @@ async fn outcome_interfaces_reject_missing_ordinal_and_corrupt_window_hash(pool:
     };
     let original = store.outcome_page(&query).await.unwrap();
     let (horizon, content, hash): (i32, serde_json::Value, String) = sqlx::query_as(
-        "SELECT horizon,content,content_hash FROM theme_outcome_window WHERE run_id=$1 AND ordinal=3",
-    ).bind(job.id).fetch_one(&pool).await.unwrap();
+        "SELECT horizon,content,content_hash FROM outcome_window WHERE run_id=$1 AND ordinal=3",
+    )
+    .bind(job.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     // Only this disposable database is modified. Commit the fault so the real
     // read-only repository connection sees it, then restore the exact saved row.
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM theme_outcome_window WHERE run_id=$1 AND ordinal=3")
+    sqlx::query("DELETE FROM outcome_window WHERE run_id=$1 AND ordinal=3")
         .bind(job.id)
-        .execute(&mut *tx)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     conflict(
         store.outcome_page(&query).await.unwrap_err(),
         "outcome_page_inventory",
     );
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO theme_outcome_window(run_id,ordinal,horizon,content,content_hash) VALUES($1,3,$2,$3,$4)")
-        .bind(job.id).bind(horizon).bind(&content).bind(&hash).execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    sqlx::query("INSERT INTO outcome_window(run_id,ordinal,horizon,content,content_hash) VALUES($1,3,$2,$3,$4)")
+        .bind(job.id).bind(horizon).bind(&content).bind(&hash).execute(&pool).await.unwrap();
     assert_eq!(
         serde_json::to_value(store.outcome_page(&query).await.unwrap()).unwrap(),
         serde_json::to_value(&original).unwrap()
@@ -714,44 +698,24 @@ async fn outcome_interfaces_reject_missing_ordinal_and_corrupt_window_hash(pool:
     } else {
         "f".repeat(64)
     };
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE theme_outcome_window SET content_hash=$2 WHERE run_id=$1 AND ordinal=3")
+    sqlx::query("UPDATE outcome_window SET content_hash=$2 WHERE run_id=$1 AND ordinal=3")
         .bind(job.id)
         .bind(wrong_hash)
-        .execute(&mut *tx)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     let mut full = query.clone();
     full.limit = 4;
     conflict(
         store.outcome_page(&full).await.unwrap_err(),
         "outcome_page_window_hash",
     );
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window DISABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE theme_outcome_window SET content_hash=$2 WHERE run_id=$1 AND ordinal=3")
+    sqlx::query("UPDATE outcome_window SET content_hash=$2 WHERE run_id=$1 AND ordinal=3")
         .bind(job.id)
         .bind(hash)
-        .execute(&mut *tx)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql("ALTER TABLE theme_outcome_window ENABLE TRIGGER USER")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     let restored = store.outcome_page(&full).await.unwrap();
     assert_eq!(restored.items.len(), 4);
     assert_eq!(

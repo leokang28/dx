@@ -45,13 +45,23 @@ async fn bounded_calendar_import_is_readonly_idempotent_and_missing_dates_fail(p
         .unwrap();
     assert_eq!(repeated.duplicate, 12);
     assert_eq!(repeated.revision_ids, first.revision_ids);
-    let counts:(i64,i64)=sqlx::query_as("SELECT count(*) FILTER (WHERE is_open),count(*) FILTER (WHERE NOT is_open) FROM calendar_version").fetch_one(&pool).await.unwrap();
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE (normalized_evidence#>>'{payload,is_open}')::boolean),
+                count(*) FILTER (WHERE NOT (normalized_evidence#>>'{payload,is_open}')::boolean)
+         FROM fact_version WHERE fact_kind='calendar'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(counts, (6, 6));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM calendar_session")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT coalesce(sum(jsonb_array_length(normalized_evidence#>'{payload,sessions}')),0)
+             FROM fact_version WHERE fact_kind='calendar'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         24
     );
     sqlx::query("DELETE FROM tradingdays WHERE days='2026-11-15'")
@@ -75,10 +85,12 @@ async fn bounded_calendar_import_is_readonly_idempotent_and_missing_dates_fail(p
             .unwrap()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM calendar_version")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM fact_version WHERE fact_kind='calendar'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         12
     );
     let excessive = CalendarWindow {
@@ -87,6 +99,24 @@ async fn bounded_calendar_import_is_readonly_idempotent_and_missing_dates_fail(p
     };
     assert!(fetch_page(&source, &excessive).await.is_err());
     source.close().await;
+}
+
+#[test]
+fn historical_multi_year_dates_2020_to_2030_are_unlocked() {
+    let observed = "2026-11-18T08:00:00Z".parse().unwrap();
+    for date in [
+        "2020-01-02",
+        "2021-06-15",
+        "2024-09-24",
+        "2026-11-16",
+        "2030-01-02",
+    ] {
+        let raw = format!(
+            r#"{{"days":"{date}","tradingdays":"{date}","updated_at":"2026-06-01T00:00:00Z"}}"#
+        );
+        let record = normalize_day(&raw, "SSE", observed).unwrap();
+        assert_eq!(record.logical_fact_id, format!("SSE:{date}"));
+    }
 }
 
 #[test]
@@ -150,7 +180,9 @@ fn dates_come_from_source_and_rule_range_cannot_be_silently_extended() {
     assert!(normalize_day(closed, "NYSE", observed).is_err());
     let contradiction = r#"{"days":"2026-11-16","tradingdays":"2026-11-17","updated_at":null}"#;
     assert!(normalize_day(contradiction, "SSE", observed).is_err());
-    let old = r#"{"days":"2020-01-02","tradingdays":"2020-01-02","updated_at":null}"#;
+    let unlocked_2020 = r#"{"days":"2020-01-02","tradingdays":"2020-01-02","updated_at":null}"#;
+    assert!(normalize_day(unlocked_2020, "SSE", observed).is_ok());
+    let old = r#"{"days":"2019-12-31","tradingdays":"2019-12-31","updated_at":null}"#;
     assert_eq!(
         normalize_day(old, "SSE", observed).unwrap_err().code,
         "capability_missing"

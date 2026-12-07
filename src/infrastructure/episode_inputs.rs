@@ -55,8 +55,13 @@ impl EpisodeSourceRepository for PgStore {
         sqlx::query("SET LOCAL statement_timeout='5s'")
             .execute(&mut *tx)
             .await?;
-        let row = sqlx::query("SELECT r.*,i.business_hash FROM theme_evidence_run r JOIN theme_evidence_intent i ON i.job_id=r.id WHERE r.id=$1")
-            .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+        let row = sqlx::query(
+            "SELECT r.*,j.business_hash FROM theme_evidence_run r JOIN job j ON j.id=r.id WHERE r.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
         let business_hash = row.try_get("business_hash")?;
         let run = theme_evidence::run(row)?;
         run.validate_read(context)?;
@@ -77,11 +82,12 @@ impl EpisodeSourceRepository for PgStore {
         let mut bytes = serde_json::to_vec(&(&run, &report))
             .map_err(|_| conflict("episode_source"))?
             .len();
-        let payload =
-            sqlx::query_scalar("SELECT payload FROM candidate_report_intent WHERE job_id=$1")
-                .bind(report.id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let payload = sqlx::query_scalar(
+            "SELECT request_payload FROM job WHERE id=$1 AND kind='candidate_report'",
+        )
+        .bind(report.id)
+        .fetch_one(&mut *tx)
+        .await?;
         let report_request: DailyReportRequest = decode(payload, &mut bytes)?;
         // Reading an old sealed projection does not execute that build's floating-point
         // market model. Validate frozen policies without requiring today's numeric ABI.
@@ -102,14 +108,30 @@ impl EpisodeSourceRepository for PgStore {
         {
             return Err(conflict("episode_report_request").into());
         }
-        // Compare stored coordinates, not identity_hash(), which contains today's build.
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM market_discovery_run m JOIN news_discovery_run n ON n.id=$2 JOIN direct_input_manifest d ON d.id=$3 WHERE m.id=$1 AND m.sealed AND n.sealed AND d.sealed AND m.content_hash=$4 AND n.content_hash=$5 AND d.content_hash=$6 AND m.calendar_hash=$7 AND m.rule_hash=$8 AND m.return_hash=$9 AND m.numeric_environment=$10 AND n.rule_hash=$11 AND n.dictionary_hash=$12 AND m.input_manifest_id=d.id AND n.input_manifest_id=d.id AND m.as_of=$13 AND n.as_of=$13 AND m.session_date=$14 AND m.mode='exploratory' AND n.mode='exploratory')")
-            .bind(report.market_run_id).bind(report.news_run_id).bind(report.input_manifest_id)
-            .bind(&report.summary.market_content_hash).bind(&report.summary.news_content_hash).bind(&report.summary.input_content_hash)
-            .bind(content_hash(&report_request.calendar)?).bind(report_request.market_rules.fingerprint()?)
-            .bind(content_hash(&report_request.return_policy)?).bind(&report_request.numeric_environment)
-            .bind(report_request.news_rules.fingerprint()?).bind(content_hash(&report_request.dictionary)?)
-            .bind(report.as_of).bind(report.session_date).fetch_one(&mut *tx).await?;
+        let mode_str = serde_json::to_value(report.mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM market_discovery_run m JOIN news_discovery_run n ON n.id=$2 JOIN direct_input_manifest d ON d.id=$3 WHERE m.id=$1 AND m.sealed AND n.sealed AND d.sealed AND m.content_hash=$4 AND n.content_hash=$5 AND d.content_hash=$6 AND m.calendar_hash=$7 AND m.rule_hash=$8 AND m.return_hash=$9 AND m.numeric_environment=$10 AND n.rule_hash=$11 AND n.dictionary_hash=$12 AND m.input_manifest_id=d.id AND n.input_manifest_id=d.id AND m.as_of=$13 AND n.as_of=$13 AND m.session_date=$14 AND m.mode=$15 AND n.mode=$15)",
+        )
+        .bind(report.market_run_id)
+        .bind(report.news_run_id)
+        .bind(report.input_manifest_id)
+        .bind(&report.summary.market_content_hash)
+        .bind(&report.summary.news_content_hash)
+        .bind(&report.summary.input_content_hash)
+        .bind(content_hash(&report_request.calendar)?)
+        .bind(report_request.market_rules.fingerprint()?)
+        .bind(content_hash(&report_request.return_policy)?)
+        .bind(&report_request.numeric_environment)
+        .bind(report_request.news_rules.fingerprint()?)
+        .bind(content_hash(&report_request.dictionary)?)
+        .bind(report.as_of)
+        .bind(report.session_date)
+        .bind(&mode_str)
+        .fetch_one(&mut *tx)
+        .await?;
         if !valid {
             return Err(conflict("episode_report_components").into());
         }

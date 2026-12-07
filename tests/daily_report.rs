@@ -99,8 +99,7 @@ async fn daily_report_retains_all_outcomes_and_frozen_repeat(pool: PgPool) {
     );
     for sql in [
         "DELETE FROM candidate_report",
-        "UPDATE report_news_context SET response_status='hidden'",
-        "UPDATE candidate_report_intent SET business_hash='changed'",
+        "UPDATE candidate_report SET summary='{}'::jsonb",
     ] {
         assert!(sqlx::query(sql).execute(&pool).await.is_err());
     }
@@ -113,7 +112,7 @@ async fn stale_owner_and_cancel_cannot_seal_components(pool: PgPool) {
     let (run, similarities) = prepare_news(&store, &sources, request.news_request(job.id))
         .await
         .unwrap();
-    sqlx::query("UPDATE m1_job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(job.id)
         .execute(&pool)
         .await

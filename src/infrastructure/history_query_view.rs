@@ -42,16 +42,34 @@ pub(super) async fn view(
     request.validate()?;
     // Read scalar identity and sizes first. No frozen source body or live worker
     // clock participates in the prefix identity.
-    let row = sqlx::query("SELECT j.kind,j.state,j.checkpoint,j.total_units,j.build_fingerprint,p.day_index AS progress_day,i.input_hash,(i.frozen_input->>'mode')='exploratory' AS exploratory,i.frozen_input->>'build_fingerprint'=j.build_fingerprint AS same_build,(i.frozen_input->>'input_manifest_id')::uuid=j.manifest_id AS same_manifest,jsonb_array_length(i.payload->'sources') AS requested_days,jsonb_array_length(i.frozen_input->'days') AS frozen_days,octet_length((i.payload->'rules')::text)::bigint+octet_length((i.payload->'episode_rules')::text)::bigint+octet_length((i.payload->'state_rules')::text)::bigint+octet_length((i.payload->'outcome_rules')::text)::bigint AS rule_bytes FROM m1_job j JOIN theme_history_intent i ON i.job_id=j.id LEFT JOIN theme_history_progress p ON p.job_id=j.id WHERE j.id=$1")
-        .bind(request.parent_id).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT j.kind,j.state,j.checkpoint,j.total_units,j.build_fingerprint,
+                (j.progress_state#>>'{cursor,day_index}')::int AS progress_day,
+                j.request_payload->>'input_hash' AS input_hash,
+                j.request_payload#>>'{frozen_input,mode}' AS frozen_mode,
+                (j.request_payload#>>'{frozen_input,input_manifest_id}')::uuid=j.manifest_id AS same_manifest,
+                jsonb_array_length(j.request_payload#>'{request,sources}') AS requested_days,
+                jsonb_array_length(j.request_payload#>'{frozen_input,days}') AS frozen_days,
+                octet_length((j.request_payload#>'{request,rules}')::text)::bigint
+                  +octet_length((j.request_payload#>'{request,episode_rules}')::text)::bigint
+                  +octet_length((j.request_payload#>'{request,state_rules}')::text)::bigint
+                  +octet_length((j.request_payload#>'{request,outcome_rules}')::text)::bigint AS rule_bytes
+         FROM job j WHERE j.id=$1",
+    )
+    .bind(request.parent_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let expected = count(row.try_get("total_units")?)?;
     let checkpoint = count(row.try_get("checkpoint")?)?;
+    let mode_str: Option<String> = row.try_get("frozen_mode")?;
+    let mode: Mode = typed(serde_json::Value::String(
+        mode_str.ok_or_else(|| conflict("history_query_parent"))?,
+    ))?;
     if row.try_get::<String, _>("kind")? != "theme_history"
         || !(1..=63).contains(&expected)
         || checkpoint > expected
         || row.try_get::<Option<i32>, _>("progress_day")? != Some(checkpoint as i32)
-        || row.try_get::<Option<bool>, _>("exploratory")? != Some(true)
-        || row.try_get::<Option<bool>, _>("same_build")? != Some(true)
         || row.try_get::<Option<bool>, _>("same_manifest")? != Some(true)
         || row.try_get::<Option<i32>, _>("requested_days")? != Some(expected as i32)
         || row.try_get::<Option<i32>, _>("frozen_days")? != Some(expected as i32)
@@ -66,8 +84,16 @@ pub(super) async fn view(
             .ok_or_else(|| conflict("history_query_rules"))?,
         HistoryRules::baseline().maximum_request_bytes * 2,
     )?;
-    let rules = sqlx::query("SELECT payload->'rules' AS history,payload->'episode_rules' AS episode,payload->'state_rules' AS state,payload->'outcome_rules' AS outcome FROM theme_history_intent WHERE job_id=$1")
-        .bind(request.parent_id).fetch_one(&mut **tx).await?;
+    let rules = sqlx::query(
+        "SELECT request_payload#>'{request,rules}' AS history,
+                request_payload#>'{request,episode_rules}' AS episode,
+                request_payload#>'{request,state_rules}' AS state,
+                request_payload#>'{request,outcome_rules}' AS outcome
+         FROM job WHERE id=$1",
+    )
+    .bind(request.parent_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let history: HistoryRules = typed(rules.try_get("history")?)?;
     let episode: EpisodeRules = typed(rules.try_get("episode")?)?;
     let state: StateRules = typed(rules.try_get("state")?)?;
@@ -81,26 +107,44 @@ pub(super) async fn view(
         state: state.content_hash()?,
         outcome: outcome.content_hash()?,
     };
-    // Sources and committed ordinals are independently complete, so a missing
-    // joined row cannot be mistaken for an earlier successful prefix.
-    let sources = sqlx::query("SELECT s.ordinal,s.as_of,s.content_hash,(i.payload->'sources'->s.ordinal->>'as_of')::timestamptz AS requested_as_of,(i.payload->'sources'->s.ordinal->>'evidence_run_id')::uuid=s.evidence_run_id AS same_evidence FROM theme_history_source s JOIN theme_history_intent i ON i.job_id=s.job_id WHERE s.job_id=$1 ORDER BY s.ordinal LIMIT 64")
-        .bind(request.parent_id).fetch_all(&mut **tx).await?;
-    let committed = sqlx::query(
-        "SELECT ordinal FROM m1_committed_unit WHERE job_id=$1 ORDER BY ordinal LIMIT 64",
+    let sources = sqlx::query(
+        "SELECT (s.ord - 1)::int AS ordinal,
+                (s.elem->>'as_of')::timestamptz AS as_of,
+                j.request_payload->'source_hashes'->>(s.ord - 1)::int AS content_hash,
+                (j.request_payload#>'{request,sources}'->(s.ord - 1)::int->>'as_of')::timestamptz AS requested_as_of,
+                (j.request_payload#>'{request,sources}'->(s.ord - 1)::int->>'evidence_run_id')::uuid
+                  =(s.elem->>'evidence_run_id')::uuid AS same_evidence
+         FROM job j, jsonb_array_elements(j.request_payload#>'{frozen_input,days}') WITH ORDINALITY AS s(elem, ord)
+         WHERE j.id=$1 ORDER BY s.ord LIMIT 64",
     )
     .bind(request.parent_id)
     .fetch_all(&mut **tx)
     .await?;
-    let rows = sqlx::query("SELECT d.day_index,d.content_hash,d.state_count,d.outcome_count,p.content_hash AS day_plan_hash,p.retirement_count FROM theme_history_day d LEFT JOIN theme_history_day_plan p ON p.parent_id=d.parent_id AND p.day_index=d.day_index WHERE d.parent_id=$1 ORDER BY d.day_index LIMIT 64")
-        .bind(request.parent_id).fetch_all(&mut **tx).await?;
-    if sources.len() != expected || committed.len() != checkpoint || rows.len() != checkpoint {
+    let rows = sqlx::query(
+        "SELECT d.ordinal AS day_index,d.content_hash,
+                jsonb_array_length(d.content->'states') AS state_count,
+                jsonb_array_length(d.content->'outcomes') AS outcome_count,
+                p.content_hash AS day_plan_hash,
+                jsonb_array_length(p.content#>'{targets,retirements}') AS retirement_count
+         FROM job_unit_receipt d
+         LEFT JOIN job_unit_receipt p
+           ON p.job_id=d.job_id AND p.unit_kind='history_day_plan' AND p.ordinal=d.ordinal
+         WHERE d.job_id=$1 AND d.unit_kind='history_day'
+         ORDER BY d.ordinal LIMIT 64",
+    )
+    .bind(request.parent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if sources.len() != expected || rows.len() != checkpoint {
         return Err(conflict("history_query_inventory").into());
     }
     let mut times = Vec::with_capacity(expected);
     let mut hashes = Vec::with_capacity(expected);
     for (index, source) in sources.iter().enumerate() {
         let at: DateTime<Utc> = source.try_get("as_of")?;
-        let hash: String = source.try_get("content_hash")?;
+        let hash: String = source
+            .try_get::<Option<String>, _>("content_hash")?
+            .ok_or_else(|| conflict("history_query_sources"))?;
         validate_timestamp(at, "history_source_as_of")?;
         if source.try_get::<i32, _>("ordinal")? != index as i32
             || source.try_get::<Option<DateTime<Utc>>, _>("requested_as_of")? != Some(at)
@@ -114,10 +158,8 @@ pub(super) async fn view(
         hashes.push(hash);
     }
     let mut days = Vec::with_capacity(checkpoint);
-    for (index, (day, unit)) in rows.iter().zip(&committed).enumerate() {
-        if day.try_get::<i32, _>("day_index")? != index as i32
-            || unit.try_get::<i32, _>("ordinal")? != index as i32
-        {
+    for (index, day) in rows.iter().enumerate() {
+        if day.try_get::<i32, _>("day_index")? != index as i32 {
             return Err(conflict("history_query_days").into());
         }
         let item = HistoryDayIndex {
@@ -155,7 +197,7 @@ pub(super) async fn view(
             parent_id: request.parent_id,
             through_day: through,
             as_of: request.as_of,
-            mode: Mode::Exploratory,
+            mode,
             input_hash: row.try_get("input_hash")?,
             rule_hashes,
             prefix_hash: String::new(),

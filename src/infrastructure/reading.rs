@@ -21,12 +21,14 @@ impl InputRepository for PgStore {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let manifest =
-            sqlx::query("SELECT policies,capture_scope,content_hash FROM dataset_manifest WHERE id=$1 AND sealed")
-                .bind(context.data_version)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(AppError::NotFound)?;
+        let manifest = sqlx::query(
+            "SELECT policies,capture_scope,content_hash,member_ids,batch_ids
+             FROM dataset_manifest WHERE id=$1 AND sealed",
+        )
+        .bind(context.data_version)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
         let scope: serde_json::Value = manifest.try_get("capture_scope")?;
         let provenance = serde_json::from_value(scope["provenance"].clone()).map_err(|_| {
             DomainError::new(
@@ -45,14 +47,18 @@ impl InputRepository for PgStore {
                 )
             })?;
         policies.validate_context(&context)?;
-        let mut revisions = Vec::new();
-        let mut cursor = Uuid::nil();
-        loop {
-            let rows=sqlx::query("SELECT r.id,r.content_hash,r.normalized_evidence FROM dataset_member m JOIN fact_revision r ON r.id=m.revision_id WHERE m.dataset_id=$1 AND r.id>$2 ORDER BY r.id LIMIT 256")
-                .bind(context.data_version).bind(cursor).fetch_all(&mut *tx).await?;
-            if rows.is_empty() {
-                break;
-            }
+        let member_ids: Vec<Uuid> = manifest.try_get("member_ids")?;
+        let batch_ids: Vec<Uuid> = manifest.try_get("batch_ids")?;
+
+        let mut revisions = Vec::with_capacity(member_ids.len());
+        for chunk in member_ids.chunks(256) {
+            let rows = sqlx::query(
+                "SELECT id,content_hash,normalized_evidence
+                 FROM fact_version WHERE id = ANY($1) ORDER BY id",
+            )
+            .bind(chunk)
+            .fetch_all(&mut *tx)
+            .await?;
             for row in rows {
                 let id: Uuid = row.try_get("id")?;
                 let record: NormalizedRecord =
@@ -73,11 +79,15 @@ impl InputRepository for PgStore {
                     .into());
                 }
                 revisions.push(Revision { id, record });
-                cursor = id;
             }
         }
-        let rows=sqlx::query("SELECT b.* FROM dataset_batch d JOIN ingestion_batch b ON b.id=d.batch_id WHERE d.dataset_id=$1 ORDER BY b.id").bind(context.data_version).fetch_all(&mut *tx).await?;
-        let mut batches = Vec::new();
+        revisions.sort_by_key(|r| r.id);
+
+        let rows = sqlx::query("SELECT * FROM ingestion_batch WHERE id = ANY($1) ORDER BY id")
+            .bind(&batch_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut batches = Vec::with_capacity(rows.len());
         for row in rows {
             batches.push(BatchEvidence {
                 coverage_limitation: row.try_get("coverage_limitation")?,

@@ -10,7 +10,9 @@ use crate::{
     },
     domain::{
         history_request::HistoryRunRequest,
-        history_work::{HistoryCursor, HistoryPhase},
+        history_work::{
+            HistoryChildReceipt, HistoryChildRequest, HistoryCursor, HistoryPhase, HistoryWork,
+        },
         policy::content_hash,
         state_inputs::bounded_encoding,
     },
@@ -25,61 +27,55 @@ async fn day_result(
     day: usize,
 ) -> Result<HistoryDayResult> {
     let plan = store.history_day_plan(parent, day).await?;
-    let source_hash: String = sqlx::query_scalar(
-        "SELECT content_hash FROM theme_history_source WHERE job_id=$1 AND ordinal=$2",
+    let input = store.history_input(parent).await?;
+    let source_hash = content_hash(
+        input
+            .days
+            .get(day)
+            .ok_or_else(|| conflict("history_day_index"))?,
+    )?;
+    let rows = sqlx::query(
+        "SELECT w.step_key,w.content AS work_content,r.content AS receipt_content
+         FROM job_unit_receipt w
+         JOIN job_unit_receipt r
+           ON r.job_id=w.job_id AND r.unit_kind='history_result' AND r.step_key=w.step_key
+         WHERE w.job_id=$1 AND w.unit_kind='history_work'
+           AND (w.content->>'day_index')::int=$2
+         ORDER BY w.step_key",
     )
     .bind(parent)
     .bind(day as i32)
-    .fetch_one(&store.pool)
+    .fetch_all(&store.pool)
     .await?;
+
     let mut episode = None;
     let mut states = Vec::new();
     let mut outcomes = Vec::new();
-    let mut after = String::new();
-    let mut bytes = 0usize;
-    loop {
-        // Compact references have independent transfer preflight; a page never
-        // loads large frozen child requests or their price histories.
-        let sizes=sqlx::query("SELECT w.work_key,octet_length(history_child_reference(w,r)::text)::bigint AS bytes FROM theme_history_work w JOIN theme_history_child_result r USING(parent_id,work_key) WHERE w.parent_id=$1 AND w.day_index=$2 AND w.work_key>$3 ORDER BY w.work_key LIMIT 128")
-            .bind(parent).bind(day as i32).bind(&after).fetch_all(&store.pool).await?;
-        if sizes.is_empty() {
-            break;
-        }
-        let mut keys = Vec::with_capacity(sizes.len());
-        for size in sizes {
-            let row_bytes = usize::try_from(size.try_get::<i64, _>("bytes")?)
-                .map_err(|_| capacity("history_day_output_bytes"))?;
-            bytes = bytes
-                .checked_add(row_bytes)
-                .ok_or_else(|| capacity("history_day_output_bytes"))?;
-            if bytes > request.rules.maximum_day_output_bytes.saturating_mul(2) {
-                return Err(capacity("history_day_output_bytes").into());
-            }
-            keys.push(size.try_get::<String, _>("work_key")?);
-        }
-        let rows=sqlx::query("SELECT w.work_key,w.kind,history_child_reference(w,r) AS reference FROM theme_history_work w JOIN theme_history_child_result r USING(parent_id,work_key) WHERE w.parent_id=$1 AND w.work_key=ANY($2) ORDER BY w.work_key")
-            .bind(parent).bind(&keys).fetch_all(&store.pool).await?;
-        if rows.len() != keys.len() {
-            return Err(conflict("history_day_inventory").into());
-        }
-        for (row, key) in rows.into_iter().zip(keys) {
-            after = row.try_get("work_key")?;
-            if after != key {
-                return Err(conflict("history_day_inventory").into());
-            }
-            let kind: String = row.try_get("kind")?;
-            let reference: HistoryChildReference = typed(row.try_get("reference")?)?;
-            reference.validate(&kind, parent, day)?;
-            match kind.as_str() {
-                "theme_episodes" => {
-                    if episode.replace(reference).is_some() {
-                        return Err(conflict("history_episode_inventory").into());
-                    }
+    for row in rows {
+        let work: HistoryWork = typed(row.try_get("work_content")?)?;
+        let receipt: HistoryChildReceipt = typed(row.try_get("receipt_content")?)?;
+        let kind = work.child.kind();
+        let state_window = match &work.child {
+            HistoryChildRequest::State { plan, .. } => Some(plan.window.clone()),
+            _ => None,
+        };
+        let reference = HistoryChildReference {
+            work_key: work.work_key.clone(),
+            episode_id: work.child.episode_id().map(str::to_owned),
+            trigger_day: work.child.trigger_day(),
+            receipt,
+            state_window,
+        };
+        reference.validate(kind, parent, day)?;
+        match kind {
+            "theme_episodes" => {
+                if episode.replace(reference).is_some() {
+                    return Err(conflict("history_episode_inventory").into());
                 }
-                "theme_states" => states.push(reference),
-                "theme_outcomes" => outcomes.push(reference),
-                _ => return Err(conflict("history_day_kind").into()),
             }
+            "theme_states" => states.push(reference),
+            "theme_outcomes" => outcomes.push(reference),
+            _ => return Err(conflict("history_day_kind").into()),
         }
     }
     states.sort_by(|a, b| a.episode_id.cmp(&b.episode_id));
@@ -160,7 +156,15 @@ pub(crate) async fn next(
                     .await?;
             if let Some(last) = works.last() {
                 after.after_key = last.child.episode_id().map(str::to_owned);
-                after.trigger_count+=works.iter().filter(|work|matches!(&work.child,crate::domain::history_work::HistoryChildRequest::State{target,..} if target.candidate==Some(true))).count();
+                after.trigger_count += works
+                    .iter()
+                    .filter(|work| {
+                        matches!(
+                            &work.child,
+                            HistoryChildRequest::State { target, .. } if target.candidate == Some(true)
+                        )
+                    })
+                    .count();
             } else {
                 after.phase = HistoryPhase::Outcomes;
                 after.after_key = None;
@@ -181,7 +185,6 @@ pub(crate) async fn next(
     after.validate(&request)?;
     let mutation = HistoryMutation::Plan { works };
     bounded_encoding(&mutation, request.rules.maximum_metadata_bytes)?;
-    // Force an explicit, bounded representation before the lease transaction.
     content_hash(&mutation)?;
     Ok((after, mutation))
 }

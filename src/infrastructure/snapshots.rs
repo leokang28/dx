@@ -10,17 +10,32 @@ use uuid::Uuid;
 pub(crate) async fn insert(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
+    ordinal: i32,
+    generation: i64,
     snapshot: &Snapshot,
 ) -> Result<()> {
     snapshot.validate()?;
-    sqlx::query("INSERT INTO input_snapshot(run_id,as_of,content_hash,content) VALUES($1,$2,$3,$4) ON CONFLICT(run_id,as_of) DO NOTHING")
-        .bind(run_id).bind(snapshot.content.read_context.as_of).bind(&snapshot.content_hash).bind(serde_json::to_value(&snapshot.content).unwrap()).execute(&mut **tx).await?;
-    let hash: String =
-        sqlx::query_scalar("SELECT content_hash FROM input_snapshot WHERE run_id=$1 AND as_of=$2")
-            .bind(run_id)
-            .bind(snapshot.content.read_context.as_of)
-            .fetch_one(&mut **tx)
-            .await?;
+    sqlx::query(
+        "INSERT INTO job_unit_receipt(job_id,unit_kind,ordinal,generation,as_of,content_hash,content)
+         VALUES($1,'input_snapshot',$2,$3,$4,$5,$6)
+         ON CONFLICT(job_id,unit_kind,ordinal) DO NOTHING",
+    )
+    .bind(run_id)
+    .bind(ordinal)
+    .bind(generation)
+    .bind(snapshot.content.read_context.as_of)
+    .bind(&snapshot.content_hash)
+    .bind(serde_json::to_value(&snapshot.content).unwrap())
+    .execute(&mut **tx)
+    .await?;
+    let hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM job_unit_receipt
+         WHERE job_id=$1 AND unit_kind='input_snapshot' AND as_of=$2",
+    )
+    .bind(run_id)
+    .bind(snapshot.content.read_context.as_of)
+    .fetch_one(&mut **tx)
+    .await?;
     if hash != snapshot.content_hash {
         return Err(DomainError::new(
             "invariant_violation",
@@ -83,26 +98,29 @@ mod tests {
         let ctx = common::context(dataset.id, "2026-01-05T07:00:00Z");
         let first = build_snapshot(&store.load(ctx.clone()).await.unwrap()).unwrap();
         let mut tx = pool.begin().await.unwrap();
-        insert(&mut tx, job.id, &first).await.unwrap();
+        insert(&mut tx, job.id, 0, 1, &first).await.unwrap();
         tx.commit().await.unwrap();
         ingest_one(&store, common::news("1")).await.unwrap();
         let repeated = build_snapshot(&store.load(ctx).await.unwrap()).unwrap();
         assert_eq!(repeated.content_hash, first.content_hash);
         let mut tx = pool.begin().await.unwrap();
-        insert(&mut tx, job.id, &repeated).await.unwrap();
+        insert(&mut tx, job.id, 0, 1, &repeated).await.unwrap();
         tx.commit().await.unwrap();
         let mut bad = first.content.clone();
         bad.selected_revision_ids.push(Uuid::new_v4());
         let bad = Snapshot::new(bad).unwrap();
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
-            insert(&mut tx, job.id, &bad).await.unwrap_err().code(),
+            insert(&mut tx, job.id, 0, 1, &bad)
+                .await
+                .unwrap_err()
+                .code(),
             "invariant_violation"
         );
         tx.rollback().await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, String>(
-                "SELECT content_hash FROM input_snapshot WHERE run_id=$1"
+                "SELECT content_hash FROM job_unit_receipt WHERE job_id=$1 AND unit_kind='input_snapshot'"
             )
             .bind(job.id)
             .fetch_one(&pool)
@@ -111,7 +129,7 @@ mod tests {
             first.content_hash
         );
         assert!(
-            sqlx::query("DELETE FROM input_snapshot")
+            sqlx::query("DELETE FROM job_unit_receipt")
                 .execute(&pool)
                 .await
                 .is_err()

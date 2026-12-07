@@ -36,7 +36,10 @@ async fn numeric_round_trip_and_invalid_bars(pool: PgPool) {
     let store = PgStore::for_fixtures(pool.clone());
     let result = ingest_one(&store, bar()).await.unwrap();
     let values: (String, String, String) = sqlx::query_as(
-        "SELECT open::text,volume::text,amount::text FROM market_bar_version WHERE revision_id=$1",
+        "SELECT normalized_evidence#>>'{payload,open}',
+                normalized_evidence#>>'{payload,volume}',
+                normalized_evidence#>>'{payload,amount}'
+         FROM fact_version WHERE id=$1",
     )
     .bind(result.revision_id)
     .fetch_one(&pool)
@@ -72,12 +75,6 @@ async fn numeric_round_trip_and_invalid_bars(pool: PgPool) {
         "0.00000000001",
         "10000000000000000000000000000",
     ] {
-        assert!(
-            !sqlx::query_scalar::<_, bool>("SELECT exact_m0($1::text::numeric)")
-                .bind(invalid)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-        );
+        assert!(Exact::parse(invalid).is_err(), "{invalid}");
     }
 }

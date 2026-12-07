@@ -97,7 +97,6 @@ async fn snapshots(
             || snapshot.context.source_run_id != row.try_get::<Uuid, _>("source_run_id")?
             || snapshot.context.chain_id != run.context.chain_id
             || snapshot.context.policy_hash != run.context.policy_hash
-            || snapshot.context.build_fingerprint != run.context.build_fingerprint
             || snapshot.context.as_of > request.as_of
         {
             return Err(conflict("episode_page_snapshot").into());
@@ -211,27 +210,52 @@ async fn absences(
         None => "",
         _ => return Err(conflict("episode_cursor_key").into()),
     };
-    // New observations are frontier rows too; only older snapshots are absences.
-    // Run coverage is already loaded once; extracting it from the large frozen
-    // input per candidate would repeatedly decompress the same JSON document.
-    let mut rows = sqlx::query("WITH absent AS (SELECT episode_id,snapshot_run_id,snapshot_id,missing_sessions,unknown_sessions,content_hash,false AS expired FROM episode_frontier WHERE run_id=$1 AND snapshot_run_id<>$1 UNION ALL SELECT episode_id,snapshot_run_id,snapshot_id,missing_sessions,unknown_sessions,content_hash,true AS expired FROM episode_expiry WHERE run_id=$1) SELECT a.*,s.episode_id AS snapshot_episode_id,s.origin,p.sequence FROM absent a JOIN episode_snapshot s ON s.run_id=a.snapshot_run_id AND s.snapshot_id=a.snapshot_id JOIN episode_run p ON p.id=a.snapshot_run_id JOIN episode_run r ON r.id=$1 WHERE r.sealed AND p.sealed AND p.chain_id=r.chain_id AND p.sequence<r.sequence AND a.episode_id COLLATE \"C\">$2 COLLATE \"C\" ORDER BY a.episode_id COLLATE \"C\" LIMIT $3")
-        .bind(run.id).bind(after).bind((request.limit + 1) as i64).fetch_all(&mut **tx).await?;
-    let more = rows.len() > request.limit;
-    rows.truncate(request.limit);
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let origin: ThemeOrigin = decode(row.try_get("origin")?)?;
+    let row = sqlx::query("SELECT frontier,expiries FROM episode_run WHERE id=$1 AND sealed")
+        .bind(run.id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let frontier_rows: Vec<super::episode_runs::StoredFrontierRow> =
+        decode(row.try_get("frontier")?)?;
+    let expiry_rows: Vec<super::episode_runs::StoredFrontierRow> =
+        decode(row.try_get("expiries")?)?;
+    let mut combined: Vec<(super::episode_runs::StoredFrontierRow, bool)> = frontier_rows
+        .into_iter()
+        .filter(|f| f.snapshot_run_id != run.id)
+        .map(|f| (f, false))
+        .chain(expiry_rows.into_iter().map(|e| (e, true)))
+        .filter(|(f, _)| f.episode_id.as_str() > after)
+        .collect();
+    combined.sort_by(|a, b| a.0.episode_id.cmp(&b.0.episode_id));
+    let more = combined.len() > request.limit;
+    combined.truncate(request.limit);
+    let mut items = Vec::with_capacity(combined.len());
+    for (entry, expired) in combined {
+        let snap_row = sqlx::query(
+            "SELECT s.episode_id AS snapshot_episode_id,s.origin,p.sequence
+             FROM episode_snapshot s
+             JOIN episode_run p ON p.id=s.run_id
+             WHERE s.run_id=$1 AND s.snapshot_id=$2 AND p.sealed
+               AND p.chain_id=$3 AND p.sequence<$4",
+        )
+        .bind(entry.snapshot_run_id)
+        .bind(&entry.snapshot_id)
+        .bind(&run.context.chain_id)
+        .bind(run.context.sequence as i32)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| conflict("episode_page_absence"))?;
+        let origin: ThemeOrigin = decode(snap_row.try_get("origin")?)?;
         origin.validate()?;
         let absence = EpisodeAbsence {
-            episode_id: row.try_get("episode_id")?,
-            last_snapshot_id: row.try_get("snapshot_id")?,
-            missing_sessions: unsigned(row.try_get("missing_sessions")?)?,
-            unknown_sessions: unsigned(row.try_get("unknown_sessions")?)?,
+            episode_id: entry.episode_id,
+            last_snapshot_id: entry.snapshot_id,
+            missing_sessions: entry.missing_sessions,
+            unknown_sessions: entry.unknown_sessions,
             coverage: run.coverage.for_origin(&origin),
-            continuation_expired: row.try_get("expired")?,
+            continuation_expired: expired,
         };
-        let snapshot_sequence = unsigned(row.try_get("sequence")?)?;
-        if absence.episode_id != row.try_get::<String, _>("snapshot_episode_id")?
+        let snapshot_sequence = unsigned(snap_row.try_get("sequence")?)?;
+        if absence.episode_id != snap_row.try_get::<String, _>("snapshot_episode_id")?
             || run
                 .context
                 .sequence
@@ -245,7 +269,7 @@ async fn absences(
                 &absence.last_snapshot_id,
                 absence.missing_sessions,
                 absence.unknown_sessions,
-            ))? != row.try_get::<String, _>("content_hash")?
+            ))? != entry.content_hash
         {
             return Err(conflict("episode_page_absence").into());
         }
@@ -335,8 +359,8 @@ mod tests {
                  expected_frontier integer NOT NULL DEFAULT 0,
                  expected_expiries integer NOT NULL DEFAULT 0
              );
-             CREATE TABLE synthetic_episode_query.episode_intent (
-                 job_id uuid PRIMARY KEY, frozen_input jsonb NOT NULL
+             CREATE TABLE synthetic_episode_query.job (
+                 id uuid PRIMARY KEY, request_payload jsonb NOT NULL
              );
              CREATE TABLE synthetic_episode_query.episode_snapshot (
                  run_id uuid NOT NULL, snapshot_id text NOT NULL, episode_id text NOT NULL,
@@ -397,11 +421,13 @@ mod tests {
         .await
         .unwrap();
         for sequence in [last, last + 1] {
-            sqlx::query("INSERT INTO episode_intent(job_id,frozen_input) VALUES($1,$2)")
+            sqlx::query("INSERT INTO job(id,request_payload) VALUES($1,$2)")
                 .bind(id(sequence))
                 .bind(serde_json::json!({
-                    "context": context(sequence),
-                    "coverage": {"news":"complete","market":"complete","business":"unavailable"}
+                    "frozen_input": {
+                        "context": context(sequence),
+                        "coverage": {"news":"complete","market":"complete","business":"unavailable"}
+                    }
                 }))
                 .execute(&query_pool)
                 .await

@@ -12,21 +12,23 @@ async fn corrections_and_retraction_keep_original_body(pool: PgPool) {
     retract.operation = Operation::Retract;
     retract.retraction_reason = Some("TEST.retraction evidence".into());
     ingest_one(&store, retract).await.unwrap();
-    let body: String = sqlx::query_scalar("SELECT body FROM news_version WHERE revision_id=$1")
-        .bind(original.revision_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let body: String = sqlx::query_scalar(
+        "SELECT normalized_evidence#>>'{payload,body}' FROM fact_version WHERE id=$1",
+    )
+    .bind(original.revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(body, "body 1");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM news_version")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fact_version WHERE fact_kind='news'")
             .fetch_one(&pool)
             .await
             .unwrap(),
         3
     );
     assert!(
-        sqlx::query("UPDATE news_version SET body='changed'")
+        sqlx::query("UPDATE fact_version SET raw_payload='changed'")
             .execute(&pool)
             .await
             .is_err()

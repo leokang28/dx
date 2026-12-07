@@ -20,16 +20,18 @@ pub(crate) async fn freeze<T: Serialize>(
     kind: &str,
     policy: &Frozen<T>,
 ) -> Result<()> {
-    let content = serde_json::to_value(&policy.content)
-        .map_err(|_| DomainError::invalid("policy", "serialization failed"))?;
-    sqlx::query("INSERT INTO frozen_policy(kind,version,content_hash,content) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING").bind(kind).bind(&policy.version).bind(&policy.hash).bind(content).execute(&mut **tx).await?;
-    let hash: String =
-        sqlx::query_scalar("SELECT content_hash FROM frozen_policy WHERE kind=$1 AND version=$2")
-            .bind(kind)
-            .bind(&policy.version)
-            .fetch_one(&mut **tx)
-            .await?;
-    if hash != policy.hash {
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT policies->$1->>'hash' FROM dataset_manifest
+         WHERE policies->$1->>'version' = $2 LIMIT 1",
+    )
+    .bind(kind)
+    .bind(&policy.version)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    if let Some(hash) = existing
+        && hash != policy.hash
+    {
         return Err(DomainError::new(
             "context_conflict",
             "policy.version",
@@ -39,6 +41,7 @@ pub(crate) async fn freeze<T: Serialize>(
     }
     Ok(())
 }
+
 impl DatasetRepository for PgStore {
     async fn seal(&self, request: SealRequest) -> Result<Dataset> {
         request.policies.validate()?;
@@ -68,8 +71,22 @@ impl DatasetRepository for PgStore {
         } else {
             "source"
         };
-        let missing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_fact_version s WHERE source=ANY($1) AND provenance_kind=$2 AND NOT EXISTS(SELECT 1 FROM fact_revision r WHERE r.source_version_id=s.id AND r.parser_version=($3::jsonb->>s.source)))")
-            .bind(&sources).bind(provenance).bind(&parsers).fetch_one(&mut *tx).await?;
+        let missing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM fact_version s
+                WHERE s.source = ANY($1) AND s.provenance_kind = $2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM fact_version r
+                      WHERE r.source_version_id = s.source_version_id
+                        AND r.parser_version = ($3::jsonb->>s.source)
+                  )
+            )",
+        )
+        .bind(&sources)
+        .bind(provenance)
+        .bind(&parsers)
+        .fetch_one(&mut *tx)
+        .await?;
         if missing {
             return Err(DomainError::new(
                 "incomplete_version_chain",
@@ -78,15 +95,40 @@ impl DatasetRepository for PgStore {
             )
             .into());
         }
-        let rows=sqlx::query("SELECT r.id,r.content_hash,octet_length(r.normalized_evidence::text) AS bytes FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE s.source=ANY($1) AND s.provenance_kind=$2 AND r.parser_version=($3::jsonb->>s.source) ORDER BY r.id LIMIT 10001")
-            .bind(&sources).bind(provenance).bind(&parsers).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT id, content_hash, octet_length(normalized_evidence::text) AS bytes,
+                    fact_kind, normalized_evidence
+             FROM fact_version
+             WHERE source = ANY($1) AND provenance_kind = $2
+               AND parser_version = ($3::jsonb->>source)
+             ORDER BY id LIMIT 10001",
+        )
+        .bind(&sources)
+        .bind(provenance)
+        .bind(&parsers)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut members = Vec::new();
         let mut bytes = 0_i64;
+        let mut calendar_ids = BTreeSet::new();
+        let mut relation_evidence_refs = Vec::new();
         for row in rows {
-            members.push((
-                row.try_get::<Uuid, _>("id")?,
-                row.try_get::<String, _>("content_hash")?,
-            ));
+            let id: Uuid = row.try_get("id")?;
+            let hash: String = row.try_get("content_hash")?;
+            let kind: String = row.try_get("fact_kind")?;
+            if kind == "calendar" {
+                calendar_ids.insert(id);
+            } else if kind == "security_relation" {
+                let ev: serde_json::Value = row.try_get("normalized_evidence")?;
+                if let Some(ev_id) = ev
+                    .pointer("/fact/evidence_revision_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    relation_evidence_refs.push(ev_id);
+                }
+            }
+            members.push((id, hash));
             bytes += i64::from(row.try_get::<i32, _>("bytes")?);
         }
         if members.len() > 10000 || bytes > 32 * 1024 * 1024 {
@@ -98,9 +140,10 @@ impl DatasetRepository for PgStore {
             .into());
         }
         let ids: BTreeSet<Uuid> = members.iter().map(|(id, _)| *id).collect();
-        let missing_evidence:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM security_relation_version WHERE revision_id=ANY($1) AND evidence_revision_id IS NOT NULL AND NOT(evidence_revision_id=ANY($1)))")
-            .bind(ids.iter().copied().collect::<Vec<_>>()).fetch_one(&mut *tx).await?;
-        if missing_evidence {
+        if relation_evidence_refs
+            .iter()
+            .any(|ev_id| !ids.contains(ev_id))
+        {
             return Err(DomainError::new(
                 "incomplete_version_chain",
                 "evidence_revision_id",
@@ -120,9 +163,7 @@ impl DatasetRepository for PgStore {
             )
             .into());
         }
-        let calendar_ids:Vec<Uuid>=sqlx::query_scalar("SELECT r.id FROM fact_revision r JOIN source_fact_version s ON s.id=r.source_version_id WHERE r.id=ANY($1) AND s.fact_kind='calendar'")
-            .bind(ids.iter().copied().collect::<Vec<_>>()).fetch_all(&mut *tx).await?;
-        if request.policies.calendar.content.revision_ids != calendar_ids.into_iter().collect() {
+        if request.policies.calendar.content.revision_ids != calendar_ids {
             return Err(DomainError::new(
                 "incomplete_version_chain",
                 "calendar",
@@ -145,7 +186,7 @@ impl DatasetRepository for PgStore {
             .into());
         }
         let batch_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM ingestion_batch WHERE source=ANY($1) ORDER BY id LIMIT 10001",
+            "SELECT id FROM ingestion_batch WHERE source = ANY($1) ORDER BY id LIMIT 10001",
         )
         .bind(&sources)
         .fetch_all(&mut *tx)
@@ -158,7 +199,13 @@ impl DatasetRepository for PgStore {
             )
             .into());
         }
-        let scope = serde_json::json!({"sources":sources,"provenance":provenance,"membership_rule":"all_committed_versions_for_selected_parsers","capture_complete":true,"source_completeness":"not_implied"});
+        let scope = serde_json::json!({
+            "sources": sources,
+            "provenance": provenance,
+            "membership_rule": "all_committed_versions_for_selected_parsers",
+            "capture_complete": true,
+            "source_completeness": "not_implied"
+        });
         let hash = content_hash(&(&request.policies, &scope, &members, &batch_ids))?;
         freeze(&mut tx, "availability", &request.policies.availability).await?;
         freeze(&mut tx, "selection", &request.policies.selection).await?;
@@ -168,23 +215,21 @@ impl DatasetRepository for PgStore {
             freeze(&mut tx, "quality", q).await?;
         }
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO dataset_manifest(id,content_hash,policies,capture_scope,member_count) VALUES($1,$2,$3,$4,$5)").bind(id).bind(&hash).bind(serde_json::to_value(&request.policies).unwrap()).bind(&scope).bind(ids.len() as i32).execute(&mut *tx).await?;
+        let member_vec: Vec<Uuid> = ids.iter().copied().collect();
         sqlx::query(
-            "INSERT INTO dataset_member(dataset_id,revision_id) SELECT $1,unnest($2::uuid[])",
+            "INSERT INTO dataset_manifest(
+                id,provenance_kind,policies,capture_scope,member_ids,batch_ids,content_hash,sealed
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,true)",
         )
         .bind(id)
-        .bind(ids.iter().copied().collect::<Vec<_>>())
+        .bind(provenance)
+        .bind(serde_json::to_value(&request.policies).unwrap())
+        .bind(&scope)
+        .bind(&member_vec)
+        .bind(&batch_ids)
+        .bind(&hash)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("INSERT INTO dataset_batch(dataset_id,batch_id) SELECT $1,unnest($2::uuid[])")
-            .bind(id)
-            .bind(batch_ids)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE dataset_manifest SET sealed=true WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
         tx.commit().await?;
         Ok(Dataset {
             id,
@@ -195,7 +240,14 @@ impl DatasetRepository for PgStore {
         })
     }
     async fn dataset(&self, id: Uuid) -> Result<Dataset> {
-        let row=sqlx::query("SELECT content_hash,policies,capture_scope,member_count FROM dataset_manifest WHERE id=$1 AND sealed").bind(id).fetch_optional(&self.pool).await?.ok_or(AppError::NotFound)?;
+        let row = sqlx::query(
+            "SELECT content_hash,policies,capture_scope,cardinality(member_ids)::int AS member_count
+             FROM dataset_manifest WHERE id=$1 AND sealed",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
         Ok(Dataset {
             id,
             content_hash: row.try_get("content_hash")?,

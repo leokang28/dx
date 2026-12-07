@@ -97,6 +97,7 @@ pub fn resilience(
     let mut relative_shocks = Vec::new();
     let mut relative_repairs = Vec::new();
     let mut t = 0;
+    let mut expired_at_shock = false;
     while t < w.dates.len() {
         if peers[t] > number(&rules.shock_cutoff)? {
             t += 1;
@@ -104,8 +105,11 @@ pub fn resilience(
         }
         if !active(input, row, w.dates[t], true)? {
             evidence.reason("prior_core_expired_at_shock");
-            return Ok(evidence);
+            expired_at_shock = true;
+            t += 1;
+            continue;
         }
+        let mut peer_expired = false;
         for code in &peer_ids {
             let peer = input
                 .members
@@ -114,8 +118,14 @@ pub fn resilience(
                 .expect("validated reference");
             if !active(input, peer, w.dates[t], false)? {
                 evidence.reason("formal_peer_expired_at_shock");
-                return Ok(evidence);
+                peer_expired = true;
+                break;
             }
+        }
+        if peer_expired {
+            expired_at_shock = true;
+            t += 1;
+            continue;
         }
         let end = t + rules.repair_sessions;
         if end >= w.dates.len() {
@@ -169,17 +179,21 @@ pub fn resilience(
     }
     evidence.sample_count = events.len();
     let (shock_mean, repair_mean) = if events.is_empty() {
-        evidence.status = if pending_dates.is_empty() {
-            "not_applicable"
+        if expired_at_shock {
+            evidence.status = "unknown".into();
         } else {
-            "waiting_window"
+            evidence.status = if pending_dates.is_empty() {
+                "not_applicable"
+            } else {
+                "waiting_window"
+            }
+            .into();
+            evidence.reason(if pending_dates.is_empty() {
+                "no_registered_negative_shock"
+            } else {
+                "repair_window_not_finished"
+            });
         }
-        .into();
-        evidence.reason(if pending_dates.is_empty() {
-            "no_registered_negative_shock"
-        } else {
-            "repair_window_not_finished"
-        });
         (None, None)
     } else {
         let s = mean(&relative_shocks)?;
@@ -280,6 +294,30 @@ mod tests {
             resilience(&input, &input.members[0], &w).unwrap().reasons,
             ["prior_core_expired_at_shock"]
         );
+        // If expiry occurs only before a later shock, earlier completed shock events survive.
+        for row in &mut input.members {
+            let p = &mut row.evaluation_feature.as_mut().unwrap().residuals;
+            p[10].residual = Some("-0.03".into());
+        }
+        if let ConfirmationBasis::CoreBusiness { validity, .. } =
+            &mut input.members[0].frozen.prior.as_mut().unwrap().active[0].basis
+        {
+            validity.valid_to = Some(close(w.dates[9]));
+        }
+        refresh(&mut input);
+        let w = input.validate(&r).unwrap();
+        let preserved = resilience(&input, &input.members[0], &w).unwrap();
+        assert_eq!(preserved.status, "candidate");
+        assert!(
+            preserved
+                .reasons
+                .iter()
+                .any(|r| r == "prior_core_expired_at_shock")
+        );
+        let RoleDetails::Resilience { events, .. } = preserved.details else {
+            panic!("details")
+        };
+        assert_eq!(events.len(), 1);
     }
     #[test]
     fn unfinished_shock_and_missing_fixed_peer_never_create_repair_evidence() {

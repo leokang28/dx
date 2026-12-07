@@ -79,6 +79,7 @@ pub(crate) struct MemberStateInputs<'a> {
     pub calendar: &'a CalendarSnapshot,
 }
 
+#[cfg(test)]
 pub(crate) fn derive_members_recorded(
     request: &MemberRunRequest,
     build: &str,

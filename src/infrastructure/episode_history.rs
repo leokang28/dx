@@ -139,8 +139,20 @@ pub(crate) async fn freeze_input(
     let ids = ancestors(store, request.previous_run_id).await?;
     let mut bytes = 0;
     let previous = if let Some(id) = request.previous_run_id {
-        let row = sqlx::query("SELECT i.frozen_input->'context' AS context,r.content_hash,c.payload->'calendar' AS calendar FROM episode_run r JOIN episode_intent i ON i.job_id=r.id JOIN theme_evidence_run t ON t.id=r.source_run_id JOIN candidate_report_intent c ON c.job_id=t.report_id WHERE r.id=$1 AND r.sealed")
-            .bind(id).fetch_optional(&store.pool).await?.ok_or(AppError::NotFound)?;
+        let row = sqlx::query(
+            "SELECT j.request_payload#>'{frozen_input,context}' AS context,
+                    r.content_hash,
+                    cj.request_payload->'calendar' AS calendar
+             FROM episode_run r
+             JOIN job j ON j.id=r.id
+             JOIN theme_evidence_run t ON t.id=r.source_run_id
+             JOIN job cj ON cj.id=t.report_id
+             WHERE r.id=$1 AND r.sealed",
+        )
+        .bind(id)
+        .fetch_optional(&store.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
         Some((
             decode::<EpisodeContext>(row.try_get("context")?, &mut bytes)?,
             row.try_get::<String, _>("content_hash")?,
@@ -190,127 +202,199 @@ pub(crate) async fn freeze_input(
     sqlx::query("SET LOCAL statement_timeout='5s'")
         .execute(&mut *tx)
         .await?;
-    let mut after = String::new();
-    let mut selected_count = 0;
-    // An explicitly empty frozen selection must not discover late relations.
-    while relation_hashes.is_none_or(|selected| selected_count < selected.len()) {
-        let rows = sqlx::query("SELECT e.*,a.first_read_at FROM event_relation e JOIN article_evidence a ON a.id=e.evidence_id WHERE (e.from_event=ANY($1) OR e.to_event=ANY($1)) AND e.known_at<=$2 AND e.effective_at<=$2 AND a.published_at<=$2 AND e.content_hash>$3 AND ($4::text[] IS NULL OR e.content_hash=ANY($4)) ORDER BY e.content_hash LIMIT 128")
-            .bind(&events).bind(input.context.as_of).bind(&after).bind(relation_hashes).fetch_all(&mut *tx).await?;
-        if rows.is_empty() {
-            break;
-        }
-        if input.event_relations.len() + rows.len() > input.rules.max_event_relations {
-            return Err(capacity("episode_event_relations").into());
-        }
-        for row in rows {
-            let relation = EventRelationRequest {
-                from_event: row.try_get("from_event")?,
-                to_event: row.try_get("to_event")?,
-                kind: row.try_get("kind")?,
-                evidence_id: row.try_get("evidence_id")?,
-                effective_at: row.try_get("effective_at")?,
-                known_at: row.try_get("known_at")?,
-                reason: row.try_get("reason")?,
-            };
-            after = row.try_get("content_hash")?;
-            if let Some(selected) = relation_hashes {
-                if selected.get(selected_count) != Some(&after) {
-                    return Err(conflict("episode_relation_selection").into());
-                }
-                selected_count += 1;
-            }
-            if content_hash(&relation)? != after
-                || relation.known_at
-                    < row.try_get::<chrono::DateTime<chrono::Utc>, _>("first_read_at")?
+    let event_set: BTreeSet<&str> = events.iter().map(String::as_str).collect();
+    let rel_values: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT relations FROM news_event WHERE jsonb_array_length(relations) > 0",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut candidate_rels = Vec::new();
+    for val in rel_values {
+        for rel in decode::<Vec<super::news_discovery::StoredRelation>>(val, &mut bytes)? {
+            if (event_set.contains(rel.from_event.as_str())
+                || event_set.contains(rel.to_event.as_str()))
+                && rel.known_at <= input.context.as_of
+                && rel.effective_at <= input.context.as_of
             {
-                return Err(conflict("episode_relation_hash_or_time").into());
+                if let Some(selected) = relation_hashes
+                    && !selected.binary_search(&rel.content_hash).is_ok()
+                {
+                    continue;
+                }
+                candidate_rels.push(rel);
             }
-            input.event_relations.push(EpisodeEventRelation {
-                relation,
-                provenance: Provenance::Source,
-            });
-            bytes += serde_json::to_vec(input.event_relations.last().expect("appended relation"))
-                .map_err(|_| conflict("episode_relation"))?
-                .len();
-            if bytes > input.rules.max_input_bytes {
-                return Err(capacity("episode_input_bytes").into());
+        }
+    }
+    candidate_rels.sort_by(|a, b| a.content_hash.cmp(&b.content_hash));
+    candidate_rels.dedup_by(|a, b| a.content_hash == b.content_hash);
+    if candidate_rels.len() > input.rules.max_event_relations {
+        return Err(capacity("episode_event_relations").into());
+    }
+    let mut selected_count = 0;
+    for rel in candidate_rels {
+        let ev_row =
+            sqlx::query("SELECT published_at,first_read_at FROM article_evidence WHERE id=$1")
+                .bind(rel.evidence_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(ev_row) = ev_row else {
+            continue;
+        };
+        let pub_at: chrono::DateTime<chrono::Utc> = ev_row.try_get("published_at")?;
+        let first_read: chrono::DateTime<chrono::Utc> = ev_row.try_get("first_read_at")?;
+        if pub_at > input.context.as_of {
+            continue;
+        }
+        let relation = EventRelationRequest {
+            from_event: rel.from_event,
+            to_event: rel.to_event,
+            kind: rel.kind,
+            evidence_id: rel.evidence_id,
+            effective_at: rel.effective_at,
+            known_at: rel.known_at,
+            reason: rel.reason,
+        };
+        if let Some(selected) = relation_hashes {
+            if selected.get(selected_count) != Some(&rel.content_hash) {
+                return Err(conflict("episode_relation_selection").into());
             }
+            selected_count += 1;
+        }
+        if content_hash(&relation)? != rel.content_hash || relation.known_at < first_read {
+            return Err(conflict("episode_relation_hash_or_time").into());
+        }
+        input.event_relations.push(EpisodeEventRelation {
+            relation,
+            provenance: Provenance::Source,
+        });
+        bytes += serde_json::to_vec(input.event_relations.last().expect("appended relation"))
+            .map_err(|_| conflict("episode_relation"))?
+            .len();
+        if bytes > input.rules.max_input_bytes {
+            return Err(capacity("episode_input_bytes").into());
         }
     }
     if relation_hashes.is_some_and(|selected| selected_count != selected.len()) {
         return Err(conflict("episode_relation_selection").into());
     }
     if let Some(previous_id) = request.previous_run_id {
-        let mut after = String::new();
-        loop {
-            let rows = sqlx::query("SELECT f.episode_id,f.missing_sessions,f.unknown_sessions,s.run_id AS snapshot_run_id,s.snapshot_id,octet_length(s.content::text)::bigint AS snapshot_bytes FROM episode_frontier f JOIN episode_snapshot s ON s.run_id=f.snapshot_run_id AND s.snapshot_id=f.snapshot_id WHERE f.run_id=$1 AND f.episode_id>$2 ORDER BY f.episode_id LIMIT 128")
-                .bind(previous_id).bind(&after).fetch_all(&mut *tx).await?;
-            if rows.is_empty() {
-                break;
-            }
-            if input.previous.len() + rows.len() > input.rules.max_previous {
-                return Err(capacity("episode_previous").into());
+        let frontier_val: serde_json::Value =
+            sqlx::query_scalar("SELECT frontier FROM episode_run WHERE id=$1")
+                .bind(previous_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let mut frontier_rows: Vec<super::episode_runs::StoredFrontierRow> =
+            decode(frontier_val, &mut bytes)?;
+        frontier_rows.sort_by(|a, b| a.episode_id.cmp(&b.episode_id));
+        if frontier_rows.len() > input.rules.max_previous {
+            return Err(capacity("episode_previous").into());
+        }
+        for page in frontier_rows.chunks(128) {
+            let run_ids: Vec<Uuid> = page.iter().map(|f| f.snapshot_run_id).collect();
+            let snap_ids: Vec<String> = page.iter().map(|f| f.snapshot_id.clone()).collect();
+            let rows = sqlx::query(
+                "SELECT s.run_id AS snapshot_run_id,s.snapshot_id,octet_length(s.content::text)::bigint AS snapshot_bytes
+                 FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY AS p(run_id,snapshot_id,ord)
+                 JOIN episode_snapshot s USING(run_id,snapshot_id) ORDER BY p.ord",
+            )
+            .bind(&run_ids)
+            .bind(&snap_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            if rows.len() != page.len() {
+                return Err(conflict("episode_previous_hash").into());
             }
             let snapshots = load_snapshot_page(&mut tx, &rows, &mut bytes).await?;
-            for (row, snapshot) in rows.into_iter().zip(snapshots) {
-                after = row.try_get("episode_id")?;
-                if snapshot.episode_id != after {
+            for (f, snapshot) in page.iter().zip(snapshots) {
+                if snapshot.episode_id != f.episode_id {
                     return Err(conflict("episode_previous_hash").into());
                 }
                 input.previous.push(EpisodePrior {
                     snapshot,
-                    missing_sessions: row.try_get::<i32, _>("missing_sessions")? as u32,
-                    unknown_sessions: row.try_get::<i32, _>("unknown_sessions")? as u32,
+                    missing_sessions: f.missing_sessions,
+                    unknown_sessions: f.unknown_sessions,
                 });
             }
         }
-        // Prefix counts make an expired parent's later missing/unknown counts exact
-        // without copying every expired episode into each subsequent daily frontier.
-        let rows = sqlx::query("SELECT r.sequence,i.frozen_input->'coverage' AS coverage FROM episode_run r JOIN episode_intent i ON i.job_id=r.id WHERE r.id=ANY($1) ORDER BY r.sequence")
-            .bind(&ids).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query(
+            "SELECT r.sequence,r.expiries,j.request_payload#>'{frozen_input,coverage}' AS coverage
+             FROM episode_run r JOIN job j ON j.id=r.id WHERE r.id=ANY($1) ORDER BY r.sequence",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut totals = [0u32; 3];
         let mut prefixes = BTreeMap::new();
+        let mut all_expiries: Vec<(u32, super::episode_runs::StoredFrontierRow)> = Vec::new();
         for row in rows {
+            let seq = row.try_get::<i32, _>("sequence")? as u32;
             let c: EpisodeCoverage = decode(row.try_get("coverage")?, &mut bytes)?;
             for (i, status) in [c.news, c.market, c.business].iter().enumerate() {
                 totals[i] += u32::from(*status == EpisodeCoverageStatus::Complete);
             }
-            prefixes.insert(row.try_get::<i32, _>("sequence")? as u32, totals);
+            prefixes.insert(seq, totals);
+            let exps: Vec<super::episode_runs::StoredFrontierRow> =
+                decode(row.try_get("expiries")?, &mut bytes)?;
+            for e in exps {
+                all_expiries.push((seq, e));
+            }
         }
-        let themes = input
+        let themes: BTreeSet<String> = input
             .observations
             .iter()
             .map(|o| o.theme_id())
-            .collect::<crate::domain::error::Result<Vec<_>>>()?;
-        let members = input
+            .collect::<crate::domain::error::Result<_>>()?;
+        let members: BTreeSet<String> = input
             .observations
             .iter()
             .flat_map(|o| o.members.iter().cloned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let related = input
+            .collect();
+        let related: BTreeSet<String> = input
             .event_relations
             .iter()
             .flat_map(|r| [&r.relation.from_event, &r.relation.to_event])
             .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut after = String::new();
-        loop {
-            let rows = sqlx::query("SELECT e.episode_id,e.missing_sessions,e.unknown_sessions,r.sequence,s.run_id AS snapshot_run_id,s.snapshot_id,octet_length(s.content::text)::bigint AS snapshot_bytes FROM episode_expiry e JOIN episode_run r ON r.id=e.run_id JOIN episode_snapshot s ON s.run_id=e.snapshot_run_id AND s.snapshot_id=e.snapshot_id WHERE e.run_id=ANY($1) AND e.episode_id>$2 AND (s.theme_id=ANY($3) OR s.members && $4 OR s.origin->>'event_id'=ANY($5)) ORDER BY e.episode_id LIMIT 128")
-                .bind(&ids).bind(&after).bind(&themes).bind(&members).bind(&related).fetch_all(&mut *tx).await?;
-            if rows.is_empty() {
-                break;
+            .collect();
+        all_expiries.sort_by(|a, b| a.1.episode_id.cmp(&b.1.episode_id));
+        for page in all_expiries.chunks(128) {
+            let run_ids: Vec<Uuid> = page.iter().map(|(_, e)| e.snapshot_run_id).collect();
+            let snap_ids: Vec<String> = page.iter().map(|(_, e)| e.snapshot_id.clone()).collect();
+            let meta_rows = sqlx::query(
+                "SELECT s.run_id AS snapshot_run_id,s.snapshot_id,s.theme_id,s.members,
+                        s.origin->>'event_id' AS event_id,octet_length(s.content::text)::bigint AS snapshot_bytes
+                 FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY AS p(run_id,snapshot_id,ord)
+                 JOIN episode_snapshot s USING(run_id,snapshot_id) ORDER BY p.ord",
+            )
+            .bind(&run_ids)
+            .bind(&snap_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut matching_indices = Vec::new();
+            let mut matching_rows = Vec::new();
+            for (idx, r) in meta_rows.into_iter().enumerate() {
+                let theme_id: String = r.try_get("theme_id")?;
+                let snap_members: Vec<String> = r.try_get("members")?;
+                let ev_id: Option<String> = r.try_get("event_id")?;
+                let hit = themes.contains(&theme_id)
+                    || snap_members.iter().any(|m| members.contains(m))
+                    || ev_id.as_deref().is_some_and(|e| related.contains(e));
+                if hit {
+                    matching_indices.push(idx);
+                    matching_rows.push(r);
+                }
             }
-            if input.restart_candidates.len() + rows.len() > input.rules.max_restart_candidates {
+            if matching_rows.is_empty() {
+                continue;
+            }
+            if input.restart_candidates.len() + matching_rows.len()
+                > input.rules.max_restart_candidates
+            {
                 return Err(capacity("episode_restart_candidates").into());
             }
-            let snapshots = load_snapshot_page(&mut tx, &rows, &mut bytes).await?;
-            for (row, snapshot) in rows.into_iter().zip(snapshots) {
-                after = row.try_get("episode_id")?;
-                if snapshot.episode_id != after {
+            let snapshots = load_snapshot_page(&mut tx, &matching_rows, &mut bytes).await?;
+            for (idx, snapshot) in matching_indices.into_iter().zip(snapshots) {
+                let (sequence, e) = &page[idx];
+                if snapshot.episode_id != e.episode_id {
                     return Err(conflict("episode_restart_hash").into());
                 }
                 let kind = match snapshot.observation.origin {
@@ -318,10 +402,9 @@ pub(crate) async fn freeze_input(
                     ThemeOrigin::MarketGroup { .. } => 1,
                     ThemeOrigin::BusinessTarget { .. } => 2,
                 };
-                let sequence = row.try_get::<i32, _>("sequence")? as u32;
                 let complete = totals[kind]
                     - prefixes
-                        .get(&sequence)
+                        .get(sequence)
                         .ok_or_else(|| conflict("episode_history_gap"))?[kind];
                 let elapsed = input
                     .context
@@ -330,9 +413,8 @@ pub(crate) async fn freeze_input(
                     .ok_or_else(|| conflict("episode_history_gap"))?;
                 input.restart_candidates.push(EpisodePrior {
                     snapshot,
-                    missing_sessions: row.try_get::<i32, _>("missing_sessions")? as u32 + complete,
-                    unknown_sessions: row.try_get::<i32, _>("unknown_sessions")? as u32 + elapsed
-                        - complete,
+                    missing_sessions: e.missing_sessions + complete,
+                    unknown_sessions: e.unknown_sessions + elapsed - complete,
                 });
             }
         }

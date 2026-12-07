@@ -125,13 +125,13 @@ pub(super) async fn future_state(
         return Err(conflict("outcome_state_identity"));
     }
     let sizes = sqlx::query(
-        "SELECT octet_length(s.content::text)::bigint AS snapshot_bytes, \
-         octet_length((i.frozen_input#>'{input,pool}')::text)::bigint AS pool_bytes, \
-         CASE WHEN jsonb_typeof(i.frozen_input#>'{input,pool}')='array' \
-              THEN jsonb_array_length(i.frozen_input#>'{input,pool}') END AS pool_count \
-         FROM theme_state_snapshot s \
-         JOIN theme_state_run r ON r.id=s.run_id \
-         JOIN theme_state_intent i ON i.job_id=r.id \
+        "SELECT octet_length(s.content::text)::bigint AS snapshot_bytes,
+                octet_length((j.request_payload#>'{frozen_input,input,pool}')::text)::bigint AS pool_bytes,
+                CASE WHEN jsonb_typeof(j.request_payload#>'{frozen_input,input,pool}')='array'
+                     THEN jsonb_array_length(j.request_payload#>'{frozen_input,input,pool}') END AS pool_count
+         FROM theme_state_snapshot s
+         JOIN theme_state_run r ON r.id=s.run_id
+         JOIN job j ON j.id=r.id
          WHERE s.run_id=$1 AND s.as_of=$2 AND s.source_episode_run_id=$3 AND r.sealed",
     )
     .bind(id)
@@ -164,14 +164,14 @@ pub(super) async fn future_state(
         budget.charge(bytes)?;
     }
     let row = sqlx::query(
-        "SELECT s.content,s.content_hash,s.as_of,s.source_episode_run_id, \
-         s.episode_id,s.state,s.state_status,s.changed_at, \
-         r.episode_id AS run_episode_id,r.mode,r.provenance,r.policy_hash,r.rule_hash,r.rule_version, \
-         r.frozen_input_hash,i.input_hash AS intent_input_hash, \
-         i.frozen_input#>'{input,pool}' AS pool \
-         FROM theme_state_snapshot s \
-         JOIN theme_state_run r ON r.id=s.run_id \
-         JOIN theme_state_intent i ON i.job_id=r.id \
+        "SELECT s.content,s.content_hash,s.as_of,s.source_episode_run_id,
+                s.episode_id,s.state,s.state_status,s.changed_at,
+                r.episode_id AS run_episode_id,r.mode,r.provenance,r.policy_hash,r.rule_hash,r.rule_version,
+                r.frozen_input_hash,j.request_payload->>'input_hash' AS intent_input_hash,
+                j.request_payload#>'{frozen_input,input,pool}' AS pool
+         FROM theme_state_snapshot s
+         JOIN theme_state_run r ON r.id=s.run_id
+         JOIN job j ON j.id=r.id
          WHERE s.run_id=$1 AND s.as_of=$2 AND s.source_episode_run_id=$3 AND r.sealed",
     )
     .bind(id)

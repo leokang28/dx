@@ -21,22 +21,23 @@ pub(crate) fn decode_job(row: PgRow) -> Result<Job> {
         id: row.try_get("id")?,
         state: row.try_get("state")?,
         checkpoint: row.try_get::<i32, _>("checkpoint")? as u32,
-        tick_count: row.try_get::<i32, _>("tick_count")? as u32,
+        tick_count: row.try_get::<i32, _>("total_units")? as u32,
         attempt_count: row.try_get::<i32, _>("attempt_count")? as u32,
         generation: row.try_get("generation")?,
         deadline_at: row.try_get("deadline_at")?,
         last_error: row.try_get("last_error")?,
         empty_result: row.try_get("empty_result")?,
-        frozen: serde_json::from_value(row.try_get("frozen")?).map_err(|_| {
+        frozen: serde_json::from_value(row.try_get("request_payload")?).map_err(|_| {
             DomainError::new("invariant_violation", "job", "invalid frozen configuration")
         })?,
     })
 }
+
 impl JobRepository for PgStore {
     async fn create_job(&self, request: JobRequest) -> Result<Job> {
         request.validate()?;
         let hash = content_hash(&request)?;
-        let existing = sqlx::query("SELECT * FROM replay_job WHERE idempotency_key=$1")
+        let existing = sqlx::query("SELECT * FROM job WHERE kind='replay' AND intent_key=$1")
             .bind(&request.idempotency_key)
             .fetch_optional(&self.pool)
             .await?;
@@ -73,13 +74,33 @@ impl JobRepository for PgStore {
             dataset_hash: dataset.content_hash,
         };
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO replay_job(id,idempotency_key,request_hash,request,frozen,dataset_id,tick_count,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(secs=>$8)) ON CONFLICT(idempotency_key) DO NOTHING")
-            .bind(id).bind(&request.idempotency_key).bind(&hash).bind(serde_json::to_value(&request).unwrap()).bind(serde_json::to_value(&frozen).unwrap()).bind(request.context.data_version).bind(frozen.ticks.len() as i32).bind(f64::from(request.retry.total_timeout_seconds)).execute(&self.pool).await?;
-        let row = sqlx::query("SELECT * FROM replay_job WHERE idempotency_key=$1")
+        sqlx::query(
+            "INSERT INTO job(
+                id,kind,intent_key,request_hash,request_payload,manifest_id,
+                total_units,retry,build_fingerprint,deadline_at
+             ) VALUES(
+                $1,'replay',$2,$3,$4,$5,$6,$7,$8,
+                clock_timestamp()+make_interval(secs=>$9)
+             ) ON CONFLICT(intent_key) DO NOTHING",
+        )
+        .bind(id)
+        .bind(&request.idempotency_key)
+        .bind(&hash)
+        .bind(serde_json::to_value(&frozen).unwrap())
+        .bind(request.context.data_version)
+        .bind(frozen.ticks.len() as i32)
+        .bind(serde_json::to_value(&request.retry).unwrap())
+        .bind(crate::BUILD_FINGERPRINT)
+        .bind(f64::from(request.retry.total_timeout_seconds))
+        .execute(&self.pool)
+        .await?;
+        let row = sqlx::query("SELECT * FROM job WHERE intent_key=$1")
             .bind(&request.idempotency_key)
             .fetch_one(&self.pool)
             .await?;
-        if row.try_get::<String, _>("request_hash")? != hash {
+        if row.try_get::<String, _>("kind")? != "replay"
+            || row.try_get::<String, _>("request_hash")? != hash
+        {
             return Err(DomainError::new(
                 "idempotency_conflict",
                 "idempotency_key",
@@ -91,7 +112,7 @@ impl JobRepository for PgStore {
     }
     async fn job(&self, id: Uuid) -> Result<Job> {
         decode_job(
-            sqlx::query("SELECT * FROM replay_job WHERE id=$1")
+            sqlx::query("SELECT * FROM job WHERE id=$1 AND kind='replay'")
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?

@@ -76,7 +76,6 @@ impl StateSourceRepository for PgStore {
                     || source.context.sequence != p.context.sequence + 1
                     || source.context.chain_id != p.context.chain_id
                     || source.context.policy_hash != p.context.policy_hash
-                    || source.context.build_fingerprint != p.context.build_fingerprint
                     || p.report_request.calendar.days.iter().any(|(date, open)| {
                         source
                             .report_request
@@ -141,12 +140,11 @@ impl StateSourceRepository for PgStore {
             if size > 2 * request.rules.maximum_output_bytes as i64 {
                 return Err(conflict("state_previous_size"));
             }
-            let row=sqlx::query("SELECT s.content,s.content_hash,s.source_episode_run_id,r.build_fingerprint FROM theme_state_snapshot s JOIN theme_state_run r ON r.id=s.run_id WHERE s.run_id=$1 AND s.as_of=$2 AND r.sealed")
+            let row=sqlx::query("SELECT s.content,s.content_hash,s.source_episode_run_id FROM theme_state_snapshot s JOIN theme_state_run r ON r.id=s.run_id WHERE s.run_id=$1 AND s.as_of=$2 AND r.sealed")
     .bind(previous.run_id).bind(previous.snapshot_as_of).fetch_one(&mut *tx).await?;
             let snapshot: StateSnapshot = decode(row.try_get("content")?)?;
             snapshot.validate(&request.rules)?;
             if snapshot.content_hash != row.try_get::<String, _>("content_hash")?
-                || row.try_get::<String, _>("build_fingerprint")? != crate::BUILD_FINGERPRINT
                 || first.previous_run_id != Some(row.try_get("source_episode_run_id")?)
             {
                 return Err(conflict("state_previous_branch"));
@@ -193,7 +191,13 @@ impl StateSourceRepository for PgStore {
                 } else {
                     None
                 },
-                independent_evidence: Some(!pool.is_empty() || !confirmed.is_empty()),
+                independent_evidence: if !pool.is_empty() || !confirmed.is_empty() {
+                    Some(true)
+                } else if selected.member_run_id.is_some() {
+                    Some(false)
+                } else {
+                    None
+                },
                 discovery_complete: complete,
                 confirmation_complete: selected.member_run_id.is_some(),
                 confirmation_source_hash: confirmation_hash,

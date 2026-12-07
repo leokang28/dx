@@ -225,7 +225,9 @@ pub fn summarize(
             if entity.status != "ambiguous" && entity.securities.len() == 1 {
                 let code = entity.securities[0].clone();
                 let old = codes.entry(code).or_insert_with(|| entity.status.clone());
-                if entity.status == "explicit" || entity.status == "verified" {
+                if entity.status == "explicit"
+                    || (entity.status == "verified" && *old != "explicit")
+                {
                     *old = entity.status.clone();
                 }
             }

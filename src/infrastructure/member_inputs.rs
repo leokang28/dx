@@ -159,8 +159,20 @@ impl MemberInputRepository for PgStore {
         {
             return Err(conflict("news_ordinals"));
         }
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM news_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND mode='exploratory' AND content_hash=$4)")
-            .bind(report.news_run_id).bind(report.input_manifest_id).bind(report.as_of).bind(&report.summary.news_content_hash).fetch_one(&self.pool).await?;
+        let mode_str = serde_json::to_value(report.mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM news_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND mode=$4 AND content_hash=$5)",
+        )
+        .bind(report.news_run_id)
+        .bind(report.input_manifest_id)
+        .bind(report.as_of)
+        .bind(&mode_str)
+        .bind(&report.summary.news_content_hash)
+        .fetch_one(&self.pool)
+        .await?;
         if !valid {
             return Err(conflict("news_run"));
         }
@@ -168,8 +180,15 @@ impl MemberInputRepository for PgStore {
         let mut bytes = 0;
         for page in ordinals.chunks(128) {
             let page = page.iter().map(|i| *i as i32).collect::<Vec<_>>();
-            let rows=sqlx::query("SELECT c.ordinal,c.event_id,c.expected_members,c.content,c.content_hash AS candidate_hash,a.* FROM news_run_candidate c JOIN article_evidence a ON a.id=c.anchor_evidence_id WHERE c.run_id=$1 AND c.ordinal=ANY($2) ORDER BY c.ordinal")
-                .bind(report.news_run_id).bind(page).fetch_all(&self.pool).await?;
+            let rows = sqlx::query(
+                "SELECT c.ordinal,c.event_id,c.expected_members,c.content,c.content_hash AS candidate_hash,a.*
+                 FROM news_event c JOIN article_evidence a ON a.id=c.anchor_evidence_id
+                 WHERE c.run_id=$1 AND c.ordinal=ANY($2) ORDER BY c.ordinal",
+            )
+            .bind(report.news_run_id)
+            .bind(page)
+            .fetch_all(&self.pool)
+            .await?;
             for r in rows {
                 let candidate = StoredCandidate {
                     ordinal: r.try_get::<i32, _>("ordinal")? as usize,
@@ -217,9 +236,25 @@ impl MemberInputRepository for PgStore {
         {
             return Err(conflict("feature_request"));
         }
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode='exploratory' AND content_hash=$5 AND rule_hash=$6 AND return_hash=$7 AND calendar_hash=$8 AND numeric_environment=$9)")
-            .bind(report.market_run_id).bind(report.input_manifest_id).bind(report.as_of).bind(report.session_date).bind(&report.summary.market_content_hash)
-            .bind(request.rules.fingerprint()?).bind(content_hash(&request.return_policy)?).bind(content_hash(&request.calendar)?).bind(&request.numeric_environment).fetch_one(&self.pool).await?;
+        let mode_str = serde_json::to_value(report.mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM market_discovery_run WHERE id=$1 AND sealed AND input_manifest_id=$2 AND as_of=$3 AND session_date=$4 AND mode=$5 AND content_hash=$6 AND rule_hash=$7 AND return_hash=$8 AND calendar_hash=$9 AND numeric_environment=$10)",
+        )
+        .bind(report.market_run_id)
+        .bind(report.input_manifest_id)
+        .bind(report.as_of)
+        .bind(report.session_date)
+        .bind(&mode_str)
+        .bind(&report.summary.market_content_hash)
+        .bind(request.rules.fingerprint()?)
+        .bind(content_hash(&request.return_policy)?)
+        .bind(content_hash(&request.calendar)?)
+        .bind(&request.numeric_environment)
+        .fetch_one(&self.pool)
+        .await?;
         if !valid {
             return Err(conflict("market_run"));
         }

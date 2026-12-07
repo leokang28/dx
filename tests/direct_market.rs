@@ -170,7 +170,7 @@ async fn pagination_filtering_precision_hashes_and_readonly_no_import(pool: PgPo
     let empty = read_window(&source, &selected).await.unwrap();
     assert_eq!(empty.summary.scanned, 0);
     assert!(empty.summary.scan_complete);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM source_fact_version")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM fact_version")
         .fetch_one(&pool)
         .await
         .unwrap();
