@@ -1,0 +1,67 @@
+name: dx
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    environment:
+      POSTGRES_DB: dx
+      POSTGRES_PASSWORD: ${DX_DB_OWNER_PASSWORD:?set DX_DB_OWNER_PASSWORD}
+      DX_APP_PASSWORD: ${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/10-dx.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d dx"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+  app:
+    build: .
+    image: dx-m0:local
+    environment:
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx
+    ports:
+      - "127.0.0.1:${DX_HTTP_PORT:-18080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 20s
+    restart: unless-stopped
+  migrate:
+    image: dx-m0:local
+    profiles: [tools]
+    command: [migrate]
+    environment:
+      DATABASE_URL: postgres://postgres:${DX_DB_OWNER_PASSWORD:?set DX_DB_OWNER_PASSWORD}@postgres:5432/dx
+    depends_on:
+      postgres:
+        condition: service_healthy
+  m1-worker:
+    image: dx-m0:local
+    profiles: [m1]
+    command: [m1-worker, --env-file, /run/dx/source.env]
+    environment:
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx
+      DX_SOURCE_LOOPBACK_HOST: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - type: bind
+        source: ${DX_SOURCE_ENV_FILE:-./.env}
+        target: /run/dx/source.env
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 320s
+    restart: unless-stopped
+volumes:
+  postgres-data:

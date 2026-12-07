@@ -1,0 +1,4602 @@
+{
+  "synthetic": true,
+  "reference": "Expanded original rows using Python Fraction and100-digit Decimal ln; no project functions",
+  "scope_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "groups_hash": "a83376c25adbfe15db8eba722abf8e2d7576685002f37d0a39fe4a57ca5dc879",
+  "group_rows": [
+    1,
+    3,
+    2
+  ],
+  "rows": [
+    {
+      "group": 0,
+      "y": "2",
+      "positive": true,
+      "candidate": "1",
+      "baseline": "2",
+      "candidate_p": "0.75",
+      "baseline_p": "0.5",
+      "contributions": {
+        "candidate": {
+          "absolute": "1",
+          "squared": "1",
+          "bias": "-1",
+          "brier": "0.0625",
+          "log_loss": "0.287682072452"
+        },
+        "baseline": {
+          "absolute": "0",
+          "squared": "0",
+          "bias": "0",
+          "brier": "0.25",
+          "log_loss": "0.69314718056"
+        }
+      }
+    },
+    {
+      "group": 1,
+      "y": "0",
+      "positive": false,
+      "candidate": "0",
+      "baseline": "2",
+      "candidate_p": "0.25",
+      "baseline_p": "0.75",
+      "contributions": {
+        "candidate": {
+          "absolute": "0",
+          "squared": "0",
+          "bias": "0",
+          "brier": "0.0625",
+          "log_loss": "0.287682072452"
+        },
+        "baseline": {
+          "absolute": "2",
+          "squared": "4",
+          "bias": "2",
+          "brier": "0.5625",
+          "log_loss": "1.38629436112"
+        }
+      }
+    },
+    {
+      "group": 1,
+      "y": "4",
+      "positive": true,
+      "candidate": "6",
+      "baseline": "5",
+      "candidate_p": "0.5",
+      "baseline_p": "0.25",
+      "contributions": {
+        "candidate": {
+          "absolute": "2",
+          "squared": "4",
+          "bias": "2",
+          "brier": "0.25",
+          "log_loss": "0.69314718056"
+        },
+        "baseline": {
+          "absolute": "1",
+          "squared": "1",
+          "bias": "1",
+          "brier": "0.5625",
+          "log_loss": "1.38629436112"
+        }
+      }
+    },
+    {
+      "group": 1,
+      "y": "-1",
+      "positive": false,
+      "candidate": "-2",
+      "baseline": "-1",
+      "candidate_p": "0.75",
+      "baseline_p": "0.5",
+      "contributions": {
+        "candidate": {
+          "absolute": "1",
+          "squared": "1",
+          "bias": "-1",
+          "brier": "0.5625",
+          "log_loss": "1.38629436112"
+        },
+        "baseline": {
+          "absolute": "0",
+          "squared": "0",
+          "bias": "0",
+          "brier": "0.25",
+          "log_loss": "0.69314718056"
+        }
+      }
+    },
+    {
+      "group": 2,
+      "y": "2",
+      "positive": true,
+      "candidate": "2",
+      "baseline": "0",
+      "candidate_p": "1",
+      "baseline_p": "0",
+      "contributions": {
+        "candidate": {
+          "absolute": "0",
+          "squared": "0",
+          "bias": "0",
+          "brier": "0",
+          "log_loss": "0"
+        },
+        "baseline": {
+          "absolute": "2",
+          "squared": "4",
+          "bias": "-2",
+          "brier": "1",
+          "log_loss": null
+        }
+      }
+    },
+    {
+      "group": 2,
+      "y": "0",
+      "positive": false,
+      "candidate": "1",
+      "baseline": "0",
+      "candidate_p": "0",
+      "baseline_p": "1",
+      "contributions": {
+        "candidate": {
+          "absolute": "1",
+          "squared": "1",
+          "bias": "1",
+          "brier": "0",
+          "log_loss": "0"
+        },
+        "baseline": {
+          "absolute": "0",
+          "squared": "0",
+          "bias": "0",
+          "brier": "1",
+          "log_loss": null
+        }
+      }
+    }
+  ],
+  "vectors": [
+    {
+      "weights": [
+        0,
+        0,
+        3
+      ],
+      "weighted_rows": 6,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "2",
+                "q12": "0.5"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "2",
+                "q12": "0.5"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "2",
+                "q12": "0.5"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              },
+              "mean": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              },
+              "mean": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "0",
+              "denominator": "1",
+              "q12": "0"
+            },
+            "bins": [
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "1",
+                  "q12": "3"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "6",
+                "denominator": "1",
+                "q12": "6"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "12",
+                "denominator": "1",
+                "q12": "12"
+              },
+              "mean": {
+                "numerator": "2",
+                "denominator": "1",
+                "q12": "2"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-6",
+                "denominator": "1",
+                "q12": "-6"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "1",
+                "q12": "-1"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "6",
+                "denominator": "1",
+                "q12": "6"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 0,
+              "infinite": 6,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "2",
+              "q12": "0.5"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            },
+            "bins": [
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "1",
+                  "q12": "3"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "1",
+          "denominator": "2",
+          "q12": "0.5"
+        },
+        "squared": {
+          "numerator": "3",
+          "denominator": "2",
+          "q12": "1.5"
+        },
+        "bias": {
+          "numerator": "-3",
+          "denominator": "2",
+          "q12": "-1.5"
+        },
+        "brier": {
+          "numerator": "1",
+          "denominator": "1",
+          "q12": "1"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 0
+    },
+    {
+      "weights": [
+        0,
+        1,
+        2
+      ],
+      "weighted_rows": 7,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "7",
+                "q12": "0.714285714286"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "7",
+                "q12": "0.428571428571"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "8",
+                "q12": "0.875"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "8",
+                "q12": "0.125"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "591780903533",
+                "denominator": "250000000000",
+                "q12": "2.367123614132"
+              },
+              "mean": {
+                "numerator": "591780903533",
+                "denominator": "1750000000000",
+                "q12": "0.338160516305"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "3",
+              "denominator": "14",
+              "q12": "0.214285714286"
+            },
+            "bins": [
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "2",
+                  "denominator": "1",
+                  "q12": "2"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "13",
+                "denominator": "1",
+                "q12": "13"
+              },
+              "mean": {
+                "numerator": "13",
+                "denominator": "7",
+                "q12": "1.857142857143"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-1",
+                "denominator": "1",
+                "q12": "-1"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "7",
+                "q12": "-0.142857142857"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "43",
+                "denominator": "8",
+                "q12": "5.375"
+              },
+              "mean": {
+                "numerator": "43",
+                "denominator": "56",
+                "q12": "0.767857142857"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 3,
+              "infinite": 4,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "2",
+              "denominator": "3",
+              "q12": "0.666666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "6",
+              "denominator": "7",
+              "q12": "0.857142857143"
+            },
+            "bins": [
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "2",
+                  "denominator": "1",
+                  "q12": "2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "2",
+          "denominator": "7",
+          "q12": "0.285714285714"
+        },
+        "squared": {
+          "numerator": "6",
+          "denominator": "7",
+          "q12": "0.857142857143"
+        },
+        "bias": {
+          "numerator": "-4",
+          "denominator": "7",
+          "q12": "-0.571428571429"
+        },
+        "brier": {
+          "numerator": "9",
+          "denominator": "14",
+          "q12": "0.642857142857"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 28
+    },
+    {
+      "weights": [
+        0,
+        2,
+        1
+      ],
+      "weighted_rows": 8,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "8",
+                "q12": "0.875"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "11",
+                "denominator": "1",
+                "q12": "11"
+              },
+              "mean": {
+                "numerator": "11",
+                "denominator": "8",
+                "q12": "1.375"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "8",
+                "q12": "0.375"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "4",
+                "q12": "1.75"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "32",
+                "q12": "0.21875"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "591780903533",
+                "denominator": "125000000000",
+                "q12": "4.734247228264"
+              },
+              "mean": {
+                "numerator": "591780903533",
+                "denominator": "1000000000000",
+                "q12": "0.591780903533"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "3",
+              "denominator": "8",
+              "q12": "0.375"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "8",
+                "denominator": "1",
+                "q12": "8"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "14",
+                "denominator": "1",
+                "q12": "14"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "4",
+                "q12": "1.75"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "4",
+                "denominator": "1",
+                "q12": "4"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "2",
+                "q12": "0.5"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 8,
+              "infinite": 0,
+              "sum": {
+                "numerator": "19",
+                "denominator": "4",
+                "q12": "4.75"
+              },
+              "mean": {
+                "numerator": "19",
+                "denominator": "32",
+                "q12": "0.59375"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 6,
+              "infinite": 2,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "5",
+              "denominator": "6",
+              "q12": "0.833333333333"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "3",
+              "denominator": "4",
+              "q12": "0.75"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "1",
+          "denominator": "8",
+          "q12": "0.125"
+        },
+        "squared": {
+          "numerator": "3",
+          "denominator": "8",
+          "q12": "0.375"
+        },
+        "bias": {
+          "numerator": "1",
+          "denominator": "8",
+          "q12": "0.125"
+        },
+        "brier": {
+          "numerator": "3",
+          "denominator": "8",
+          "q12": "0.375"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 3
+    },
+    {
+      "weights": [
+        0,
+        3,
+        0
+      ],
+      "weighted_rows": 9,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "9",
+                "denominator": "1",
+                "q12": "9"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "15",
+                "denominator": "1",
+                "q12": "15"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "3",
+                "q12": "1.666666666667"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "3",
+                "q12": "0.333333333333"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "21",
+                "denominator": "8",
+                "q12": "2.625"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "24",
+                "q12": "0.291666666667"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1775342710599",
+                "denominator": "250000000000",
+                "q12": "7.101370842396"
+              },
+              "mean": {
+                "numerator": "591780903533",
+                "denominator": "750000000000",
+                "q12": "0.789041204711"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "2",
+              "q12": "0.5"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "9",
+                  "denominator": "4",
+                  "q12": "2.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "9",
+                "denominator": "1",
+                "q12": "9"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "15",
+                "denominator": "1",
+                "q12": "15"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "3",
+                "q12": "1.666666666667"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "9",
+                "denominator": "1",
+                "q12": "9"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "33",
+                "denominator": "8",
+                "q12": "4.125"
+              },
+              "mean": {
+                "numerator": "11",
+                "denominator": "24",
+                "q12": "0.458333333333"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 9,
+              "infinite": 0,
+              "sum": {
+                "numerator": "25993019271",
+                "denominator": "2500000000",
+                "q12": "10.3972077084"
+              },
+              "mean": {
+                "numerator": "8664339757",
+                "denominator": "7500000000",
+                "q12": "1.155245300933"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "2",
+              "denominator": "3",
+              "q12": "0.666666666667"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "9",
+                  "denominator": "4",
+                  "q12": "2.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "squared": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "bias": {
+          "numerator": "2",
+          "denominator": "3",
+          "q12": "0.666666666667"
+        },
+        "brier": {
+          "numerator": "1",
+          "denominator": "6",
+          "q12": "0.166666666667"
+        },
+        "log_loss": {
+          "numerator": "274653072167",
+          "denominator": "750000000000",
+          "q12": "0.366204096223"
+        }
+      },
+      "original_point": false,
+      "replicate": 84
+    },
+    {
+      "weights": [
+        1,
+        0,
+        2
+      ],
+      "weighted_rows": 5,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "5",
+                "q12": "0.6"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "5",
+                "q12": "0.6"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "5",
+                "q12": "0.2"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "16",
+                "q12": "0.0625"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "80",
+                "q12": "0.0125"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "71920518113",
+                "denominator": "250000000000",
+                "q12": "0.287682072452"
+              },
+              "mean": {
+                "numerator": "71920518113",
+                "denominator": "1250000000000",
+                "q12": "0.05753641449"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "13",
+              "denominator": "15",
+              "q12": "0.866666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "20",
+              "q12": "0.05"
+            },
+            "bins": [
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "2",
+                  "denominator": "1",
+                  "q12": "2"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "4",
+                "denominator": "1",
+                "q12": "4"
+              },
+              "mean": {
+                "numerator": "4",
+                "denominator": "5",
+                "q12": "0.8"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "8",
+                "denominator": "1",
+                "q12": "8"
+              },
+              "mean": {
+                "numerator": "8",
+                "denominator": "5",
+                "q12": "1.6"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-4",
+                "denominator": "1",
+                "q12": "-4"
+              },
+              "mean": {
+                "numerator": "-4",
+                "denominator": "5",
+                "q12": "-0.8"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "17",
+                "denominator": "4",
+                "q12": "4.25"
+              },
+              "mean": {
+                "numerator": "17",
+                "denominator": "20",
+                "q12": "0.85"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 1,
+              "infinite": 4,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "11",
+              "denominator": "15",
+              "q12": "0.733333333333"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "9",
+              "denominator": "10",
+              "q12": "0.9"
+            },
+            "bins": [
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "2",
+                  "denominator": "1",
+                  "q12": "2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "1",
+          "denominator": "5",
+          "q12": "0.2"
+        },
+        "squared": {
+          "numerator": "1",
+          "denominator": "1",
+          "q12": "1"
+        },
+        "bias": {
+          "numerator": "-1",
+          "denominator": "1",
+          "q12": "-1"
+        },
+        "brier": {
+          "numerator": "67",
+          "denominator": "80",
+          "q12": "0.8375"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 1
+    },
+    {
+      "weights": [
+        1,
+        1,
+        1
+      ],
+      "weighted_rows": 6,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "6",
+                "q12": "0.833333333333"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "6",
+                "q12": "1.166666666667"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "6",
+                "q12": "0.166666666667"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "15",
+                "denominator": "16",
+                "q12": "0.9375"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "32",
+                "q12": "0.15625"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "331850710823",
+                "denominator": "125000000000",
+                "q12": "2.654805686584"
+              },
+              "mean": {
+                "numerator": "331850710823",
+                "denominator": "750000000000",
+                "q12": "0.442467614431"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "11",
+              "denominator": "12",
+              "q12": "0.916666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "5",
+              "denominator": "24",
+              "q12": "0.208333333333"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "6",
+                "q12": "0.833333333333"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "9",
+                "denominator": "1",
+                "q12": "9"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "2",
+                "q12": "1.5"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "6",
+                "q12": "0.166666666667"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "29",
+                "denominator": "8",
+                "q12": "3.625"
+              },
+              "mean": {
+                "numerator": "29",
+                "denominator": "48",
+                "q12": "0.604166666667"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 4,
+              "infinite": 2,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "34",
+              "denominator": "45",
+              "q12": "0.755555555556"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "7",
+              "denominator": "12",
+              "q12": "0.583333333333"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "squared": {
+          "numerator": "1",
+          "denominator": "3",
+          "q12": "0.333333333333"
+        },
+        "bias": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "brier": {
+          "numerator": "43",
+          "denominator": "96",
+          "q12": "0.447916666667"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 2
+    },
+    {
+      "weights": [
+        1,
+        2,
+        0
+      ],
+      "weighted_rows": 7,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "11",
+                "denominator": "1",
+                "q12": "11"
+              },
+              "mean": {
+                "numerator": "11",
+                "denominator": "7",
+                "q12": "1.571428571429"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "7",
+                "q12": "0.142857142857"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "29",
+                "denominator": "16",
+                "q12": "1.8125"
+              },
+              "mean": {
+                "numerator": "29",
+                "denominator": "112",
+                "q12": "0.258928571429"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1255482325179",
+                "denominator": "250000000000",
+                "q12": "5.021929300716"
+              },
+              "mean": {
+                "numerator": "1255482325179",
+                "denominator": "1750000000000",
+                "q12": "0.717418471531"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "11",
+              "denominator": "28",
+              "q12": "0.392857142857"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "9",
+                  "denominator": "4",
+                  "q12": "2.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "6",
+                "denominator": "1",
+                "q12": "6"
+              },
+              "mean": {
+                "numerator": "6",
+                "denominator": "7",
+                "q12": "0.857142857143"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "10",
+                "denominator": "1",
+                "q12": "10"
+              },
+              "mean": {
+                "numerator": "10",
+                "denominator": "7",
+                "q12": "1.428571428571"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "6",
+                "denominator": "1",
+                "q12": "6"
+              },
+              "mean": {
+                "numerator": "6",
+                "denominator": "7",
+                "q12": "0.857142857143"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "7",
+                "q12": "0.428571428571"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 7,
+              "infinite": 0,
+              "sum": {
+                "numerator": "95307737327",
+                "denominator": "12500000000",
+                "q12": "7.62461898616"
+              },
+              "mean": {
+                "numerator": "95307737327",
+                "denominator": "87500000000",
+                "q12": "1.089231283737"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "13",
+              "denominator": "15",
+              "q12": "0.866666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "2",
+              "q12": "0.5"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "-1",
+          "denominator": "7",
+          "q12": "-0.142857142857"
+        },
+        "squared": {
+          "numerator": "-1",
+          "denominator": "7",
+          "q12": "-0.142857142857"
+        },
+        "bias": {
+          "numerator": "5",
+          "denominator": "7",
+          "q12": "0.714285714286"
+        },
+        "brier": {
+          "numerator": "19",
+          "denominator": "112",
+          "q12": "0.169642857143"
+        },
+        "log_loss": {
+          "numerator": "650672421361",
+          "denominator": "1750000000000",
+          "q12": "0.371812812206"
+        }
+      },
+      "original_point": false,
+      "replicate": 8
+    },
+    {
+      "weights": [
+        2,
+        0,
+        1
+      ],
+      "weighted_rows": 4,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "4",
+                "q12": "0.75"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "4",
+                "q12": "0.75"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-1",
+                "denominator": "1",
+                "q12": "-1"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "4",
+                "q12": "-0.25"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "8",
+                "q12": "0.125"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "32",
+                "q12": "0.03125"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "71920518113",
+                "denominator": "125000000000",
+                "q12": "0.575364144904"
+              },
+              "mean": {
+                "numerator": "71920518113",
+                "denominator": "500000000000",
+                "q12": "0.143841036226"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "5",
+              "denominator": "6",
+              "q12": "0.833333333333"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "8",
+              "q12": "0.125"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "2",
+                "denominator": "1",
+                "q12": "2"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "2",
+                "q12": "0.5"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "4",
+                "denominator": "1",
+                "q12": "4"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-2",
+                "denominator": "1",
+                "q12": "-2"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "2",
+                "q12": "-0.5"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 4,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "2",
+                "q12": "2.5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "8",
+                "q12": "0.625"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 2,
+              "infinite": 2,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "11",
+              "denominator": "12",
+              "q12": "0.916666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "3",
+              "denominator": "4",
+              "q12": "0.75"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "-1",
+          "denominator": "4",
+          "q12": "-0.25"
+        },
+        "squared": {
+          "numerator": "1",
+          "denominator": "4",
+          "q12": "0.25"
+        },
+        "bias": {
+          "numerator": "-1",
+          "denominator": "4",
+          "q12": "-0.25"
+        },
+        "brier": {
+          "numerator": "19",
+          "denominator": "32",
+          "q12": "0.59375"
+        },
+        "log_loss": null
+      },
+      "original_point": false,
+      "replicate": 13
+    },
+    {
+      "weights": [
+        2,
+        1,
+        0
+      ],
+      "weighted_rows": 5,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "5",
+                "q12": "1.4"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-1",
+                "denominator": "1",
+                "q12": "-1"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "5",
+                "q12": "-0.2"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "5",
+                "q12": "0.2"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "735621939759",
+                "denominator": "250000000000",
+                "q12": "2.942487759036"
+              },
+              "mean": {
+                "numerator": "735621939759",
+                "denominator": "1250000000000",
+                "q12": "0.588497551807"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "5",
+              "q12": "0.2"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "9",
+                  "denominator": "4",
+                  "q12": "2.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "5",
+                "q12": "0.6"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "5",
+                "q12": "0.6"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "15",
+                "denominator": "8",
+                "q12": "1.875"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "8",
+                "q12": "0.375"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 5,
+              "infinite": 0,
+              "sum": {
+                "numerator": "60650378299",
+                "denominator": "12500000000",
+                "q12": "4.85203026392"
+              },
+              "mean": {
+                "numerator": "60650378299",
+                "denominator": "62500000000",
+                "q12": "0.970406052784"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "5",
+              "denominator": "6",
+              "q12": "0.833333333333"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "2",
+              "denominator": "5",
+              "q12": "0.4"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 2,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "-2",
+          "denominator": "5",
+          "q12": "-0.4"
+        },
+        "squared": {
+          "numerator": "-2",
+          "denominator": "5",
+          "q12": "-0.4"
+        },
+        "bias": {
+          "numerator": "4",
+          "denominator": "5",
+          "q12": "0.8"
+        },
+        "brier": {
+          "numerator": "7",
+          "denominator": "40",
+          "q12": "0.175"
+        },
+        "log_loss": {
+          "numerator": "477385626221",
+          "denominator": "1250000000000",
+          "q12": "0.381908500977"
+        }
+      },
+      "original_point": false,
+      "replicate": 6
+    },
+    {
+      "weights": [
+        3,
+        0,
+        0
+      ],
+      "weighted_rows": 3,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "1",
+                "q12": "3"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "-3",
+                "denominator": "1",
+                "q12": "-3"
+              },
+              "mean": {
+                "numerator": "-1",
+                "denominator": "1",
+                "q12": "-1"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "16",
+                "q12": "0.1875"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "16",
+                "q12": "0.0625"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "215761554339",
+                "denominator": "250000000000",
+                "q12": "0.863046217356"
+              },
+              "mean": {
+                "numerator": "71920518113",
+                "denominator": "250000000000",
+                "q12": "0.287682072452"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "4",
+              "q12": "0.25"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "9",
+                  "denominator": "4",
+                  "q12": "2.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              },
+              "mean": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              },
+              "mean": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              },
+              "mean": {
+                "numerator": "0",
+                "denominator": "1",
+                "q12": "0"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "3",
+                "denominator": "4",
+                "q12": "0.75"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "4",
+                "q12": "0.25"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 3,
+              "infinite": 0,
+              "sum": {
+                "numerator": "25993019271",
+                "denominator": "12500000000",
+                "q12": "2.07944154168"
+              },
+              "mean": {
+                "numerator": "8664339757",
+                "denominator": "12500000000",
+                "q12": "0.69314718056"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "1",
+              "denominator": "1",
+              "q12": "1"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "1",
+              "denominator": "2",
+              "q12": "0.5"
+            },
+            "bins": [
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 3,
+                "positive": 3,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "-1",
+          "denominator": "1",
+          "q12": "-1"
+        },
+        "squared": {
+          "numerator": "-1",
+          "denominator": "1",
+          "q12": "-1"
+        },
+        "bias": {
+          "numerator": "1",
+          "denominator": "1",
+          "q12": "1"
+        },
+        "brier": {
+          "numerator": "3",
+          "denominator": "16",
+          "q12": "0.1875"
+        },
+        "log_loss": {
+          "numerator": "101366277027",
+          "denominator": "250000000000",
+          "q12": "0.405465108108"
+        }
+      },
+      "original_point": false,
+      "replicate": 14
+    },
+    {
+      "weights": [
+        1,
+        1,
+        1
+      ],
+      "weighted_rows": 6,
+      "sides": {
+        "candidate": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "6",
+                "q12": "0.833333333333"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "7",
+                "denominator": "1",
+                "q12": "7"
+              },
+              "mean": {
+                "numerator": "7",
+                "denominator": "6",
+                "q12": "1.166666666667"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "6",
+                "q12": "0.166666666667"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "15",
+                "denominator": "16",
+                "q12": "0.9375"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "32",
+                "q12": "0.15625"
+              }
+            },
+            "log_loss": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "331850710823",
+                "denominator": "125000000000",
+                "q12": "2.654805686584"
+              },
+              "mean": {
+                "numerator": "331850710823",
+                "denominator": "750000000000",
+                "q12": "0.442467614431"
+              }
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "11",
+              "denominator": "12",
+              "q12": "0.916666666667"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "5",
+              "denominator": "24",
+              "q12": "0.208333333333"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "2",
+                  "q12": "0.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "2",
+                  "q12": "1.5"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "metrics": {
+            "absolute": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "5",
+                "denominator": "1",
+                "q12": "5"
+              },
+              "mean": {
+                "numerator": "5",
+                "denominator": "6",
+                "q12": "0.833333333333"
+              }
+            },
+            "squared": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "9",
+                "denominator": "1",
+                "q12": "9"
+              },
+              "mean": {
+                "numerator": "3",
+                "denominator": "2",
+                "q12": "1.5"
+              }
+            },
+            "bias": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "1",
+                "denominator": "1",
+                "q12": "1"
+              },
+              "mean": {
+                "numerator": "1",
+                "denominator": "6",
+                "q12": "0.166666666667"
+              }
+            },
+            "brier": {
+              "status": "scored",
+              "finite": 6,
+              "infinite": 0,
+              "sum": {
+                "numerator": "29",
+                "denominator": "8",
+                "q12": "3.625"
+              },
+              "mean": {
+                "numerator": "29",
+                "denominator": "48",
+                "q12": "0.604166666667"
+              }
+            },
+            "log_loss": {
+              "status": "positive_infinity",
+              "finite": 4,
+              "infinite": 2,
+              "sum": null,
+              "mean": null
+            }
+          },
+          "ap": {
+            "status": "scored",
+            "value": {
+              "numerator": "34",
+              "denominator": "45",
+              "q12": "0.755555555556"
+            }
+          },
+          "reliability": {
+            "ece": {
+              "numerator": "7",
+              "denominator": "12",
+              "q12": "0.583333333333"
+            },
+            "bins": [
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "4",
+                  "q12": "0.25"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 2,
+                "positive": 1,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "3",
+                  "denominator": "4",
+                  "q12": "0.75"
+                }
+              },
+              {
+                "n": 0,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "0",
+                  "denominator": "1",
+                  "q12": "0"
+                }
+              },
+              {
+                "n": 1,
+                "positive": 0,
+                "p_sum": {
+                  "numerator": "1",
+                  "denominator": "1",
+                  "q12": "1"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "paired_improvement": {
+        "absolute": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "squared": {
+          "numerator": "1",
+          "denominator": "3",
+          "q12": "0.333333333333"
+        },
+        "bias": {
+          "numerator": "0",
+          "denominator": "1",
+          "q12": "0"
+        },
+        "brier": {
+          "numerator": "43",
+          "denominator": "96",
+          "q12": "0.447916666667"
+        },
+        "log_loss": null
+      },
+      "original_point": true,
+      "replicate": null
+    }
+  ]
+}

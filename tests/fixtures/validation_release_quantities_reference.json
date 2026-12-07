@@ -1,0 +1,337 @@
+{
+  "purpose": "Independent future-rule reference only; not implementation or release proof",
+  "source": "Python standard-library Fraction, exact rational comparison, no Rust algorithm",
+  "maximum_samples": 262144,
+  "decimal_places": 28,
+  "maximum_u128_product_after_scale_cancellation": "2621440000000000000000000000000000",
+  "cases": [
+    {
+      "kind": "count",
+      "numerator": "0",
+      "samples": 64,
+      "threshold": "0",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "0",
+      "samples": 64,
+      "threshold": "0.0000000000000000000000000001",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "64",
+      "samples": 64,
+      "threshold": "0.9999999999999999999999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "64",
+      "samples": 64,
+      "threshold": "1",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.3333333333333333333333333332",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.3333333333333333333333333333",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.3333333333333333333333333334",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "17",
+      "samples": 64,
+      "threshold": "0.2656249999999999999999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "17",
+      "samples": 64,
+      "threshold": "0.265625",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "17",
+      "samples": 64,
+      "threshold": "0.2656250000000000000000000001",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "65535",
+      "samples": 65536,
+      "threshold": "0.9999847412109374999999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "65535",
+      "samples": 65536,
+      "threshold": "0.9999847412109375",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "65535",
+      "samples": 65536,
+      "threshold": "0.9999847412109375000000000001",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 262144,
+      "threshold": "0.0000038146972656249999999999",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 262144,
+      "threshold": "0.000003814697265625",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "1",
+      "samples": 262144,
+      "threshold": "0.0000038146972656250000000001",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "count",
+      "numerator": "262143",
+      "samples": 262144,
+      "threshold": "0.9999961853027343749999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "262143",
+      "samples": 262144,
+      "threshold": "0.999996185302734375",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "count",
+      "numerator": "262143",
+      "samples": 262144,
+      "threshold": "0.9999961853027343750000000001",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "0",
+      "samples": 64,
+      "threshold": "0",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "0",
+      "samples": 64,
+      "threshold": "0.0000000000000000000000000001",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.0000000000003333333333333332",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.0000000000003333333333333333",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "1",
+      "samples": 3,
+      "threshold": "0.0000000000003333333333333334",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "100000000001",
+      "samples": 3,
+      "threshold": "0.0333333333336666666666666665",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "100000000001",
+      "samples": 3,
+      "threshold": "0.0333333333336666666666666666",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "100000000001",
+      "samples": 3,
+      "threshold": "0.0333333333336666666666666667",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "32000000000000",
+      "samples": 64,
+      "threshold": "0.4999999999999999999999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "32000000000000",
+      "samples": 64,
+      "threshold": "0.5",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "32000000000000",
+      "samples": 64,
+      "threshold": "0.5000000000000000000000000001",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "39999999999999999",
+      "samples": 65536,
+      "threshold": "0.6103515624999999847412109374",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "39999999999999999",
+      "samples": 65536,
+      "threshold": "0.6103515624999999847412109375",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "39999999999999999",
+      "samples": 65536,
+      "threshold": "0.6103515624999999847412109376",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "40000000000000001",
+      "samples": 65536,
+      "threshold": "0.6103515625000000152587890624",
+      "at_most": false,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "40000000000000001",
+      "samples": 65536,
+      "threshold": "0.6103515625000000152587890625",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "40000000000000001",
+      "samples": 65536,
+      "threshold": "0.6103515625000000152587890626",
+      "at_most": true,
+      "display_q12_at_most": true
+    },
+    {
+      "kind": "ece",
+      "numerator": "262143999999999999",
+      "samples": 262144,
+      "threshold": "0.9999999999999999961853027342",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "262143999999999999",
+      "samples": 262144,
+      "threshold": "0.9999999999999999961853027343",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "262143999999999999",
+      "samples": 262144,
+      "threshold": "0.9999999999999999961853027344",
+      "at_most": true,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "262144000000000000",
+      "samples": 262144,
+      "threshold": "0.9999999999999999999999999999",
+      "at_most": false,
+      "display_q12_at_most": false
+    },
+    {
+      "kind": "ece",
+      "numerator": "262144000000000000",
+      "samples": 262144,
+      "threshold": "1",
+      "at_most": true,
+      "display_q12_at_most": true
+    }
+  ]
+}

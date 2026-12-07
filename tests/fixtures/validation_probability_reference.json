@@ -1,0 +1,293 @@
+{
+  "reference": "Exact Fraction Brier; Decimal ln100/160digits with reference half-ulp enclosure at10extra digits; per-rowQ12then exact complete mean",
+  "cases": [
+    {
+      "probability": "0",
+      "positive": false,
+      "brier": "0",
+      "log_loss": "0",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0",
+      "positive": true,
+      "brier": "1",
+      "log_loss": null,
+      "infinite": true,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "1",
+      "positive": false,
+      "brier": "1",
+      "log_loss": null,
+      "infinite": true,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "1",
+      "positive": true,
+      "brier": "0",
+      "log_loss": "0",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.25",
+      "positive": false,
+      "brier": "0.0625",
+      "log_loss": "0.287682072452",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.25",
+      "positive": true,
+      "brier": "0.5625",
+      "log_loss": "1.38629436112",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.75",
+      "positive": false,
+      "brier": "0.5625",
+      "log_loss": "1.38629436112",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.75",
+      "positive": true,
+      "brier": "0.0625",
+      "log_loss": "0.287682072452",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.5",
+      "positive": false,
+      "brier": "0.25",
+      "log_loss": "0.69314718056",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.5",
+      "positive": true,
+      "brier": "0.25",
+      "log_loss": "0.69314718056",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.1",
+      "positive": false,
+      "brier": "0.01",
+      "log_loss": "0.105360515658",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.1",
+      "positive": true,
+      "brier": "0.81",
+      "log_loss": "2.302585092994",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.9",
+      "positive": false,
+      "brier": "0.81",
+      "log_loss": "2.302585092994",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.9",
+      "positive": true,
+      "brier": "0.01",
+      "log_loss": "0.105360515658",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.123456789012",
+      "positive": false,
+      "brier": "0.015241578753",
+      "log_loss": "0.131769276363",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.123456789012",
+      "positive": true,
+      "brier": "0.768328000729",
+      "log_loss": "2.091864070681",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.999999999999",
+      "positive": false,
+      "brier": "0.999999999998",
+      "log_loss": "27.631021115929",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.999999999999",
+      "positive": true,
+      "brier": "0",
+      "log_loss": "0.000000000001",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000000000001",
+      "positive": false,
+      "brier": "0",
+      "log_loss": "0.000000000001",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000000000001",
+      "positive": true,
+      "brier": "0.999999999998",
+      "log_loss": "27.631021115929",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.7000000000005",
+      "positive": false,
+      "brier": "0.490000000001",
+      "log_loss": "1.203972804328",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.7000000000005",
+      "positive": true,
+      "brier": "0.09",
+      "log_loss": "0.356674943938",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000007",
+      "positive": false,
+      "brier": "0",
+      "log_loss": "0.0000007",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000007",
+      "positive": true,
+      "brier": "0.9999986",
+      "log_loss": "14.172185501903",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000008",
+      "positive": false,
+      "brier": "0.000000000001",
+      "log_loss": "0.0000008",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000008",
+      "positive": true,
+      "brier": "0.999998400001",
+      "log_loss": "14.038654109278",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000001",
+      "positive": false,
+      "brier": "0.000000000001",
+      "log_loss": "0.000001000001",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000001",
+      "positive": true,
+      "brier": "0.999998000001",
+      "log_loss": "13.815510557964",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000001414214",
+      "positive": false,
+      "brier": "0.000000000002",
+      "log_loss": "0.000001414215",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000001414214",
+      "positive": true,
+      "brier": "0.999997171574",
+      "log_loss": "13.468936658235",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000000000000001",
+      "positive": false,
+      "brier": null,
+      "log_loss": "0",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.000000000000001",
+      "positive": true,
+      "brier": null,
+      "log_loss": "34.538776394911",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000000000000000000000000001",
+      "positive": false,
+      "brier": null,
+      "log_loss": "0",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.0000000000000000000000000001",
+      "positive": true,
+      "brier": null,
+      "log_loss": "64.472382603833",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.8838598328751135492973542691",
+      "positive": false,
+      "brier": null,
+      "log_loss": "2.152957480044",
+      "infinite": false,
+      "log_ambiguous": false
+    },
+    {
+      "probability": "0.8838598328751135492973542691",
+      "positive": true,
+      "brier": null,
+      "log_loss": "0.123456789013",
+      "infinite": false,
+      "log_ambiguous": true
+    }
+  ]
+}
