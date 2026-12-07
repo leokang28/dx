@@ -53,6 +53,7 @@ pub mod reading;
 pub mod recovery;
 pub mod report_queries;
 pub mod roles;
+pub mod sector_study;
 pub mod security_source;
 pub(crate) mod snapshots;
 pub mod source_database;

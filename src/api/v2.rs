@@ -15,6 +15,7 @@ use crate::{
     },
     infrastructure::{
         event_study::EventStudyCaseQuery, facts::PgStore, m4_execution::M4ExecutionRepository,
+        sector_study::SectorEventQuery,
     },
 };
 use axum::{
@@ -474,6 +475,47 @@ async fn event_study_case_detail(
     Ok(Json(serde_json::to_value(detail).unwrap()))
 }
 
+async fn list_sector_studies(
+    State(store): State<PgStore>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let items = store.list_sector_studies().await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn sector_study_overview(
+    State(store): State<PgStore>,
+    q: Result<Query<StudyKeyQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let ov = store
+        .get_sector_study_overview(q.study_key.as_deref())
+        .await?;
+    Ok(Json(serde_json::to_value(ov).unwrap()))
+}
+
+async fn sector_study_events(
+    State(store): State<PgStore>,
+    q: Result<Query<SectorEventQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let page = store.query_sector_study_events(&q).await?;
+    Ok(Json(serde_json::to_value(page).unwrap()))
+}
+
+async fn sector_study_event_detail(
+    State(store): State<PgStore>,
+    event_key: Result<Path<String>, PathRejection>,
+    q: Result<Query<StudyKeyQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(event_key) = event_key
+        .map_err(|_| ApiError(DomainError::invalid("event_key", "invalid event_key").into()))?;
+    let q = query_ok(q)?;
+    let detail = store
+        .get_sector_study_event_detail(q.study_key.as_deref(), &event_key)
+        .await?;
+    Ok(Json(serde_json::to_value(detail).unwrap()))
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
@@ -519,5 +561,12 @@ pub(super) fn routes() -> Router<PgStore> {
         .route(
             "/api/v2/event-study/cases/{case_key}",
             get(event_study_case_detail),
+        )
+        .route("/api/v2/sector-study/list", get(list_sector_studies))
+        .route("/api/v2/sector-study/overview", get(sector_study_overview))
+        .route("/api/v2/sector-study/events", get(sector_study_events))
+        .route(
+            "/api/v2/sector-study/events/{event_key}",
+            get(sector_study_event_detail),
         )
 }

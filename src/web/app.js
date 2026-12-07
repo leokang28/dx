@@ -5,6 +5,14 @@ const state = {
   date: null,
   dates: [],
   snapshot: null,
+  sectorStudyKey: null,
+  sectorOverview: null,
+  sectorTrack: 'cls_concept',
+  sectorDim: 'by_level_and_topic',
+  secEvtOffset: 0,
+  secEvtLimit: 25,
+  secEvtTotal: 0,
+  selectedSecEvtKey: null,
   studyKey: null,
   studyOverview: null,
   studyDim: 'by_timing',
@@ -382,12 +390,339 @@ async function loadResearchAndSims() {
 }
 
 async function refreshAll() {
+  await loadSectorStudies();
   await loadEventStudies();
   await loadDates();
   await loadSnapshot();
   await loadHypotheses();
   await loadChangesAndShadow();
   await loadResearchAndSims();
+}
+
+function sectorOutcomeBadge(tag) {
+  const map = {
+    sustained_theme: ['badge-ok', '持续主线'],
+    one_day_fade_trap: ['badge-danger', '一日游套人'],
+    silent_board: ['badge-warn', '板块哑火'],
+    negative_drop: ['badge-danger', '利好反跌'],
+    mild_or_mixed: ['badge-info', '温和/中性'],
+  };
+  const [cls, label] = map[tag] || ['badge-info', tag];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
+function tierLabelZh(tier) {
+  const map = {
+    t0_leaders_top3: '③ 首日领涨龙头',
+    low_pos_catchup_top3: '⑤ 未抢跑低位补涨',
+    t0_midcap_core_top3: '④ 大容量中军',
+    cls_core_stocks: '② 官方核心股',
+    direct_news_stocks: '⑥ 新闻直点股',
+    laggard_contrast: '反例：后排哑火/大跌股',
+  };
+  return map[tier] || tier;
+}
+
+async function loadSectorStudies() {
+  const sel = document.getElementById('sectorStudySelect');
+  try {
+    const data = await api('/api/v2/sector-study/list');
+    const items = data.items || [];
+    sel.innerHTML = '';
+    if (items.length === 0) {
+      sel.innerHTML = '<option value="">(尚未运行两段式板块研究)</option>';
+      document.getElementById('sectorKpiGrid').innerHTML =
+        '<div class="card muted">尚无两段式板块催化研究数据。请运行 <code>dx sector-study-run --from 2025-01-01 --to 2025-12-31</code>。</div>';
+      return;
+    }
+    for (const it of items) {
+      const opt = document.createElement('option');
+      opt.value = it.study_key;
+      opt.textContent = `${it.study_key} (${it.from_date}~${it.to_date}, 概念${it.cls_events}/申万${it.sw_events})`;
+      sel.appendChild(opt);
+    }
+    if (!state.sectorStudyKey || !items.some(i => i.study_key === state.sectorStudyKey)) {
+      state.sectorStudyKey = items[0].study_key;
+    }
+    sel.value = state.sectorStudyKey;
+    await loadSectorOverview();
+    state.secEvtOffset = 0;
+    await loadSectorEvents();
+  } catch (e) {
+    document.getElementById('sectorKpiGrid').innerHTML =
+      `<div class="card muted">板块研究加载失败: ${esc(e.message)}</div>`;
+  }
+}
+
+async function loadSectorOverview() {
+  if (!state.sectorStudyKey) return;
+  const ov = await api(`/api/v2/sector-study/overview?study_key=${encodeURIComponent(state.sectorStudyKey)}`);
+  state.sectorOverview = ov;
+  renderSectorTrack();
+}
+
+function activeTrackBlock() {
+  if (!state.sectorOverview) return null;
+  const s = state.sectorOverview.summary;
+  return state.sectorTrack === 'sw_industry' ? s.sw_industry_track : s.cls_concept_track;
+}
+
+function renderSectorTrack() {
+  const ov = state.sectorOverview;
+  const blk = activeTrackBlock();
+  if (!ov || !blk) return;
+  const s = ov.summary;
+  document.querySelectorAll('#sectorTrackBtns button').forEach(btn => {
+    btn.classList.toggle('active-dim', btn.dataset.track === state.sectorTrack);
+  });
+  document.getElementById('sectorTrackBadge').textContent = blk.track_label;
+
+  const all = blk.overall;
+  const ld = (blk.tier_comparison || []).find(t => t.tier_key === 't0_leaders_top3');
+  const lp = (blk.tier_comparison || []).find(t => t.tier_key === 'low_pos_catchup_top3');
+  document.getElementById('sectorKpiGrid').innerHTML = [
+    ['当前轨道板块数', `${blk.board_count} 个`],
+    ['板块催化事件数', blk.total_events.toLocaleString()],
+    ['板块 T0 平均超额', retSpan(all.t0_mean_excess)],
+    ['板块 T+5 平均超额', retSpan(all.fwd_5d_mean_excess)],
+    ['板块内龙头 5日超额', ld ? retSpan(ld.fwd_5d_mean_excess) : '-'],
+    ['板块内低位补涨 5日超额', lp ? retSpan(lp.fwd_5d_mean_excess) : '-'],
+    ['持续主线 / 一日游套人', `<span class="ret-up">${(all.sustained_rate * 100).toFixed(1)}%</span> / <span class="ret-down">${(all.fade_trap_rate * 100).toFixed(1)}%</span>`],
+  ].map(([l, v]) => `<div class="kpi"><div class="label">${esc(l)}</div><div class="value" style="font-size:1.2rem">${v}</div></div>`).join('');
+
+  document.getElementById('sectorFindingsList').innerHTML =
+    (s.findings_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
+  document.getElementById('sectorDisclosures').innerHTML =
+    '<strong>双轨诚实披露：</strong>' + (s.disclosures || []).map(d => `<code>${esc(d)}</code>`).join(' · ');
+
+  // Stage 2: 6-Tier Stock Selection Table
+  const tierBody = document.querySelector('#sectorTierTable tbody');
+  tierBody.innerHTML = (blk.tier_comparison || []).map(r => `
+    <tr>
+      <td><strong>${esc(r.tier_label)}</strong></td>
+      <td>${r.event_count.toLocaleString()}</td>
+      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${esc(fmtPct(r.fwd_5d_median_excess))})</span></td>
+      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
+      <td>${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'}</td>
+      <td><span class="ret-up">${(r.rally_3pct_rate * 100).toFixed(1)}%</span></td>
+      <td><span class="ret-down">${(r.loss_3pct_rate * 100).toFixed(1)}%</span></td>
+    </tr>`).join('');
+
+  // Top 30 Boards table
+  const topBody = document.querySelector('#topBoardsTable tbody');
+  topBody.innerHTML = (blk.top_boards || []).map(b => `
+    <tr class="case-row" data-board="${esc(b.board_name)}">
+      <td><strong>${esc(b.board_name)}</strong> <span class="muted">${esc(b.board_code)}</span></td>
+      <td>${b.event_count} <span class="muted">(${b.b_level_events}B)</span></td>
+      <td>${retSpan(b.t0_mean_excess, 1)}</td>
+      <td>${retSpan(b.fwd_5d_mean_excess, 1)}</td>
+      <td>${retSpan(b.leaders_5d_mean_excess, 1)}</td>
+      <td>${retSpan(b.low_pos_5d_mean_excess, 1)}</td>
+      <td>${(b.sustained_rate * 100).toFixed(0)}% / ${(b.fade_trap_rate * 100).toFixed(0)}%</td>
+    </tr>`).join('');
+  topBody.querySelectorAll('tr').forEach(tr => {
+    tr.addEventListener('click', () => {
+      document.getElementById('secEvtQuery').value = tr.dataset.board;
+      state.secEvtOffset = 0;
+      loadSectorEvents();
+    });
+  });
+
+  // M4 table
+  document.getElementById('sectorGateBadge').innerHTML = ov.release_gate_status
+    ? `<span class="badge ${badgeClass(ov.release_gate_status)}">Gate: ${esc(ov.release_gate_status)}</span>` : '';
+  const m4Body = document.querySelector('#sectorM4Table tbody');
+  m4Body.innerHTML = (ov.baselines || []).map(b => {
+    let ms = '-';
+    if (b.metrics && b.metrics.calibrated_test) {
+      const m = b.metrics.calibrated_test;
+      ms = `PR-AUC=${Number(m.pr_auc).toFixed(4)} LogLoss=${Number(m.log_loss).toFixed(4)}`;
+    } else if (b.metrics && b.metrics.test) {
+      ms = `R²=${Number(b.metrics.test.r2).toFixed(4)} RMSE=${Number(b.metrics.test.rmse).toFixed(4)}`;
+    }
+    let ps = '-';
+    if (b.paired_tests && b.paired_tests.observed_improvement !== undefined) {
+      const p = b.paired_tests;
+      const hp = p.holm_adjusted_p_value != null ? Number(p.holm_adjusted_p_value).toFixed(4) : Number(p.raw_p_value).toFixed(4);
+      ps = `${Number(p.observed_improvement) >= 0 ? '+' : ''}${Number(p.observed_improvement).toFixed(5)} (p=${hp})`;
+    }
+    return `<tr><td><code>${esc(b.target_key)}</code></td><td>${esc(b.baseline_label)}</td><td>${esc(ms)}</td><td>${esc(ps)}</td></tr>`;
+  }).join('');
+
+  renderSectorSliceDim(state.sectorDim);
+}
+
+function renderSectorSliceDim(dimKey) {
+  state.sectorDim = dimKey;
+  document.querySelectorAll('#sectorDimBtns button').forEach(btn => {
+    btn.classList.toggle('active-dim', btn.dataset.dim === dimKey);
+  });
+  const blk = activeTrackBlock();
+  if (!blk) return;
+  const rows = blk[dimKey] || [];
+  renderCurveSvgInto('sectorCurveChart', rows);
+  const tbody = document.querySelector('#sectorSliceTable tbody');
+  tbody.innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${esc(r.label)}</strong></td>
+      <td>${r.count.toLocaleString()} <span class="muted">(${(r.pct_of_total * 100).toFixed(1)}%)</span></td>
+      <td>${retSpan(r.t0_mean_excess)} <span class="muted">(${esc(fmtPct(r.t0_median_excess))})</span></td>
+      <td>${retSpan(r.t0_gap_mean)} / ${retSpan(r.t0_intraday_body_mean)}</td>
+      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
+      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'})</span></td>
+      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
+      <td>${(r.sustained_rate * 100).toFixed(1)}%</td>
+      <td>${(r.fade_trap_rate * 100).toFixed(1)}%</td>
+      <td>${(r.silent_rate * 100).toFixed(1)}%</td>
+    </tr>`).join('');
+}
+
+async function loadSectorEvents() {
+  if (!state.sectorStudyKey) return;
+  const params = new URLSearchParams({
+    study_key: state.sectorStudyKey,
+    track: state.sectorTrack,
+    limit: String(state.secEvtLimit),
+    offset: String(state.secEvtOffset),
+    sort: document.getElementById('secEvtSort').value || 'date_desc',
+  });
+  const q = document.getElementById('secEvtQuery').value.trim();
+  const lvl = document.getElementById('secEvtLevel').value;
+  const tm = document.getElementById('secEvtTiming').value;
+  const oc = document.getElementById('secEvtOutcome').value;
+  if (q) params.set('q', q);
+  if (lvl) params.set('level', lvl);
+  if (tm) params.set('timing', tm);
+  if (oc) params.set('outcome', oc);
+
+  const page = await api(`/api/v2/sector-study/events?${params.toString()}`);
+  state.secEvtTotal = page.total;
+  const items = page.items || [];
+  document.getElementById('sectorEventCountMeta').textContent = `命中 ${page.total.toLocaleString()} 次板块催化`;
+  const start = page.total === 0 ? 0 : page.offset + 1;
+  const end = Math.min(page.total, page.offset + items.length);
+  document.getElementById('secEvtPageMeta').textContent = `第 ${start}-${end} / ${page.total.toLocaleString()} 条`;
+  document.getElementById('secEvtPrevBtn').disabled = page.offset <= 0;
+  document.getElementById('secEvtNextBtn').disabled = page.offset + items.length >= page.total;
+
+  const tbody = document.querySelector('#secEvtsTable tbody');
+  if (items.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">没有符合筛选条件的板块催化事件</td></tr>';
+    return;
+  }
+  tbody.innerHTML = items.map(e => `
+    <tr class="case-row ${state.selectedSecEvtKey === e.event_key ? 'selected' : ''}" data-key="${esc(e.event_key)}">
+      <td>${esc(e.effective_session)}</td>
+      <td>
+        <strong>${esc(e.board_name)}</strong> <span class="muted">(${e.member_count_traded}股 · ${e.article_count}条)</span>
+        <div class="muted" style="font-size:0.78rem">${esc(e.title.slice(0, 36))}</div>
+      </td>
+      <td>
+        <span class="badge ${e.news_level === 'B' ? 'badge-warn' : 'badge-info'}">${esc(e.news_level)}级</span>
+        <div class="muted" style="font-size:0.75rem">${esc(timingShort(e.timing_bucket))}</div>
+      </td>
+      <td>${retSpan(e.t0_excess_ret, 1)}</td>
+      <td>${retSpan(e.fwd_5d_excess, 1)}</td>
+      <td>${retSpan(e.leaders_5d_excess, 1)} / ${retSpan(e.low_pos_5d_excess, 1)}</td>
+      <td>${sectorOutcomeBadge(e.outcome_tag)}</td>
+    </tr>`).join('');
+
+  tbody.querySelectorAll('.case-row').forEach(tr => {
+    tr.addEventListener('click', () => loadSectorEventDetail(tr.dataset.key));
+  });
+  if (items.length > 0 && (!state.selectedSecEvtKey || !items.some(i => i.event_key === state.selectedSecEvtKey))) {
+    await loadSectorEventDetail(items[0].event_key);
+  }
+}
+
+async function loadSectorEventDetail(eventKey) {
+  state.selectedSecEvtKey = eventKey;
+  document.querySelectorAll('#secEvtsTable tbody tr').forEach(r => {
+    r.classList.toggle('selected', r.dataset.key === eventKey);
+  });
+  const pane = document.getElementById('secEvtDetailPane');
+  pane.innerHTML = '<p class="muted">正在加载板块 K 线与 6 梯队筛选个股明细...</p>';
+  try {
+    const det = await api(`/api/v2/sector-study/events/${encodeURIComponent(eventKey)}?study_key=${encodeURIComponent(state.sectorStudyKey)}`);
+    const e = det.event;
+    const peers = det.contrasting_peers || [];
+
+    const metrics = [
+      ['板块前3日', retSpan(e.pre_ret_3d)],
+      ['板块T0跳空', retSpan(e.t0_gap_ret)],
+      ['板块T0实体', retSpan(e.t0_intraday_body)],
+      ['板块T0超额', retSpan(e.t0_excess_ret)],
+      ['上涨家数比', e.t0_up_ratio != null ? `${(e.t0_up_ratio * 100).toFixed(0)}%` : '-'],
+      ['放量强股数', `${e.t0_strong_breadth} / ${e.member_count_traded}`],
+      ['板块T+1', retSpan(e.fwd_1d_excess)],
+      ['板块T+5', retSpan(e.fwd_5d_excess)],
+      ['板块T+10', retSpan(e.fwd_10d_excess)],
+      ['板块连续活跃', `${e.board_streak_days}天`],
+    ].map(([l, v]) => `<div class="mini-metric"><div class="label">${esc(l)}</div><div class="val">${v}</div></div>`).join('');
+
+    // Group screened picks by tier
+    const picks = e.screened_picks || [];
+    const picksHtml = picks.length === 0
+      ? '<p class="muted">当日无满足梯队条件的筛选标的</p>'
+      : `<div class="table-wrap" style="margin-top:0.5rem"><table>
+          <thead><tr><th>筛选梯队</th><th>标的 (核心?)</th><th>前3日</th><th>T0超额(量比)</th><th>T+1</th><th>T+5</th><th>T+10</th></tr></thead>
+          <tbody>${picks.map(p => `
+            <tr>
+              <td><span class="badge ${p.tier === 'laggard_contrast' ? 'badge-danger' : 'badge-info'}">${esc(tierLabelZh(p.tier))}</span></td>
+              <td>
+                <strong>${esc(p.security_name)}</strong> <span class="muted">${esc(p.security_id)}</span>
+                ${p.is_core ? '<span class="badge badge-warn">核心</span>' : ''}
+                ${p.assoc_desc ? `<div class="muted" style="font-size:0.74rem">${esc(p.assoc_desc.slice(0, 48))}</div>` : ''}
+              </td>
+              <td>${retSpan(p.pre_ret_3d, 1)}</td>
+              <td>${retSpan(p.t0_excess_ret, 1)} <span class="muted">${p.t0_amount_ratio != null ? '(' + Number(p.t0_amount_ratio).toFixed(1) + 'x)' : ''}</span></td>
+              <td>${retSpan(p.fwd_1d_excess, 1)}</td>
+              <td>${retSpan(p.fwd_5d_excess, 1)}</td>
+              <td>${retSpan(p.fwd_10d_excess, 1)}</td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+
+    const extras = (e.extra_titles || []).length
+      ? `<div class="muted" style="margin-top:0.35rem">同日其余相关电报：${e.extra_titles.map(t => `<div>· ${esc(t)}</div>`).join('')}</div>` : '';
+
+    const peersHtml = peers.length === 0 ? '' : `
+      <h4 style="margin:0.8rem 0 0.4rem;font-size:0.9rem">同期板块反例对照（防幸存者偏差 · 点击切换）</h4>
+      <div class="feed">${peers.map(p => `
+        <div class="peer-chip" data-key="${esc(p.event_key)}">
+          <div><strong>${esc(p.board_name)}</strong> <span class="muted">${esc(p.effective_session)} · ${esc(p.title.slice(0, 30))}</span></div>
+          <div style="white-space:nowrap">板块T0 ${retSpan(p.t0_excess_ret, 1)} · 5日 ${retSpan(p.fwd_5d_excess, 1)} ${sectorOutcomeBadge(p.outcome_tag)}</div>
+        </div>`).join('')}</div>`;
+
+    pane.innerHTML = `
+      <div class="feed-item-head">
+        <div>
+          <strong style="font-size:1.05rem">${esc(e.board_name)} (${esc(e.board_code)})</strong>
+          <span class="badge ${e.news_level === 'B' ? 'badge-warn' : 'badge-info'}">${esc(e.news_level)}级 · ${esc(e.primary_topic)}</span>
+          ${sectorOutcomeBadge(e.outcome_tag)}
+        </div>
+        <span class="muted">T0=${esc(e.effective_session)} · 关键词: <code>${esc(e.matched_keyword)}</code></span>
+      </div>
+      <div class="news-quote">
+        <div><strong>${esc(e.title)}</strong></div>
+        <div class="muted" style="margin:0.2rem 0">发布时间(上海)：<code>${esc(e.published_at_shanghai)}</code> · ${esc(timingShort(e.timing_bucket))} · 当日命中 ${e.article_count} 条电报 (B级 ${e.b_level_count} 条)</div>
+        <div>${esc(e.content_excerpt)}</div>
+        ${extras}
+      </div>
+      <div class="chart-wrap">${buildKlineSvg(e)}</div>
+      <div class="mini-metrics">${metrics}</div>
+      <h4 style="margin:0.8rem 0 0.35rem;font-size:0.92rem">第二段：当日板块内 6 梯队筛出的标的与 T+1 / T+5 / T+10 实测对照</h4>
+      ${picksHtml}
+      ${peersHtml}
+    `;
+    pane.querySelectorAll('.peer-chip').forEach(ch => {
+      ch.addEventListener('click', () => loadSectorEventDetail(ch.dataset.key));
+    });
+  } catch (err) {
+    pane.innerHTML = `<p class="muted">加载板块事件详情失败: ${esc(err.message)}</p>`;
+  }
 }
 
 function fmtPct(v, digits = 2) {
@@ -528,7 +863,11 @@ function renderSliceDimension(dimKey) {
 }
 
 function renderEventCurveSvg(rows) {
-  const wrap = document.getElementById('eventCurveChart');
+  renderCurveSvgInto('eventCurveChart', rows);
+}
+
+function renderCurveSvgInto(containerId, rows) {
+  const wrap = document.getElementById(containerId);
   const palette = ['#38bdf8', '#f59e0b', '#f87171', '#4ade80', '#c084fc', '#fb7185', '#2dd4bf', '#94a3b8'];
   const series = rows.filter(r => r.curve && r.curve.length > 0);
   if (series.length === 0) {
@@ -896,6 +1235,56 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('severityFilter').addEventListener('change', loadChangesAndShadow);
   document.getElementById('reloadResearchBtn').addEventListener('click', loadResearchAndSims);
   document.getElementById('reloadSimBtn').addEventListener('click', loadResearchAndSims);
+
+  document.getElementById('sectorStudySelect').addEventListener('change', async (e) => {
+    state.sectorStudyKey = e.target.value || null;
+    state.secEvtOffset = 0;
+    state.selectedSecEvtKey = null;
+    await loadSectorOverview();
+    await loadSectorEvents();
+  });
+  document.getElementById('reloadSectorBtn').addEventListener('click', loadSectorStudies);
+  document.querySelectorAll('#sectorTrackBtns button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.sectorTrack = btn.dataset.track;
+      state.secEvtOffset = 0;
+      state.selectedSecEvtKey = null;
+      renderSectorTrack();
+      loadSectorEvents();
+    });
+  });
+  document.querySelectorAll('#sectorDimBtns button').forEach(btn => {
+    btn.addEventListener('click', () => renderSectorSliceDim(btn.dataset.dim));
+  });
+  document.getElementById('searchSecEvtsBtn').addEventListener('click', () => {
+    state.secEvtOffset = 0;
+    state.selectedSecEvtKey = null;
+    loadSectorEvents();
+  });
+  document.getElementById('secEvtQuery').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.secEvtOffset = 0;
+      state.selectedSecEvtKey = null;
+      loadSectorEvents();
+    }
+  });
+  ['secEvtLevel', 'secEvtTiming', 'secEvtOutcome', 'secEvtSort'].forEach(id => {
+    document.getElementById(id).addEventListener('change', () => {
+      state.secEvtOffset = 0;
+      state.selectedSecEvtKey = null;
+      loadSectorEvents();
+    });
+  });
+  document.getElementById('secEvtPrevBtn').addEventListener('click', () => {
+    state.secEvtOffset = Math.max(0, state.secEvtOffset - state.secEvtLimit);
+    loadSectorEvents();
+  });
+  document.getElementById('secEvtNextBtn').addEventListener('click', () => {
+    if (state.secEvtOffset + state.secEvtLimit < state.secEvtTotal) {
+      state.secEvtOffset += state.secEvtLimit;
+      loadSectorEvents();
+    }
+  });
 
   document.getElementById('studySelect').addEventListener('change', async (e) => {
     state.studyKey = e.target.value || null;

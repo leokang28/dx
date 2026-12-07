@@ -340,7 +340,97 @@ pub struct EventStudyBuildOutput {
 type PrefixPatterns = HashMap<(char, char), Vec<(Vec<char>, usize)>>;
 type CaseFilterSpec<'a> = (&'a str, &'a str, fn(&EventStudyCase) -> bool);
 
+const GENERIC_COLLISION_STOCK_NAMES: &[&str] = &[
+    "机器人",
+    "农产品",
+    "太平洋",
+    "太阳能",
+    "新产业",
+    "中国软件",
+    "中国电影",
+    "中国出版",
+    "国际医学",
+    "数字政通",
+    "航天信息",
+    "第一创业",
+    "商业城",
+    "医药商业",
+    "新材料",
+    "新能源",
+    "人工智能",
+    "大数据",
+    "云计算",
+    "物联网",
+    "半导体",
+];
+
+const RESEARCH_CITE_TOKENS: &[&str] = &[
+    "研报",
+    "报告",
+    "指出",
+    "认为",
+    "表示",
+    "点评",
+    "预测",
+    "维持",
+    "评级",
+    "测算",
+    "预计",
+    "分析师",
+    "团队",
+    "观点",
+    "首席",
+    "发布研究",
+    "研判",
+    "称",
+];
+
+const CORPORATE_SUBJECT_FOLLOWERS: &[&str] = &[
+    "：", ":", "(", "（", "公告", "涨停", "跌停", "股份", "公司", "拟", "披露", "发布", "签署",
+    "签订", "中标", "回应", "互动", "一字", "盘中", "午后", "拉升", "大涨", "大跌",
+];
+
+fn is_generic_collision_name(name: &str) -> bool {
+    GENERIC_COLLISION_STOCK_NAMES.contains(&name)
+}
+
+fn is_financial_institution_name(name: &str) -> bool {
+    name.ends_with("证券")
+        || matches!(
+            name,
+            "中金公司"
+                | "东方财富"
+                | "同花顺"
+                | "大智慧"
+                | "指南针"
+                | "招商银行"
+                | "中国银行"
+                | "工商银行"
+                | "建设银行"
+                | "农业银行"
+                | "交通银行"
+                | "兴业银行"
+                | "平安银行"
+                | "民生银行"
+                | "中信银行"
+                | "光大银行"
+                | "浦发银行"
+                | "中国人寿"
+                | "中国平安"
+        )
+}
+
+fn context_window_after(chars: &[char], end: usize, max_len: usize) -> String {
+    chars[end..chars.len().min(end + max_len)].iter().collect()
+}
+
+fn context_window_before(chars: &[char], start: usize, max_len: usize) -> String {
+    chars[start.saturating_sub(max_len)..start].iter().collect()
+}
+
 /// Fast deterministic multi-pattern Chinese equity matcher (zero extra crates).
+/// Guards against generic Chinese noun collisions (e.g. "机器人", "农产品", "太阳能", "太平洋")
+/// and excludes broker/bank analyst research-report citations (e.g. "中信证券研报指出...").
 pub struct EntityIndex {
     metas: Vec<SecurityMeta>,
     by_code6: HashMap<String, usize>,
@@ -428,7 +518,9 @@ impl EntityIndex {
                 for (pat, idx) in cands {
                     let plen = pat.len();
                     if i + plen <= n && chars[i..i + plen] == pat[..] {
-                        if self.eligible_on(*idx, effective_session) {
+                        if self.eligible_on(*idx, effective_session)
+                            && self.passes_context_guard(*idx, &chars, i, i + plen)
+                        {
                             found.entry(*idx).or_insert("name_hint");
                         }
                         break;
@@ -438,6 +530,43 @@ impl EntityIndex {
             i += 1;
         }
         found.into_iter().collect()
+    }
+
+    fn passes_context_guard(&self, idx: usize, chars: &[char], start: usize, end: usize) -> bool {
+        let name = self.metas[idx].name.trim();
+        let after = context_window_after(chars, end, 16);
+        let before = context_window_before(chars, start, 6);
+
+        // 1. Generic noun stock names (e.g. 机器人 / 农产品 / 太阳能 / 太平洋 / 新产业)
+        // must appear as an explicit corporate subject (e.g. "机器人：..." or "机器人公告")
+        // rather than inside industry phrases like "人形机器人" / "太阳能发电".
+        if is_generic_collision_name(name) {
+            let preceded_by_compound = before.chars().last().is_some_and(|c| {
+                !matches!(
+                    c,
+                    '【' | '[' | ' ' | '\n' | '，' | '、' | '。' | '；' | '：' | ':' | '"' | '“'
+                )
+            });
+            if preceded_by_compound {
+                return false;
+            }
+            let has_subject_cue = CORPORATE_SUBJECT_FOLLOWERS
+                .iter()
+                .any(|cue| after.starts_with(cue));
+            if !has_subject_cue {
+                return false;
+            }
+        }
+
+        // 2. Broker / bank names cited as research-report commentators ("中信证券研报指出...")
+        // are NOT catalysts for the brokerage's own stock.
+        if is_financial_institution_name(name)
+            && RESEARCH_CITE_TOKENS.iter().any(|tok| after.contains(tok))
+        {
+            return false;
+        }
+
+        true
     }
 
     fn eligible_on(&self, idx: usize, session: NaiveDate) -> bool {
@@ -2231,6 +2360,60 @@ mod tests {
         let m2 = index.match_text("未来芯片(688999)获大额订单", d_late);
         assert_eq!(m2.len(), 1);
         assert_eq!(m2[0].1, "code");
+    }
+
+    #[test]
+    fn entity_matcher_blocks_generic_noun_and_broker_citation_noise() {
+        let index = EntityIndex::build(vec![
+            SecurityMeta {
+                code: "300024.SZ".into(),
+                name: "机器人".into(),
+                exchange: "SZ".into(),
+                industry: "机械设备".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2009, 10, 30).unwrap()),
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "600030.SH".into(),
+                name: "中信证券".into(),
+                exchange: "SH".into(),
+                industry: "非银金融".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2003, 1, 6).unwrap()),
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "000591.SZ".into(),
+                name: "太阳能".into(),
+                exchange: "SZ".into(),
+                industry: "公用事业".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(1996, 2, 8).unwrap()),
+                delist_date: None,
+            },
+        ]);
+        let d = NaiveDate::from_ymd_opt(2025, 3, 10).unwrap();
+
+        // Industry / macro phrases & broker research citations MUST NOT false-match!
+        let noisy = index.match_text(
+            "中信证券研报指出，人形机器人与太阳能发电产业2025年将迎来高速增长",
+            d,
+        );
+        assert!(noisy.is_empty(), "unexpected false match: {noisy:?}");
+
+        // Genuine company announcement subjects or explicit codes MUST still match!
+        let real1 = index.match_text("机器人：拟签订3亿元工业自动化合同", d);
+        assert_eq!(real1.len(), 1);
+        assert_eq!(index.meta(real1[0].0).code, "300024.SZ");
+
+        let real2 = index.match_text("中信证券：2025年净利润同比增长22%", d);
+        assert_eq!(real2.len(), 1);
+        assert_eq!(index.meta(real2[0].0).code, "600030.SH");
+
+        let real3 = index.match_text("中节能太阳能(000591)披露定增进展", d);
+        assert_eq!(real3.len(), 1);
+        assert_eq!(index.meta(real3[0].0).code, "000591.SZ");
     }
 
     #[test]

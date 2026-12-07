@@ -462,6 +462,17 @@ enum Command {
         #[arg(long, default_value = "2025-full-year")]
         study_key: String,
     },
+    /// 两段式「消息→板块/概念→板块内6梯队选股」历史对照研究（双轨：财联社公开概念板块 + 申万31官方行业指数）。
+    SectorStudyRun {
+        #[arg(long, default_value = ".env")]
+        env_file: std::path::PathBuf,
+        #[arg(long)]
+        from: chrono::NaiveDate,
+        #[arg(long)]
+        to: chrono::NaiveDate,
+        #[arg(long, default_value = "2025-two-stage")]
+        study_key: String,
+    },
 }
 
 #[tokio::main]
@@ -1592,6 +1603,18 @@ async fn main() -> anyhow::Result<()> {
             let store = PgStore::new(pool);
             let res = store
                 .run_historical_event_study(&env_file, &study_key, from, to)
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Command::SectorStudyRun {
+            env_file,
+            from,
+            to,
+            study_key,
+        } => {
+            let store = PgStore::new(pool);
+            let res = store
+                .run_historical_sector_study(&env_file, &study_key, from, to)
                 .await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }

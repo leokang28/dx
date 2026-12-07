@@ -37,7 +37,8 @@
   </section>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="event-study">新闻×K线对照研究</button>
+    <button class="tab active" data-tab="sector-study">板块/概念催化与选股对照</button>
+    <button class="tab" data-tab="event-study">个股直连新闻×K线</button>
     <button class="tab" data-tab="overview">盘后市场总览</button>
     <button class="tab" data-tab="themes">题材详情与时间轴</button>
     <button class="tab" data-tab="security">个股多题材归因</button>
@@ -47,8 +48,198 @@
   </nav>
 
   <main class="container">
-    <!-- Tab 0: Historical News x K-Line Event Study -->
-    <section id="tab-event-study" class="panel active">
+    <!-- Hero Tab: Two-Stage Sector/Concept Catalysis & 6-Tier Stock Screening -->
+    <section id="tab-sector-study" class="panel active">
+      <div class="panel-header">
+        <h2>两段式热点研究：消息 → 板块/概念 K 线 → 板块内 6 梯队选股对照</h2>
+        <div class="inline-actions">
+          <div class="inline-actions" id="sectorTrackBtns">
+            <button class="btn btn-sm active-dim" data-track="cls_concept">轨道1：财联社概念板块 (细粒度)</button>
+            <button class="btn btn-sm" data-track="sw_industry">轨道2：申万31官方行业 (无未来函数对照)</button>
+          </div>
+          <select id="sectorStudySelect"></select>
+          <button id="reloadSectorBtn" class="btn btn-primary">刷新</button>
+        </div>
+      </div>
+
+      <div id="sectorKpiGrid" class="kpi-grid"></div>
+
+      <div class="card">
+        <h3>核心检验结论（双轨交叉验证）与方法论边界</h3>
+        <ul id="sectorFindingsList" class="findings-list"></ul>
+        <div id="sectorDisclosures" class="muted" style="margin-top:0.5rem"></div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>第二段核心对照：板块受消息催化后，不同选股梯队 T0 收盘后真实表现</h3>
+          <span id="sectorTrackBadge" class="badge badge-info"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="sectorTierTable">
+            <thead>
+              <tr>
+                <th>板块内选股逻辑</th>
+                <th>有效事件数</th>
+                <th>T+1 超额</th>
+                <th>T+3 超额</th>
+                <th>T+5 平均超额 (中位)</th>
+                <th>T+10 超额</th>
+                <th>5日胜率</th>
+                <th>5日涨&gt;=3%率</th>
+                <th>5日亏&gt;=3%率</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>第一段板块级验证：消息前后 T-5 ~ T+10 板块累计超额曲线与分组矩阵</h3>
+          <div class="inline-actions" id="sectorDimBtns">
+            <button class="btn btn-sm active-dim" data-dim="by_level_and_topic">电报级别 &amp; 频道</button>
+            <button class="btn btn-sm" data-dim="by_timing">发布时点(盘中/盘后)</button>
+            <button class="btn btn-sm" data-dim="by_pre_runup">板块前3日抢跑</button>
+            <button class="btn btn-sm" data-dim="by_t0_reaction">板块首日K线反应</button>
+            <button class="btn btn-sm" data-dim="by_news_heat">当日消息刷屏密度</button>
+          </div>
+        </div>
+        <div id="sectorCurveChart" class="chart-wrap"></div>
+        <div class="table-wrap" style="margin-top:0.85rem">
+          <table id="sectorSliceTable">
+            <thead>
+              <tr>
+                <th>分组维度</th>
+                <th>事件数 (占比)</th>
+                <th>板块T0超额(中位)</th>
+                <th>T0跳空 / 实体</th>
+                <th>T+1超额</th>
+                <th>T+3超额</th>
+                <th>T+5超额(胜率)</th>
+                <th>T+10超额</th>
+                <th>板块延续率</th>
+                <th>一日游套人率</th>
+                <th>哑火无反应率</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <h3>2025 高频热点板块排行（板块 vs 龙头 vs 低位补涨）</h3>
+          <div class="table-wrap" style="max-height:360px;overflow-y:auto">
+            <table id="topBoardsTable">
+              <thead>
+                <tr>
+                  <th>板块/概念</th>
+                  <th>事件(B级)</th>
+                  <th>板块T0</th>
+                  <th>板块5日</th>
+                  <th>龙头5日</th>
+                  <th>低位补涨5日</th>
+                  <th>延续/套人</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="panel-header">
+            <h3>M4 样本外检验（板块级 &amp; 梯队级）</h3>
+            <span id="sectorGateBadge"></span>
+          </div>
+          <div class="table-wrap" style="max-height:360px;overflow-y:auto">
+            <table id="sectorM4Table">
+              <thead>
+                <tr>
+                  <th>目标</th>
+                  <th>基线</th>
+                  <th>样本外指标</th>
+                  <th>相对B0提升 / Holm p</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>板块催化案例逐条复盘（上方板块 K 线 + 下方 6 梯队筛选个股明细）</h3>
+          <span id="sectorEventCountMeta" class="muted"></span>
+        </div>
+        <div class="filter-bar">
+          <input id="secEvtQuery" type="text" placeholder="搜索板块/概念/关键词/标题（如 人形机器人、CPO、固态电池、低空经济）..." />
+          <select id="secEvtLevel">
+            <option value="">全部电报级别</option>
+            <option value="B">仅 B 级重要电报</option>
+            <option value="C">仅 C 级普通电报</option>
+          </select>
+          <select id="secEvtTiming">
+            <option value="">全部发布时点</option>
+            <option value="pre_open">开盘前</option>
+            <option value="intraday">盘中</option>
+            <option value="after_close_next_day">收盘后→次日</option>
+            <option value="weekend_holiday">休市→节后</option>
+          </select>
+          <select id="secEvtOutcome">
+            <option value="">全部板块结局</option>
+            <option value="sustained_theme">持续主线 (5日>=+2%)</option>
+            <option value="one_day_fade_trap">一日游套人 (首日涨→5日跌)</option>
+            <option value="silent_board">板块哑火无反应</option>
+            <option value="negative_drop">利好反跌</option>
+          </select>
+          <select id="secEvtSort">
+            <option value="date_desc">按日期倒序</option>
+            <option value="heat_desc">按当日新闻热度</option>
+            <option value="t0_desc">按板块T0超额最高</option>
+            <option value="fwd5_desc">按板块5日超额最高</option>
+            <option value="fwd5_asc">按板块5日超额最惨</option>
+          </select>
+          <button id="searchSecEvtsBtn" class="btn btn-primary">筛选</button>
+        </div>
+
+        <div class="case-explorer-grid">
+          <div>
+            <div class="table-wrap">
+              <table id="secEvtsTable">
+                <thead>
+                  <tr>
+                    <th>T0日期</th>
+                    <th>板块 / 催化新闻</th>
+                    <th>级别/时点</th>
+                    <th>板块T0</th>
+                    <th>板块5日</th>
+                    <th>龙头 / 补涨5日</th>
+                    <th>结局</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="pager">
+              <button id="secEvtPrevBtn" class="btn btn-sm">上一页</button>
+              <span id="secEvtPageMeta" class="muted"></span>
+              <button id="secEvtNextBtn" class="btn btn-sm">下一页</button>
+            </div>
+          </div>
+
+          <div id="secEvtDetailPane" class="case-detail-pane">
+            <p class="muted">点击左侧任意 2025 板块催化事件，即可在此查看 <strong>板块/概念 T-5 ~ T+10 K线图</strong> 及 <strong>板块内 6 梯队筛出的具体个股名单与后续 1/5/10 日超额收益</strong>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 1: Historical Single-Stock News x K-Line Event Study -->
+    <section id="tab-event-study" class="panel">
       <div class="panel-header">
         <h2>历史新闻 × K线热点炒作逻辑对照研究</h2>
         <div class="inline-actions">

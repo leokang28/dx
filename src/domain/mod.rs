@@ -111,3 +111,4 @@ pub mod role_request;
 pub mod role_resilience;
 pub mod role_result;
 pub mod role_simple;
+pub mod sector_study;
