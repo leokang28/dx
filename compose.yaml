@@ -21,7 +21,7 @@ services:
     environment:
       DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx_v2
     ports:
-      - "127.0.0.1:${DX_HTTP_PORT:-18082}:8080"
+      - "127.0.0.1:${DX_HTTP_PORT:-18080}:8080"
     depends_on:
       postgres:
         condition: service_healthy

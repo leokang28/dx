@@ -74,7 +74,7 @@ bash scripts/check.sh
 
 ## 隔离 Docker 部署（不干扰旧生产 `dx-postgres-1`）
 
-v2 的 `compose.yaml` 使用独立项目名 `dx-v2`、独立数据库 `dx_v2`、独立卷 `postgres-v2-data` 及独立本机端口 `127.0.0.1:18082`：
+v2 的 `compose.yaml` 使用独立项目名 `dx-v2`、独立数据库 `dx_v2`、独立卷 `postgres-v2-data` 及本机端口 `127.0.0.1:18080`（可通过 `DX_HTTP_PORT` 覆盖）：
 
 ```sh
 bash scripts/configure-local.sh

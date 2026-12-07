@@ -13,9 +13,9 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
     exit 1
   fi
   task_db_container=$(docker compose --env-file .local/compose.env ps -q postgres)
-  task_db_address=$(docker inspect --format '{{(index .NetworkSettings.Networks "dx_default").IPAddress}}' "$task_db_container")
+  task_db_address=$(docker inspect --format '{{(index .NetworkSettings.Networks "dx-v2_default").IPAddress}}' "$task_db_container")
   if [[ -z "$task_db_address" ]]; then echo 'Local PostgreSQL container is not running.' >&2; exit 1; fi
-  export DATABASE_URL="postgres://dx_app:$task_app_password@$task_db_address:5432/dx"
+  export DATABASE_URL="postgres://dx_app:$task_app_password@$task_db_address:5432/dx_v2"
   unset task_app_password task_value
 fi
 cargo build --locked --bin dx
