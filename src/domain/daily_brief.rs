@@ -152,6 +152,8 @@ pub struct DailyLinkageBrief {
     pub top_weak_concepts: Vec<BoardLinkageSnapshot>,
     pub all_sw_industries: Vec<BoardLinkageSnapshot>,
     pub evening_buzz_concepts: Vec<BoardLinkageSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_news_concepts: Vec<BoardLinkageSnapshot>,
     pub summary_bullets: Vec<String>,
     pub disclosures: Vec<String>,
     pub content_hash: String,
@@ -742,13 +744,30 @@ pub fn build_daily_linkage_brief(
                 .filter(|n| n.session_phase == "evening_after_close" && n.level == "B")
                 .count();
 
-            // Sort latest news: evening first, then B-level first, then latest published_at.
+            // Sort latest news: real catalyst news before ex-post recaps ("涨停分析/复盘/收评"),
+            // then evening first, then B-level first, then latest published_at.
+            let is_recap_title = |title: &str| -> usize {
+                usize::from(
+                    title.contains("涨停分析")
+                        || title.contains("涨停复盘")
+                        || title.contains("收评")
+                        || title.contains("午评")
+                        || title.contains("龙虎榜")
+                        || title.contains("新闻精选")
+                        || title.contains("早报")
+                        || title.contains("晚报")
+                        || title.contains("盘前必读"),
+                )
+            };
             news_list.sort_by(|a, b| {
+                let ra = is_recap_title(&a.title);
+                let rb = is_recap_title(&b.title);
                 let pa = usize::from(a.session_phase != "evening_after_close");
                 let pb = usize::from(b.session_phase != "evening_after_close");
                 let la = usize::from(a.level != "B");
                 let lb = usize::from(b.level != "B");
-                pa.cmp(&pb)
+                ra.cmp(&rb)
+                    .then_with(|| pa.cmp(&pb))
                     .then_with(|| la.cmp(&lb))
                     .then_with(|| b.published_at.cmp(&a.published_at))
             });
@@ -978,6 +997,16 @@ pub fn build_daily_linkage_brief(
                 .total_cmp(&b.excess_ret.unwrap_or(0.0))
         })
     });
+    let silent_news_concepts: Vec<BoardLinkageSnapshot> = silent_cands
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(i, b)| {
+            let mut c = (*b).clone();
+            c.rank = i + 1;
+            c
+        })
+        .collect();
     let news_silent_or_fade: Vec<QuadrantBoardPill> =
         silent_cands.into_iter().take(8).map(to_pill).collect();
     let evening_watch: Vec<QuadrantBoardPill> =
@@ -1075,6 +1104,7 @@ pub fn build_daily_linkage_brief(
         top_weak_concepts,
         all_sw_industries,
         evening_buzz_concepts,
+        silent_news_concepts,
         summary_bullets,
         disclosures: vec![
             "exploratory_post_close_linkage: 每日盘后联动复盘仅用于客观研究，不构成投资建议。".into(),

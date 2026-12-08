@@ -1,1659 +1,1794 @@
-'use strict';
+"use strict";
 
-const state = {
-  mode: 'exploratory',
-  date: null,
-  dates: [],
-  snapshot: null,
-  briefDate: null,
-  briefData: null,
-  briefListKey: 'top_strong_concepts',
-  selectedBriefBoardCode: null,
-  sectorStudyKey: null,
-  sectorOverview: null,
-  sectorTrack: 'cls_concept',
-  sectorDim: 'by_level_and_topic',
-  secEvtOffset: 0,
-  secEvtLimit: 25,
-  secEvtTotal: 0,
-  selectedSecEvtKey: null,
-  studyKey: null,
-  studyOverview: null,
-  studyDim: 'by_timing',
-  caseOffset: 0,
-  caseLimit: 25,
-  caseTotal: 0,
-  selectedCaseKey: null,
-};
+(() => {
+  // ==================== Global State ====================
+  const state = {
+    activeTab: "daily",
+    briefDates: [],
+    selectedBriefDate: "",
+    brief: null,
+    rankMode: "strong", // strong | evening | weak | silent | sw
+    selectedBoardKey: "", // `${track}:${board_code}`
+    newsPhase: "all", // all | evening | daytime
 
-function esc(value) {
-  if (value === null || value === undefined) return '';
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+    // Tab 2: 2025 Empirical Validation
+    sectorStudiesLoaded: false,
+    sectorStudyKey: "2025-two-stage-ew",
+    sectorOverview: null,
+    historyTrack: "cls_concept", // cls_concept | sw_industry
+    curveDim: "by_pre_runup",
+    tierViewTable: false,
+    sliceViewTable: false,
+    sectorEvents: [],
+    selectedSectorEventKey: "",
 
-function badgeClass(val) {
-  const s = String(val || '').toLowerCase();
-  if (['complete', 'published', 'supported', 'exact_match', 'expanding', 'emerging', 'passed_shadow_gate', 'full_synthetic'].includes(s)) return 'badge-ok';
-  if (['invalidated', 'critical', 'mismatch', 'failed', 'unavailable', 'declining', 'blocked_missing_rules'].includes(s)) return 'badge-danger';
-  if (['partial', 'degraded', 'weakened', 'unresolved', 'expired', 'warning', 'minor_diff', 'diverging', 'crowded', 'limited_real_source'].includes(s)) return 'badge-warn';
-  return 'badge-info';
-}
-
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
-  if (!res.ok) {
-    const code = data && data.error && data.error.code ? data.error.code : `HTTP ${res.status}`;
-    throw new Error(code);
-  }
-  return data;
-}
-
-function setBannerMeta(snap) {
-  const el = document.getElementById('contextMeta');
-  if (!snap) {
-    el.textContent = `模式=${state.mode} · 暂无已发布盘后快照`;
-    return;
-  }
-  el.textContent = `交易日=${snap.trade_date} · as_of=${snap.as_of} · 模式=${snap.mode} · 质量=${snap.data_quality} · v${snap.snapshot_version}`;
-}
-
-async function loadDates() {
-  const sel = document.getElementById('dateSelect');
-  try {
-    const data = await api(`/api/v2/dates?mode=${encodeURIComponent(state.mode)}&limit=300`);
-    state.dates = data.items || [];
-    sel.innerHTML = '';
-    if (state.dates.length === 0) {
-      sel.innerHTML = '<option value="">(无已发布快照)</option>';
-      state.date = null;
-      return;
-    }
-    for (const item of state.dates) {
-      const opt = document.createElement('option');
-      opt.value = item.trade_date;
-      opt.textContent = `${item.trade_date} (v${item.snapshot_version}, ${item.data_quality})`;
-      sel.appendChild(opt);
-    }
-    if (!state.date || !state.dates.some(d => d.trade_date === state.date)) {
-      state.date = state.dates[0].trade_date;
-    }
-    sel.value = state.date;
-  } catch (e) {
-    sel.innerHTML = `<option value="">加载失败: ${esc(e.message)}</option>`;
-  }
-}
-
-async function loadSnapshot() {
-  const kpi = document.getElementById('kpiGrid');
-  const dist = document.getElementById('stateDistBox');
-  const meta = document.getElementById('snapshotMetaBox');
-  if (!state.date) {
-    state.snapshot = null;
-    setBannerMeta(null);
-    kpi.innerHTML = '<div class="card muted">当前模式下尚无盘后快照，请在右上角选择日期并点击“发布/更新盘后快照”。</div>';
-    dist.innerHTML = '';
-    meta.innerHTML = '';
-    renderThemes();
-    return;
-  }
-  try {
-    const snap = await api(`/api/v2/market/snapshot?date=${encodeURIComponent(state.date)}&mode=${encodeURIComponent(state.mode)}`);
-    state.snapshot = snap;
-    setBannerMeta(snap);
-    const ms = snap.market_summary;
-    kpi.innerHTML = [
-      ['覆盖证券数', ms.security_count],
-      ['异动证券数', ms.anomaly_security_count],
-      ['统计候选群体', ms.candidate_group_count],
-      ['新闻事件数', ms.news_event_count],
-      ['活跃题材数', ms.active_theme_count],
-      ['数据质量', `<span class="badge ${badgeClass(snap.data_quality)}">${esc(snap.data_quality)}</span>`],
-    ].map(([label, val]) => `<div class="kpi"><div class="label">${esc(label)}</div><div class="value">${val}</div></div>`).join('');
-
-    const entries = Object.entries(ms.state_distribution || {});
-    const total = Math.max(1, entries.reduce((a, [, v]) => a + v, 0));
-    dist.innerHTML = entries.length === 0
-      ? '<p class="muted">当日暂无状态分布记录</p>'
-      : entries.map(([st, count]) => `
-        <div class="bar-row">
-          <span class="bar-label">${esc(st)}</span>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.round((count / total) * 100)}%"></div></div>
-          <span>${esc(count)}</span>
-        </div>`).join('');
-
-    meta.innerHTML = [
-      ['snapshot_id', snap.id],
-      ['content_hash', snap.content_hash],
-      ['report_id', snap.report_id || '缺失'],
-      ['evidence_run_id', snap.evidence_run_id || '缺失'],
-      ['episode_run_id', snap.episode_run_id || '缺失'],
-      ['quality_notes', (snap.quality_notes || []).join(', ') || '无'],
-    ].map(([k, v]) => `<div class="kv-row"><span>${esc(k)}</span><code>${esc(v)}</code></div>`).join('');
-
-    renderThemes();
-  } catch (e) {
-    kpi.innerHTML = `<div class="card muted">快照加载失败: ${esc(e.message)}</div>`;
-  }
-}
-
-function renderThemes() {
-  const tbody = document.querySelector('#themesTable tbody');
-  const filter = (document.getElementById('themeFilterInput').value || '').trim().toLowerCase();
-  const themes = (state.snapshot && state.snapshot.themes_summary) || [];
-  const rows = themes.filter(t => {
-    if (!filter) return true;
-    return [t.label, t.theme_id, t.episode_id, t.state, t.origin_kind]
-      .some(v => v && String(v).toLowerCase().includes(filter));
-  });
-  if (rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="muted">暂无匹配的题材记录</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(t => `
-    <tr>
-      <td><strong>${esc(t.label)}</strong><div class="muted">${esc((t.episode_id || t.theme_id).slice(0, 14))}</div></td>
-      <td>${esc(t.origin_kind)}</td>
-      <td>${esc(t.transition || '-')}</td>
-      <td><span class="badge ${badgeClass(t.state)}">${esc(t.state || 'untracked')}</span></td>
-      <td>${esc(t.member_count)} (${esc((t.core_members || []).length)}/${esc((t.responsive_members || []).length)})</td>
-      <td>${esc(t.breadth ?? '-')}</td>
-      <td>${esc(t.activity ?? '-')}</td>
-      <td>${esc(t.abnormal_return ?? '-')}</td>
-      <td><button class="btn timeline-btn" data-id="${esc(t.episode_id || t.theme_id)}" data-label="${esc(t.label)}">时间轴</button></td>
-    </tr>`).join('');
-  tbody.querySelectorAll('.timeline-btn').forEach(btn => {
-    btn.addEventListener('click', () => loadTimeline(btn.dataset.id, btn.dataset.label));
-  });
-}
-
-async function loadTimeline(id, label) {
-  const card = document.getElementById('timelineCard');
-  const title = document.getElementById('timelineTitle');
-  const body = document.getElementById('timelineBody');
-  card.classList.remove('hidden');
-  title.textContent = `题材时间轴: ${label} (${id.slice(0, 16)})`;
-  body.innerHTML = '<p class="muted">加载中...</p>';
-  try {
-    const data = await api(`/api/v2/themes/${encodeURIComponent(id)}/timeline?mode=${encodeURIComponent(state.mode)}&limit=60`);
-    const pts = data.items || [];
-    if (pts.length === 0) {
-      body.innerHTML = '<p class="muted">暂无历史时间轴记录</p>';
-      return;
-    }
-    body.innerHTML = pts.map(p => `
-      <div class="feed-item">
-        <div class="feed-item-head">
-          <strong>${esc(p.trade_date)}</strong>
-          <span class="badge ${badgeClass(p.theme.state)}">${esc(p.theme.state || 'untracked')}</span>
-        </div>
-        <div class="muted">成员数=${esc(p.theme.member_count)} · 核心=[${esc((p.theme.core_members || []).join(', '))}] · 广度=${esc(p.theme.breadth ?? '-')} · 异常收益=${esc(p.theme.abnormal_return ?? '-')}</div>
-      </div>`).join('');
-  } catch (e) {
-    body.innerHTML = `<p class="muted">加载失败: ${esc(e.message)}</p>`;
-  }
-}
-
-async function lookupSecurity() {
-  const symbol = document.getElementById('symbolInput').value.trim().toUpperCase();
-  const box = document.getElementById('securityResult');
-  if (!symbol) return;
-  box.innerHTML = '<p class="muted">查询中...</p>';
-  try {
-    const qs = state.date ? `date=${encodeURIComponent(state.date)}&mode=${encodeURIComponent(state.mode)}` : `mode=${encodeURIComponent(state.mode)}`;
-    const data = await api(`/api/v2/securities/${encodeURIComponent(symbol)}/attribution?${qs}`);
-    if (!data.attribution) {
-      box.innerHTML = `<p class="muted">快照 ${esc(data.trade_date)} 中未包含证券 <code>${esc(symbol)}</code> 的归因记录。</p>`;
-      return;
-    }
-    const p = data.attribution.price;
-    const priceHtml = p
-      ? `<div class="kv-row"><span>不复权收盘价 / 复权涨跌幅 / 成交额</span><code>${esc(p.raw_close ?? '-')} / ${esc(p.adjusted_change ?? '-')} / ${esc(p.amount_cny ?? '-')}</code></div>
-         <div class="kv-row"><span>活跃状态 / 残差状态</span><code>${esc(p.activity_status)} / ${esc(p.residual_status)}</code></div>`
-      : '<p class="muted">当日行情快照缺失</p>';
-    const themesHtml = (data.attribution.themes || []).length === 0
-      ? '<p class="muted">当日未被任何候选题材覆盖</p>'
-      : data.attribution.themes.map(t => `
-        <div class="feed-item">
-          <div class="feed-item-head">
-            <strong>${esc(t.label)}</strong>
-            <span class="badge ${badgeClass(t.membership)}">${esc(t.membership)}</span>
-          </div>
-          <div class="muted">来源=${esc(t.origin_kind)} · 状态=${esc(t.state || 'untracked')} · theme_id=${esc(t.theme_id.slice(0, 16))}</div>
-        </div>`).join('');
-    box.innerHTML = `<h3>${esc(symbol)} (${esc(data.trade_date)})</h3>${priceHtml}<h4>多题材归因</h4><div class="feed">${themesHtml}</div>`;
-  } catch (e) {
-    box.innerHTML = `<p class="muted">查询失败: ${esc(e.message)}</p>`;
-  }
-}
-
-async function loadHypotheses() {
-  const box = document.getElementById('hypothesesList');
-  const status = document.getElementById('hypStatusFilter').value;
-  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-  try {
-    const data = await api(`/api/v2/hypotheses${qs}`);
-    const items = data.items || [];
-    if (items.length === 0) {
-      box.innerHTML = '<div class="card muted">暂无结构化研究假设。</div>';
-      return;
-    }
-    box.innerHTML = items.map(h => `
-      <div class="card">
-        <div class="feed-item-head">
-          <div>
-            <strong>${esc(h.title)}</strong>
-            <span class="badge ${badgeClass(h.status)}">${esc(h.status)}</span>
-          </div>
-          <div class="inline-actions">
-            <button class="btn eval-hist-btn" data-id="${esc(h.id)}">评估记录</button>
-            ${h.status !== 'archived' ? `<button class="btn archive-hyp-btn" data-id="${esc(h.id)}">归档</button>` : ''}
-          </div>
-        </div>
-        <div class="muted">标的: ${esc(h.target_kind)} / <code>${esc(h.target_id)}</code> · 到期: ${esc(h.expires_at)}</div>
-        ${h.price_risk_boundary ? `<div class="muted">独立价格红线: ${esc(h.price_risk_boundary.security_id)} min_close=${esc(h.price_risk_boundary.min_close ?? '-')}</div>` : ''}
-        <div id="evals-${esc(h.id)}" class="feed hidden" style="margin-top:0.65rem"></div>
-      </div>`).join('');
-
-    box.querySelectorAll('.archive-hyp-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        await api(`/api/v2/hypotheses/${encodeURIComponent(btn.dataset.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: 'archived' }),
-        });
-        await loadHypotheses();
-      });
-    });
-    box.querySelectorAll('.eval-hist-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const target = document.getElementById(`evals-${btn.dataset.id}`);
-        target.classList.toggle('hidden');
-        if (target.classList.contains('hidden')) return;
-        const ev = await api(`/api/v2/hypotheses/${encodeURIComponent(btn.dataset.id)}/evaluations?limit=20`);
-        const rows = ev.items || [];
-        target.innerHTML = rows.length === 0
-          ? '<p class="muted">尚无评估记录</p>'
-          : rows.map(r => `
-            <div class="feed-item">
-              <div class="feed-item-head">
-                <span>${esc(r.evaluated_as_of)}</span>
-                <div>
-                  <span class="badge ${badgeClass(r.status)}">${esc(r.previous_status)} → ${esc(r.status)}</span>
-                  ${r.price_risk_triggered ? '<span class="badge badge-danger">价格风险触发</span>' : ''}
-                </div>
-              </div>
-              <div>${esc(r.explanation)}</div>
-              ${(r.missing_fields || []).length ? `<div class="muted">缺失字段: ${esc(r.missing_fields.join(', '))}</div>` : ''}
-            </div>`).join('');
-      });
-    });
-  } catch (e) {
-    box.innerHTML = `<div class="card muted">加载失败: ${esc(e.message)}</div>`;
-  }
-}
-
-async function loadChangesAndShadow() {
-  const cBox = document.getElementById('changesList');
-  const sBox = document.getElementById('shadowList');
-  const sev = document.getElementById('severityFilter').value;
-  const params = new URLSearchParams({ limit: '60' });
-  if (sev) params.set('severity', sev);
-  if (state.date) params.set('date', state.date);
-  try {
-    const ch = await api(`/api/v2/changes?${params.toString()}`);
-    const items = ch.items || [];
-    cBox.innerHTML = items.length === 0
-      ? '<p class="muted">当日暂无盘后变化提醒</p>'
-      : items.map(c => `
-        <div class="feed-item">
-          <div class="feed-item-head">
-            <strong>${esc(c.title)}</strong>
-            <span class="badge ${badgeClass(c.severity)}">${esc(c.severity)}</span>
-          </div>
-          <div class="muted">${esc(c.trade_date)} · ${esc(c.change_kind)} · ${esc(c.entity_kind)}:${esc(c.entity_id.slice(0, 18))}</div>
-        </div>`).join('');
-  } catch (e) {
-    cBox.innerHTML = `<p class="muted">加载失败: ${esc(e.message)}</p>`;
-  }
-
-  try {
-    const sh = await api('/api/v2/shadow?limit=30');
-    const items = sh.items || [];
-    sBox.innerHTML = items.length === 0
-      ? '<p class="muted">尚无影子运行校验记录</p>'
-      : items.map(s => `
-        <div class="feed-item">
-          <div class="feed-item-head">
-            <strong>${esc(s.trade_date)}</strong>
-            <span class="badge ${badgeClass(s.parity_status)}">${esc(s.parity_status)}</span>
-          </div>
-          <div class="muted">已到期结局校验数=${esc(s.matured_outcomes_checked)} · ${esc(s.notes || '自动校验')}</div>
-        </div>`).join('');
-  } catch (e) {
-    sBox.innerHTML = `<p class="muted">加载失败: ${esc(e.message)}</p>`;
-  }
-}
-
-async function loadResearchAndSims() {
-  const expBox = document.getElementById('experimentsList');
-  const simBox = document.getElementById('simulationsList');
-  const repBox = document.getElementById('experimentReportBox');
-  repBox.classList.add('hidden');
-
-  try {
-    const data = await api('/api/v2/experiments');
-    const items = data.items || [];
-    expBox.innerHTML = items.length === 0
-      ? '<p class="muted">尚无 M4 样本外实验记录（可通过 CLI <code>dx research-run</code> 或 API 发起）。</p>'
-      : items.map(e => `
-        <div class="feed-item">
-          <div class="feed-item-head">
-            <strong>${esc(e.name)}</strong>
-            <span class="badge ${badgeClass(e.release_gate_status)}">${esc(e.release_gate_status)}</span>
-          </div>
-          <div class="muted">mode=${esc(e.mode)} · status=${esc(e.status)} · ${esc(e.id.slice(0, 12))}</div>
-          <button class="btn view-exp-btn" style="margin-top:0.4rem" data-id="${esc(e.id)}">查看 Markdown 报告</button>
-        </div>`).join('');
-    expBox.querySelectorAll('.view-exp-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const res = await fetch(`/api/v2/experiments/${encodeURIComponent(btn.dataset.id)}/report`);
-        repBox.textContent = await res.text();
-        repBox.classList.remove('hidden');
-      });
-    });
-  } catch (e) {
-    expBox.innerHTML = `<p class="muted">样本外研究模块尚未启用或加载失败: ${esc(e.message)}</p>`;
-  }
-
-  try {
-    const data = await api('/api/v2/simulations');
-    const items = data.items || [];
-    simBox.innerHTML = items.length === 0
-      ? '<p class="muted">尚无 M4-D 成交模拟记录。</p>'
-      : items.map(s => `
-        <div class="feed-item">
-          <div class="feed-item-head">
-            <strong>${esc(s.intent_key)}</strong>
-            <span class="badge ${badgeClass(s.capability_status)}">${esc(s.capability_status)}</span>
-          </div>
-          <div class="muted">期末净值=${esc(s.summary && s.summary.final_equity ? s.summary.final_equity : '-')} · 成交笔数=${esc(s.summary && s.summary.trade_count !== undefined ? s.summary.trade_count : '-')} · 缺口=${esc((s.capability_gaps || []).join(', ') || '无')}</div>
-        </div>`).join('');
-  } catch (e) {
-    simBox.innerHTML = `<p class="muted">成交模拟模块尚未启用或加载失败: ${esc(e.message)}</p>`;
-  }
-}
-
-async function refreshAll() {
-  await loadDailyBriefs();
-  await loadSectorStudies();
-  await loadEventStudies();
-  await loadDates();
-  await loadSnapshot();
-  await loadHypotheses();
-  await loadChangesAndShadow();
-  await loadResearchAndSims();
-}
-
-function linkageTypeBadge(t) {
-  const map = {
-    news_and_price_resonance: ['badge-ok', '消息+盘面共振'],
-    pure_capital_surge: ['badge-info', '纯资金异动'],
-    news_without_price_lift: ['badge-warn', '消息哑火/反跌'],
-    evening_fermenting: ['badge-warn', '晚间发酵'],
-    fading_pullback: ['badge-danger', '领跌退潮'],
-    neutral: ['badge-info', '中性'],
+    // Tab 3: Single Stock & Hypotheses
+    toolsLoaded: false,
+    toolsSub: "stocks", // stocks | hypotheses
+    eventStudyKey: "2025-denoised",
+    stockCases: [],
+    selectedStockCaseKey: "",
+    hypotheses: [],
   };
-  const [cls, lbl] = map[t] || ['badge-info', t];
-  return `<span class="badge ${cls}">${esc(lbl)}</span>`;
-}
 
-async function loadDailyBriefs() {
-  const sel = document.getElementById('dailyBriefDateSelect');
-  try {
-    const data = await api('/api/v2/daily-brief/list?limit=60');
-    const items = data.items || [];
-    sel.innerHTML = '';
-    if (items.length === 0) {
-      sel.innerHTML = '<option value="">(尚未生成每日复盘)</option>';
-      document.getElementById('briefKpiGrid').innerHTML =
-        '<div class="card muted">尚无 21:00 每日联动复盘记录。定时调度容器每天 21:00 自动生成，或通过 <code>dx daily-brief-run</code> 手动触发。</div>';
-      return;
-    }
-    for (const it of items) {
-      const opt = document.createElement('option');
-      opt.value = it.report_date;
-      opt.textContent = `${it.report_date} (行情:${it.market_session_date} · 领涨:${it.top_concept || '-'})`;
-      sel.appendChild(opt);
-    }
-    if (!state.briefDate || !items.some(i => i.report_date === state.briefDate)) {
-      state.briefDate = items[0].report_date;
-    }
-    sel.value = state.briefDate;
-    await loadDailyBriefDetail();
-  } catch (e) {
-    document.getElementById('briefKpiGrid').innerHTML =
-      `<div class="card muted">每日联动复盘加载失败: ${esc(e.message)}</div>`;
+  // ==================== Helpers ====================
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  function esc(v) {
+    return String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
-}
 
-async function loadDailyBriefDetail() {
-  if (!state.briefDate) return;
-  const b = await api(`/api/v2/daily-brief/latest?date=${encodeURIComponent(state.briefDate)}`);
-  state.briefData = b;
-  document.getElementById('briefMdBox').classList.add('hidden');
-  const mp = b.market_pulse;
+  function isNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
 
-  document.getElementById('briefMetaPill').textContent =
-    `复盘日 ${b.report_date} · 行情日 ${b.market_session_date} · 截止 ${b.as_of_shanghai} · 扫描新闻 ${b.total_news_scanned} 条 (盘中 ${b.daytime_news_total} / 晚间 ${b.evening_news_total})`;
+  function fmtPct(v, digits = 2) {
+    if (!isNum(v)) return "—";
+    const p = v * 100;
+    return `${p >= 0 ? "+" : ""}${p.toFixed(digits)}%`;
+  }
 
-  document.getElementById('briefKpiGrid').innerHTML = [
-    ['上涨 / 下跌 / 平', `<span class="ret-up">${mp.up_count}</span> / <span class="ret-down">${mp.down_count}</span> / ${mp.flat_count}`],
-    ['近似涨停 / 跌停', `<span class="ret-up">${mp.limit_up_approx_count}</span> / <span class="ret-down">${mp.limit_down_approx_count}</span>`],
-    ['全A等权均值 / 中位数', `${retSpan(mp.equal_weight_mean_ret)} / ${retSpan(mp.median_ret)}`],
-    ['全市场总成交额', `${Number(mp.total_amount_billion_cny).toFixed(0)} 亿元`],
-    ['最强概念 #1', b.top_strong_concepts[0] ? `${esc(b.top_strong_concepts[0].board_name)} ${retSpan(b.top_strong_concepts[0].board_ret)}` : '-'],
-    ['晚间发酵新闻数', `${b.evening_news_total} 条`],
-  ].map(([l, v]) => `<div class="kpi"><div class="label">${esc(l)}</div><div class="value" style="font-size:1.18rem">${v}</div></div>`).join('');
+  function fmtPlainPct(v, digits = 1) {
+    if (!isNum(v)) return "—";
+    return `${(v * 100).toFixed(digits)}%`;
+  }
 
-  document.getElementById('briefIndicesBar').innerHTML = (mp.major_indices || []).map(idx => `
-    <div class="mini-metric">
-      <div class="label">${esc(idx.name)} (${esc(idx.code)})</div>
-      <div class="val">${Number(idx.close).toFixed(2)} ${retSpan(idx.daily_ret)}</div>
-    </div>`).join('');
+  function fmtNum(v, digits = 2) {
+    if (!isNum(v)) return "—";
+    return v.toFixed(digits);
+  }
 
-  document.getElementById('briefBulletsList').innerHTML =
-    (b.summary_bullets || []).map(line => `<li>${esc(line)}</li>`).join('');
+  function fmtYi(v) {
+    if (!isNum(v)) return "—";
+    if (v >= 10000) return `${(v / 10000).toFixed(2)}万亿`;
+    if (v >= 100) return `${v.toFixed(0)}亿`;
+    if (v >= 10) return `${v.toFixed(1)}亿`;
+    return `${v.toFixed(2)}亿`;
+  }
 
-  const renderQuad = (elId, pills, listKey) => {
-    const el = document.getElementById(elId);
-    if (!pills || pills.length === 0) {
-      el.innerHTML = '<p class="muted">今日无显著命中板块</p>';
-      return;
+  function clsPct(v) {
+    if (!isNum(v)) return "c-muted";
+    if (v > 0.00005) return "c-up";
+    if (v < -0.00005) return "c-down";
+    return "c-muted";
+  }
+
+  function shortTime(shStr) {
+    if (!shStr) return "";
+    const parts = shStr.split(" ");
+    if (parts.length === 2) return `${parts[0].slice(5)} ${parts[1].slice(0, 5)}`;
+    return shStr.slice(0, 16);
+  }
+
+  // ==================== Sharp 2-4 Char Institutional Tags ====================
+  function linkageBadge(type) {
+    const map = {
+      news_and_price_resonance: ["共振", "tag-up"],
+      pure_capital_surge: ["纯资金", "tag-ivory"],
+      evening_fermenting: ["晚间", "tag-amber"],
+      news_without_price_lift: ["哑火", "tag-muted"],
+      fading_pullback: ["退潮", "tag-down"],
+      neutral: ["平盘", "tag-muted"],
+    };
+    const [label, cls] = map[type] || ["观察", "tag-muted"];
+    return `<span class="tag ${cls}">${label}</span>`;
+  }
+
+  function linkageColor(type) {
+    switch (type) {
+      case "news_and_price_resonance": return "#ef4444";
+      case "pure_capital_surge": return "#e4e4e7";
+      case "evening_fermenting": return "#e5a93c";
+      case "fading_pullback": return "#10b981";
+      case "news_without_price_lift": return "#71717a";
+      default: return "#52525b";
     }
-    el.innerHTML = pills.map(p => `
-      <div class="peer-chip brief-pill" data-code="${esc(p.board_code)}" data-list="${esc(listKey)}">
-        <div>
-          <strong>${esc(p.board_name)}</strong>
-          ${p.front_run_risk ? '<span class="badge badge-danger">⚠3日抢跑</span>' : ''}
-          <div class="muted" style="font-size:0.76rem">${esc(p.top_stock_summary || '-')}</div>
-          <div class="muted" style="font-size:0.74rem">${esc(p.headline_excerpt.slice(0, 46))}</div>
-        </div>
-        <div style="text-align:right;white-space:nowrap">
-          <div>${retSpan(p.board_ret)} <span class="muted">涨停${p.limit_up_count}</span></div>
-          <div class="muted" style="font-size:0.74rem">近3日 ${retSpan(p.pre_ret_3d, 1)} · 晚${p.evening_news_count}条</div>
-        </div>
-      </div>`).join('');
-    el.querySelectorAll('.brief-pill').forEach(chip => {
-      chip.addEventListener('click', () => {
-        const targetBoard = findBriefBoardByCode(chip.dataset.code);
-        if (targetBoard) renderBriefBoardDetail(targetBoard);
-      });
+  }
+
+  function outcomeBadge(tag) {
+    const map = {
+      sustained_theme: ["延续", "tag-up"],
+      sustained_rally: ["延续", "tag-up"],
+      one_day_fade_trap: ["一日游", "tag-amber"],
+      fade_trap: ["一日游", "tag-amber"],
+      silent_board: ["哑火", "tag-muted"],
+      silent_no_reaction: ["无响应", "tag-muted"],
+      negative_drop: ["下跌", "tag-down"],
+      clarification_drop: ["下跌", "tag-down"],
+      mild_or_mixed: ["温和", "tag-ivory"],
+      mixed_or_mild: ["温和", "tag-ivory"],
+    };
+    const [label, cls] = map[tag] || ["温和", "tag-muted"];
+    return `<span class="tag ${cls}">${label}</span>`;
+  }
+
+  function timingShort(t) {
+    const map = {
+      pre_open: "盘前",
+      intraday: "盘中",
+      after_close_next_day: "盘后",
+      weekend_holiday: "休市",
+    };
+    return map[t] || "盘后";
+  }
+
+  function hypStatusBadge(st) {
+    const map = {
+      active: ["活跃", "tag-ivory"],
+      supported: ["成立", "tag-up"],
+      weakened: ["减弱", "tag-amber"],
+      invalidated: ["证伪", "tag-down"],
+      unresolved: ["未知", "tag-muted"],
+      expired: ["过期", "tag-muted"],
+      archived: ["归档", "tag-muted"],
+    };
+    const [label, cls] = map[st] || [st || "未知", "tag-muted"];
+    return `<span class="tag ${cls}">${esc(label)}</span>`;
+  }
+
+  function tierShortLabel(key) {
+    const map = {
+      sector_equal_weight: "板块等权",
+      cls_core_stocks: "核心成分",
+      t0_leaders_top3: "首日龙头",
+      t0_midcap_core_top3: "大额中军",
+      low_pos_catchup_top3: "低位补涨",
+      direct_news_stocks: "新闻直提",
+    };
+    return map[key] || key;
+  }
+
+  function shortSliceLabel(row) {
+    const k = row.bucket_key || "";
+    const map = {
+      pre_down: "前3日下跌(<-2%)",
+      pre_flat: "前3日横盘",
+      pre_mild_up: "前3日温和(+2~6%)",
+      pre_front_run: "前3日抢跑(>=6%)",
+      pre_open: "盘前消息",
+      intraday: "盘中消息",
+      after_close_next_day: "盘后消息",
+      weekend_holiday: "休市/周末",
+      level_b_catalyst: "B级加红",
+      level_c_regular: "C级常规",
+      t0_surge_pos: "首日大涨",
+      t0_mild_pos: "首日微涨",
+      t0_flat_silent: "首日无动静",
+      t0_negative: "首日利好跌",
+      heat_1: "单条消息",
+      heat_2_3: "2-3条发酵",
+      heat_4_plus: "4条+刷屏",
+    };
+    if (map[k]) return map[k];
+    const lbl = row.label || k;
+    return lbl.length > 12 ? `${lbl.slice(0, 11)}…` : lbl;
+  }
+
+  // ==================== API ====================
+  async function apiJson(url, options) {
+    const resp = await fetch(url, options);
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        detail = j.message || j.error || detail;
+      } catch (_) {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return resp.json();
+  }
+
+  async function apiText(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return resp.text();
+  }
+
+  // ==================== Sliding Top-Nav Indicator ====================
+  function updateNavSlider(immediate = false) {
+    const track = $("#main-tabs");
+    const slider = $("#nav-slider");
+    const activeBtn = track && track.querySelector(".nav-tab.active");
+    if (!track || !slider || !activeBtn) return;
+    const tRect = track.getBoundingClientRect();
+    const bRect = activeBtn.getBoundingClientRect();
+    if (immediate) slider.style.transition = "none";
+    slider.style.width = `${bRect.width}px`;
+    slider.style.transform = `translateX(${bRect.left - tRect.left - track.clientLeft}px)`;
+    if (immediate) {
+      // force reflow then restore bezier transition
+      void slider.offsetWidth;
+      slider.style.transition = "";
+    }
+  }
+
+  window.addEventListener("resize", () => updateNavSlider(true));
+
+  // ==================== Smooth Floating Tooltip ====================
+  const tooltipEl = $("#chart-tooltip");
+  let tipVisible = false;
+
+  function showTooltip(evt, html) {
+    if (!html) return;
+    tooltipEl.innerHTML = html;
+    if (!tipVisible) {
+      tooltipEl.classList.add("visible");
+      tooltipEl.setAttribute("aria-hidden", "false");
+      tipVisible = true;
+    }
+    const pad = 14;
+    const rect = tooltipEl.getBoundingClientRect();
+    let x = evt.clientX + pad;
+    let y = evt.clientY + pad;
+    if (x + rect.width > window.innerWidth - 10) x = Math.max(10, evt.clientX - rect.width - pad);
+    if (y + rect.height > window.innerHeight - 10) y = Math.max(10, evt.clientY - rect.height - pad);
+    tooltipEl.style.left = `${x}px`;
+    tooltipEl.style.top = `${y}px`;
+  }
+
+  function hideTooltip() {
+    if (!tipVisible) return;
+    tooltipEl.classList.remove("visible");
+    tooltipEl.setAttribute("aria-hidden", "true");
+    tipVisible = false;
+  }
+
+  document.addEventListener("mousemove", (evt) => {
+    const el = evt.target && evt.target.closest ? evt.target.closest("[data-tip]") : null;
+    if (el) showTooltip(evt, el.getAttribute("data-tip"));
+    else hideTooltip();
+  });
+
+  document.addEventListener("scroll", hideTooltip, true);
+
+  // ==================== Modal ====================
+  function openModal(title, text) {
+    $("#modal-title").textContent = title;
+    $("#modal-body").textContent = text;
+    $("#modal-backdrop").classList.remove("hidden");
+  }
+
+  function closeModal() {
+    $("#modal-backdrop").classList.add("hidden");
+  }
+
+  $("#btn-modal-close").addEventListener("click", closeModal);
+  $("#modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("#modal-backdrop")) closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeModal();
+  });
+  $("#btn-modal-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#modal-body").textContent || "");
+      $("#btn-modal-copy").textContent = "已复制";
+      setTimeout(() => { $("#btn-modal-copy").textContent = "复制原文"; }, 1400);
+    } catch (_) {
+      $("#btn-modal-copy").textContent = "复制失败";
+    }
+  });
+
+  // ==================== Tab Switching ====================
+  function switchTab(tab) {
+    state.activeTab = tab;
+    $$("#main-tabs .nav-tab").forEach((btn) => {
+      const on = btn.dataset.tab === tab;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
     });
-  };
-  renderQuad('quadResonance', b.quadrants.resonance_leaders, 'top_strong_concepts');
-  renderQuad('quadEvening', b.quadrants.evening_watch, 'evening_buzz_concepts');
-  renderQuad('quadPureCap', b.quadrants.pure_capital_movers, 'top_strong_concepts');
-  renderQuad('quadSilent', b.quadrants.news_silent_or_fade, 'top_strong_concepts');
+    updateNavSlider(false);
 
-  renderBriefBoardsList(state.briefListKey);
-}
+    $$(".view-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+    $("#daily-topbar-ctrls").classList.toggle("hidden", tab !== "daily");
 
-function findBriefBoardByCode(code) {
-  const b = state.briefData;
-  if (!b) return null;
-  for (const key of ['top_strong_concepts', 'evening_buzz_concepts', 'all_sw_industries', 'top_weak_concepts']) {
-    const hit = (b[key] || []).find(item => item.board_code === code);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function renderBriefBoardsList(listKey) {
-  state.briefListKey = listKey;
-  document.querySelectorAll('#briefBoardListBtns button').forEach(btn => {
-    btn.classList.toggle('active-dim', btn.dataset.list === listKey);
-  });
-  const b = state.briefData;
-  if (!b) return;
-  const rows = b[listKey] || [];
-  const tbody = document.querySelector('#briefBoardsTable tbody');
-  if (rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无该类别板块数据</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(r => `
-    <tr class="case-row ${state.selectedBriefBoardCode === r.board_code ? 'selected' : ''}" data-code="${esc(r.board_code)}">
-      <td>#${r.rank}</td>
-      <td>
-        <strong>${esc(r.board_name)}</strong>
-        ${r.front_run_risk ? '<span class="badge badge-danger">抢跑</span>' : ''}
-        <div class="muted" style="font-size:0.75rem">${linkageTypeBadge(r.linkage_type)}</div>
-      </td>
-      <td>${retSpan(r.board_ret)} <span class="muted">(${esc(fmtPct(r.excess_ret, 1))})</span></td>
-      <td>${r.up_count}/${r.traded_members} <span class="ret-up">涨停${r.limit_up_count}</span></td>
-      <td>${retSpan(r.pre_ret_3d, 1)}</td>
-      <td>盘${r.daytime_news_count} / <strong style="color:#fcd34d">晚${r.evening_news_count}</strong> <span class="muted">(${r.daytime_b_count + r.evening_b_count}B)</span></td>
-    </tr>`).join('');
-
-  tbody.querySelectorAll('.case-row').forEach(tr => {
-    tr.addEventListener('click', () => {
-      const hit = rows.find(x => x.board_code === tr.dataset.code);
-      if (hit) renderBriefBoardDetail(hit);
-    });
-  });
-  if (rows.length > 0) {
-    const existing = rows.find(x => x.board_code === state.selectedBriefBoardCode);
-    renderBriefBoardDetail(existing || rows[0]);
-  }
-}
-
-function renderBriefBoardDetail(board) {
-  state.selectedBriefBoardCode = board.board_code;
-  document.querySelectorAll('#briefBoardsTable tbody tr').forEach(tr => {
-    tr.classList.toggle('selected', tr.dataset.code === board.board_code);
-  });
-  const pane = document.getElementById('briefBoardDetailPane');
-  const metrics = [
-    ['今日涨跌', retSpan(board.board_ret)],
-    ['相对超额', retSpan(board.excess_ret)],
-    ['上涨家数比', board.up_ratio != null ? `${board.up_count}/${board.traded_members} (${(board.up_ratio * 100).toFixed(0)}%)` : '-'],
-    ['涨停 / 涨>=5%', `${board.limit_up_count} / ${board.strong_5pct_count}`],
-    ['近3日 / 近5日', `${retSpan(board.pre_ret_3d, 1)} / ${retSpan(board.pre_ret_5d, 1)}`],
-    ['成交额 / 20日量比', `${Number(board.board_amount_billion_cny).toFixed(1)}亿 ${board.board_amount_ratio_20d != null ? '(' + Number(board.board_amount_ratio_20d).toFixed(2) + 'x)' : ''}`],
-  ].map(([l, v]) => `<div class="mini-metric"><div class="label">${esc(l)}</div><div class="val">${v}</div></div>`).join('');
-
-  const stockRows = [...(board.top_stocks || []), ...(board.weak_stocks || []).map(w => ({ ...w, _weak: true }))];
-  const stocksHtml = stockRows.length === 0
-    ? '<p class="muted">无成分股行情数据</p>'
-    : `<div class="table-wrap" style="max-height:360px;overflow-y:auto"><table>
-        <thead><tr><th>#</th><th>股票</th><th>收盘</th><th>今日涨跌</th><th>近3日 / 5日</th><th>成交额(亿) / 量比</th></tr></thead>
-        <tbody>${stockRows.map(s => `
-          <tr ${s._weak ? 'style="opacity:0.75"' : ''}>
-            <td>${s._weak ? '<span class="badge badge-danger">掉队</span>' : '#' + s.rank}</td>
-            <td>
-              <strong>${esc(s.security_name)}</strong> <span class="muted">${esc(s.security_id)}</span>
-              ${s.is_core ? '<span class="badge badge-warn">★核心</span>' : ''}
-              ${s.is_limit_up_approx ? '<span class="badge badge-danger">涨停</span>' : ''}
-              ${s.news_mentioned_today ? '<span class="badge badge-info">新闻点名</span>' : ''}
-              ${s.assoc_desc ? `<div class="muted" style="font-size:0.73rem">${esc(s.assoc_desc.slice(0, 48))}</div>` : ''}
-            </td>
-            <td>${Number(s.close).toFixed(2)}</td>
-            <td>${retSpan(s.daily_ret)}</td>
-            <td>${retSpan(s.ret_3d, 1)} / ${retSpan(s.ret_5d, 1)}</td>
-            <td>${Number(s.amount_billion_cny).toFixed(2)}亿 ${s.amount_ratio_20d != null ? '<span class="muted">(' + Number(s.amount_ratio_20d).toFixed(1) + 'x)</span>' : ''}</td>
-          </tr>`).join('')}</tbody>
-      </table></div>`;
-
-  const news = board.latest_news || [];
-  const newsHtml = news.length === 0
-    ? '<p class="muted">当日盘中及晚间均无直接关键词匹配的财联社电报（偏向纯资金轮动）。</p>'
-    : `<div class="feed">${news.map(n => `
-      <div class="news-quote" style="border-left-color:${n.session_phase === 'evening_after_close' ? '#f59e0b' : '#38bdf8'};margin:0">
-        <div class="feed-item-head">
-          <strong>${esc(n.title)}</strong>
-          <div style="white-space:nowrap">
-            <span class="badge ${n.session_phase === 'evening_after_close' ? 'badge-warn' : 'badge-info'}">${n.session_phase === 'evening_after_close' ? '🌙晚间' : '☀盘中'}</span>
-            <span class="badge ${n.level === 'B' ? 'badge-danger' : 'badge-info'}">${esc(n.level)}级</span>
-          </div>
-        </div>
-        <div class="muted" style="font-size:0.78rem">${esc(n.published_at_shanghai)} · ${esc(n.primary_topic)} · 关键词: <code>${esc(n.matched_keyword)}</code>${(n.mentioned_stocks || []).length ? ' · 点名: ' + esc(n.mentioned_stocks.join(', ')) : ''}</div>
-        <div style="font-size:0.82rem;margin-top:0.2rem">${esc(n.content_excerpt)}</div>
-      </div>`).join('')}</div>`;
-
-  pane.innerHTML = `
-    <div class="feed-item-head">
-      <div>
-        <strong style="font-size:1.08rem">#${board.rank} ${esc(board.board_name)} (${esc(board.board_code)})</strong>
-        ${linkageTypeBadge(board.linkage_type)}
-        ${board.front_run_risk ? '<span class="badge badge-danger">⚠ 近3日已涨>=6% 抢跑警戒</span>' : ''}
-      </div>
-    </div>
-    <div class="mini-metrics">${metrics}</div>
-    <h4 style="margin:0.75rem 0 0.35rem;font-size:0.92rem">板块内个股联动排名（强势 Top 15 + 掉队反例 3 只）</h4>
-    ${stocksHtml}
-    <h4 style="margin:0.85rem 0 0.35rem;font-size:0.92rem">板块相关最新消息（🌙 晚间 15:00-21:00 优先，☀ 当日盘中次之）</h4>
-    ${newsHtml}
-  `;
-}
-
-function sectorOutcomeBadge(tag) {
-  const map = {
-    sustained_theme: ['badge-ok', '持续主线'],
-    one_day_fade_trap: ['badge-danger', '一日游套人'],
-    silent_board: ['badge-warn', '板块哑火'],
-    negative_drop: ['badge-danger', '利好反跌'],
-    mild_or_mixed: ['badge-info', '温和/中性'],
-  };
-  const [cls, label] = map[tag] || ['badge-info', tag];
-  return `<span class="badge ${cls}">${esc(label)}</span>`;
-}
-
-function tierLabelZh(tier) {
-  const map = {
-    t0_leaders_top3: '③ 首日领涨龙头',
-    low_pos_catchup_top3: '⑤ 未抢跑低位补涨',
-    t0_midcap_core_top3: '④ 大容量中军',
-    cls_core_stocks: '② 官方核心股',
-    direct_news_stocks: '⑥ 新闻直点股',
-    laggard_contrast: '反例：后排哑火/大跌股',
-  };
-  return map[tier] || tier;
-}
-
-async function loadSectorStudies() {
-  const sel = document.getElementById('sectorStudySelect');
-  try {
-    const data = await api('/api/v2/sector-study/list');
-    const items = data.items || [];
-    sel.innerHTML = '';
-    if (items.length === 0) {
-      sel.innerHTML = '<option value="">(尚未运行两段式板块研究)</option>';
-      document.getElementById('sectorKpiGrid').innerHTML =
-        '<div class="card muted">尚无两段式板块催化研究数据。请运行 <code>dx sector-study-run --from 2025-01-01 --to 2025-12-31</code>。</div>';
-      return;
-    }
-    for (const it of items) {
-      const opt = document.createElement('option');
-      opt.value = it.study_key;
-      opt.textContent = `${it.study_key} (${it.from_date}~${it.to_date}, 概念${it.cls_events}/申万${it.sw_events})`;
-      sel.appendChild(opt);
-    }
-    if (!state.sectorStudyKey || !items.some(i => i.study_key === state.sectorStudyKey)) {
-      state.sectorStudyKey = items[0].study_key;
-    }
-    sel.value = state.sectorStudyKey;
-    await loadSectorOverview();
-    state.secEvtOffset = 0;
-    await loadSectorEvents();
-  } catch (e) {
-    document.getElementById('sectorKpiGrid').innerHTML =
-      `<div class="card muted">板块研究加载失败: ${esc(e.message)}</div>`;
-  }
-}
-
-async function loadSectorOverview() {
-  if (!state.sectorStudyKey) return;
-  const ov = await api(`/api/v2/sector-study/overview?study_key=${encodeURIComponent(state.sectorStudyKey)}`);
-  state.sectorOverview = ov;
-  renderSectorTrack();
-}
-
-function activeTrackBlock() {
-  if (!state.sectorOverview) return null;
-  const s = state.sectorOverview.summary;
-  return state.sectorTrack === 'sw_industry' ? s.sw_industry_track : s.cls_concept_track;
-}
-
-function renderSectorTrack() {
-  const ov = state.sectorOverview;
-  const blk = activeTrackBlock();
-  if (!ov || !blk) return;
-  const s = ov.summary;
-  document.querySelectorAll('#sectorTrackBtns button').forEach(btn => {
-    btn.classList.toggle('active-dim', btn.dataset.track === state.sectorTrack);
-  });
-  document.getElementById('sectorTrackBadge').textContent = blk.track_label;
-
-  const all = blk.overall;
-  const ld = (blk.tier_comparison || []).find(t => t.tier_key === 't0_leaders_top3');
-  const lp = (blk.tier_comparison || []).find(t => t.tier_key === 'low_pos_catchup_top3');
-  document.getElementById('sectorKpiGrid').innerHTML = [
-    ['当前轨道板块数', `${blk.board_count} 个`],
-    ['板块催化事件数', blk.total_events.toLocaleString()],
-    ['板块 T0 平均超额', retSpan(all.t0_mean_excess)],
-    ['板块 T+5 平均超额', retSpan(all.fwd_5d_mean_excess)],
-    ['板块内龙头 5日超额', ld ? retSpan(ld.fwd_5d_mean_excess) : '-'],
-    ['板块内低位补涨 5日超额', lp ? retSpan(lp.fwd_5d_mean_excess) : '-'],
-    ['持续主线 / 一日游套人', `<span class="ret-up">${(all.sustained_rate * 100).toFixed(1)}%</span> / <span class="ret-down">${(all.fade_trap_rate * 100).toFixed(1)}%</span>`],
-  ].map(([l, v]) => `<div class="kpi"><div class="label">${esc(l)}</div><div class="value" style="font-size:1.2rem">${v}</div></div>`).join('');
-
-  document.getElementById('sectorFindingsList').innerHTML =
-    (s.findings_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
-  document.getElementById('sectorDisclosures').innerHTML =
-    '<strong>双轨诚实披露：</strong>' + (s.disclosures || []).map(d => `<code>${esc(d)}</code>`).join(' · ');
-
-  // Stage 2: 6-Tier Stock Selection Table
-  const tierBody = document.querySelector('#sectorTierTable tbody');
-  tierBody.innerHTML = (blk.tier_comparison || []).map(r => `
-    <tr>
-      <td><strong>${esc(r.tier_label)}</strong></td>
-      <td>${r.event_count.toLocaleString()}</td>
-      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${esc(fmtPct(r.fwd_5d_median_excess))})</span></td>
-      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
-      <td>${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'}</td>
-      <td><span class="ret-up">${(r.rally_3pct_rate * 100).toFixed(1)}%</span></td>
-      <td><span class="ret-down">${(r.loss_3pct_rate * 100).toFixed(1)}%</span></td>
-    </tr>`).join('');
-
-  // Top 30 Boards table
-  const topBody = document.querySelector('#topBoardsTable tbody');
-  topBody.innerHTML = (blk.top_boards || []).map(b => `
-    <tr class="case-row" data-board="${esc(b.board_name)}">
-      <td><strong>${esc(b.board_name)}</strong> <span class="muted">${esc(b.board_code)}</span></td>
-      <td>${b.event_count} <span class="muted">(${b.b_level_events}B)</span></td>
-      <td>${retSpan(b.t0_mean_excess, 1)}</td>
-      <td>${retSpan(b.fwd_5d_mean_excess, 1)}</td>
-      <td>${retSpan(b.leaders_5d_mean_excess, 1)}</td>
-      <td>${retSpan(b.low_pos_5d_mean_excess, 1)}</td>
-      <td>${(b.sustained_rate * 100).toFixed(0)}% / ${(b.fade_trap_rate * 100).toFixed(0)}%</td>
-    </tr>`).join('');
-  topBody.querySelectorAll('tr').forEach(tr => {
-    tr.addEventListener('click', () => {
-      document.getElementById('secEvtQuery').value = tr.dataset.board;
-      state.secEvtOffset = 0;
-      loadSectorEvents();
-    });
-  });
-
-  // M4 table
-  document.getElementById('sectorGateBadge').innerHTML = ov.release_gate_status
-    ? `<span class="badge ${badgeClass(ov.release_gate_status)}">Gate: ${esc(ov.release_gate_status)}</span>` : '';
-  const m4Body = document.querySelector('#sectorM4Table tbody');
-  m4Body.innerHTML = (ov.baselines || []).map(b => {
-    let ms = '-';
-    if (b.metrics && b.metrics.calibrated_test) {
-      const m = b.metrics.calibrated_test;
-      ms = `PR-AUC=${Number(m.pr_auc).toFixed(4)} LogLoss=${Number(m.log_loss).toFixed(4)}`;
-    } else if (b.metrics && b.metrics.test) {
-      ms = `R²=${Number(b.metrics.test.r2).toFixed(4)} RMSE=${Number(b.metrics.test.rmse).toFixed(4)}`;
-    }
-    let ps = '-';
-    if (b.paired_tests && b.paired_tests.observed_improvement !== undefined) {
-      const p = b.paired_tests;
-      const hp = p.holm_adjusted_p_value != null ? Number(p.holm_adjusted_p_value).toFixed(4) : Number(p.raw_p_value).toFixed(4);
-      ps = `${Number(p.observed_improvement) >= 0 ? '+' : ''}${Number(p.observed_improvement).toFixed(5)} (p=${hp})`;
-    }
-    return `<tr><td><code>${esc(b.target_key)}</code></td><td>${esc(b.baseline_label)}</td><td>${esc(ms)}</td><td>${esc(ps)}</td></tr>`;
-  }).join('');
-
-  renderSectorSliceDim(state.sectorDim);
-}
-
-function renderSectorSliceDim(dimKey) {
-  state.sectorDim = dimKey;
-  document.querySelectorAll('#sectorDimBtns button').forEach(btn => {
-    btn.classList.toggle('active-dim', btn.dataset.dim === dimKey);
-  });
-  const blk = activeTrackBlock();
-  if (!blk) return;
-  const rows = blk[dimKey] || [];
-  renderCurveSvgInto('sectorCurveChart', rows);
-  const tbody = document.querySelector('#sectorSliceTable tbody');
-  tbody.innerHTML = rows.map(r => `
-    <tr>
-      <td><strong>${esc(r.label)}</strong></td>
-      <td>${r.count.toLocaleString()} <span class="muted">(${(r.pct_of_total * 100).toFixed(1)}%)</span></td>
-      <td>${retSpan(r.t0_mean_excess)} <span class="muted">(${esc(fmtPct(r.t0_median_excess))})</span></td>
-      <td>${retSpan(r.t0_gap_mean)} / ${retSpan(r.t0_intraday_body_mean)}</td>
-      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'})</span></td>
-      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
-      <td>${(r.sustained_rate * 100).toFixed(1)}%</td>
-      <td>${(r.fade_trap_rate * 100).toFixed(1)}%</td>
-      <td>${(r.silent_rate * 100).toFixed(1)}%</td>
-    </tr>`).join('');
-}
-
-async function loadSectorEvents() {
-  if (!state.sectorStudyKey) return;
-  const params = new URLSearchParams({
-    study_key: state.sectorStudyKey,
-    track: state.sectorTrack,
-    limit: String(state.secEvtLimit),
-    offset: String(state.secEvtOffset),
-    sort: document.getElementById('secEvtSort').value || 'date_desc',
-  });
-  const q = document.getElementById('secEvtQuery').value.trim();
-  const lvl = document.getElementById('secEvtLevel').value;
-  const tm = document.getElementById('secEvtTiming').value;
-  const oc = document.getElementById('secEvtOutcome').value;
-  if (q) params.set('q', q);
-  if (lvl) params.set('level', lvl);
-  if (tm) params.set('timing', tm);
-  if (oc) params.set('outcome', oc);
-
-  const page = await api(`/api/v2/sector-study/events?${params.toString()}`);
-  state.secEvtTotal = page.total;
-  const items = page.items || [];
-  document.getElementById('sectorEventCountMeta').textContent = `命中 ${page.total.toLocaleString()} 次板块催化`;
-  const start = page.total === 0 ? 0 : page.offset + 1;
-  const end = Math.min(page.total, page.offset + items.length);
-  document.getElementById('secEvtPageMeta').textContent = `第 ${start}-${end} / ${page.total.toLocaleString()} 条`;
-  document.getElementById('secEvtPrevBtn').disabled = page.offset <= 0;
-  document.getElementById('secEvtNextBtn').disabled = page.offset + items.length >= page.total;
-
-  const tbody = document.querySelector('#secEvtsTable tbody');
-  if (items.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">没有符合筛选条件的板块催化事件</td></tr>';
-    return;
-  }
-  tbody.innerHTML = items.map(e => `
-    <tr class="case-row ${state.selectedSecEvtKey === e.event_key ? 'selected' : ''}" data-key="${esc(e.event_key)}">
-      <td>${esc(e.effective_session)}</td>
-      <td>
-        <strong>${esc(e.board_name)}</strong> <span class="muted">(${e.member_count_traded}股 · ${e.article_count}条)</span>
-        <div class="muted" style="font-size:0.78rem">${esc(e.title.slice(0, 36))}</div>
-      </td>
-      <td>
-        <span class="badge ${e.news_level === 'B' ? 'badge-warn' : 'badge-info'}">${esc(e.news_level)}级</span>
-        <div class="muted" style="font-size:0.75rem">${esc(timingShort(e.timing_bucket))}</div>
-      </td>
-      <td>${retSpan(e.t0_excess_ret, 1)}</td>
-      <td>${retSpan(e.fwd_5d_excess, 1)}</td>
-      <td>${retSpan(e.leaders_5d_excess, 1)} / ${retSpan(e.low_pos_5d_excess, 1)}</td>
-      <td>${sectorOutcomeBadge(e.outcome_tag)}</td>
-    </tr>`).join('');
-
-  tbody.querySelectorAll('.case-row').forEach(tr => {
-    tr.addEventListener('click', () => loadSectorEventDetail(tr.dataset.key));
-  });
-  if (items.length > 0 && (!state.selectedSecEvtKey || !items.some(i => i.event_key === state.selectedSecEvtKey))) {
-    await loadSectorEventDetail(items[0].event_key);
-  }
-}
-
-async function loadSectorEventDetail(eventKey) {
-  state.selectedSecEvtKey = eventKey;
-  document.querySelectorAll('#secEvtsTable tbody tr').forEach(r => {
-    r.classList.toggle('selected', r.dataset.key === eventKey);
-  });
-  const pane = document.getElementById('secEvtDetailPane');
-  pane.innerHTML = '<p class="muted">正在加载板块 K 线与 6 梯队筛选个股明细...</p>';
-  try {
-    const det = await api(`/api/v2/sector-study/events/${encodeURIComponent(eventKey)}?study_key=${encodeURIComponent(state.sectorStudyKey)}`);
-    const e = det.event;
-    const peers = det.contrasting_peers || [];
-
-    const metrics = [
-      ['板块前3日', retSpan(e.pre_ret_3d)],
-      ['板块T0跳空', retSpan(e.t0_gap_ret)],
-      ['板块T0实体', retSpan(e.t0_intraday_body)],
-      ['板块T0超额', retSpan(e.t0_excess_ret)],
-      ['上涨家数比', e.t0_up_ratio != null ? `${(e.t0_up_ratio * 100).toFixed(0)}%` : '-'],
-      ['放量强股数', `${e.t0_strong_breadth} / ${e.member_count_traded}`],
-      ['板块T+1', retSpan(e.fwd_1d_excess)],
-      ['板块T+5', retSpan(e.fwd_5d_excess)],
-      ['板块T+10', retSpan(e.fwd_10d_excess)],
-      ['板块连续活跃', `${e.board_streak_days}天`],
-    ].map(([l, v]) => `<div class="mini-metric"><div class="label">${esc(l)}</div><div class="val">${v}</div></div>`).join('');
-
-    // Group screened picks by tier
-    const picks = e.screened_picks || [];
-    const picksHtml = picks.length === 0
-      ? '<p class="muted">当日无满足梯队条件的筛选标的</p>'
-      : `<div class="table-wrap" style="margin-top:0.5rem"><table>
-          <thead><tr><th>筛选梯队</th><th>标的 (核心?)</th><th>前3日</th><th>T0超额(量比)</th><th>T+1</th><th>T+5</th><th>T+10</th></tr></thead>
-          <tbody>${picks.map(p => `
-            <tr>
-              <td><span class="badge ${p.tier === 'laggard_contrast' ? 'badge-danger' : 'badge-info'}">${esc(tierLabelZh(p.tier))}</span></td>
-              <td>
-                <strong>${esc(p.security_name)}</strong> <span class="muted">${esc(p.security_id)}</span>
-                ${p.is_core ? '<span class="badge badge-warn">核心</span>' : ''}
-                ${p.assoc_desc ? `<div class="muted" style="font-size:0.74rem">${esc(p.assoc_desc.slice(0, 48))}</div>` : ''}
-              </td>
-              <td>${retSpan(p.pre_ret_3d, 1)}</td>
-              <td>${retSpan(p.t0_excess_ret, 1)} <span class="muted">${p.t0_amount_ratio != null ? '(' + Number(p.t0_amount_ratio).toFixed(1) + 'x)' : ''}</span></td>
-              <td>${retSpan(p.fwd_1d_excess, 1)}</td>
-              <td>${retSpan(p.fwd_5d_excess, 1)}</td>
-              <td>${retSpan(p.fwd_10d_excess, 1)}</td>
-            </tr>`).join('')}</tbody>
-        </table></div>`;
-
-    const extras = (e.extra_titles || []).length
-      ? `<div class="muted" style="margin-top:0.35rem">同日其余相关电报：${e.extra_titles.map(t => `<div>· ${esc(t)}</div>`).join('')}</div>` : '';
-
-    const peersHtml = peers.length === 0 ? '' : `
-      <h4 style="margin:0.8rem 0 0.4rem;font-size:0.9rem">同期板块反例对照（防幸存者偏差 · 点击切换）</h4>
-      <div class="feed">${peers.map(p => `
-        <div class="peer-chip" data-key="${esc(p.event_key)}">
-          <div><strong>${esc(p.board_name)}</strong> <span class="muted">${esc(p.effective_session)} · ${esc(p.title.slice(0, 30))}</span></div>
-          <div style="white-space:nowrap">板块T0 ${retSpan(p.t0_excess_ret, 1)} · 5日 ${retSpan(p.fwd_5d_excess, 1)} ${sectorOutcomeBadge(p.outcome_tag)}</div>
-        </div>`).join('')}</div>`;
-
-    pane.innerHTML = `
-      <div class="feed-item-head">
-        <div>
-          <strong style="font-size:1.05rem">${esc(e.board_name)} (${esc(e.board_code)})</strong>
-          <span class="badge ${e.news_level === 'B' ? 'badge-warn' : 'badge-info'}">${esc(e.news_level)}级 · ${esc(e.primary_topic)}</span>
-          ${sectorOutcomeBadge(e.outcome_tag)}
-        </div>
-        <span class="muted">T0=${esc(e.effective_session)} · 关键词: <code>${esc(e.matched_keyword)}</code></span>
-      </div>
-      <div class="news-quote">
-        <div><strong>${esc(e.title)}</strong></div>
-        <div class="muted" style="margin:0.2rem 0">发布时间(上海)：<code>${esc(e.published_at_shanghai)}</code> · ${esc(timingShort(e.timing_bucket))} · 当日命中 ${e.article_count} 条电报 (B级 ${e.b_level_count} 条)</div>
-        <div>${esc(e.content_excerpt)}</div>
-        ${extras}
-      </div>
-      <div class="chart-wrap">${buildKlineSvg(e)}</div>
-      <div class="mini-metrics">${metrics}</div>
-      <h4 style="margin:0.8rem 0 0.35rem;font-size:0.92rem">第二段：当日板块内 6 梯队筛出的标的与 T+1 / T+5 / T+10 实测对照</h4>
-      ${picksHtml}
-      ${peersHtml}
-    `;
-    pane.querySelectorAll('.peer-chip').forEach(ch => {
-      ch.addEventListener('click', () => loadSectorEventDetail(ch.dataset.key));
-    });
-  } catch (err) {
-    pane.innerHTML = `<p class="muted">加载板块事件详情失败: ${esc(err.message)}</p>`;
-  }
-}
-
-function fmtPct(v, digits = 2) {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
-  const num = Number(v) * 100;
-  const sign = num > 0 ? '+' : '';
-  return `${sign}${num.toFixed(digits)}%`;
-}
-
-function retSpan(v, digits = 2) {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return '<span class="muted">-</span>';
-  const cls = Number(v) > 0 ? 'ret-up' : Number(v) < 0 ? 'ret-down' : '';
-  return `<span class="${cls}">${esc(fmtPct(v, digits))}</span>`;
-}
-
-function outcomeBadge(tag) {
-  const map = {
-    sustained_rally: ['badge-ok', '延续发酵'],
-    fade_trap: ['badge-danger', '追高套人'],
-    silent_no_reaction: ['badge-warn', '哑火失败'],
-    clarification_drop: ['badge-danger', '澄清下跌'],
-    mixed_or_mild: ['badge-info', '温和/中性'],
-  };
-  const [cls, label] = map[tag] || ['badge-info', tag];
-  return `<span class="badge ${cls}">${esc(label)}</span>`;
-}
-
-function timingShort(t) {
-  const map = {
-    pre_open: '盘前',
-    intraday: '盘中',
-    after_close_next_day: '盘后→次日',
-    weekend_holiday: '休市→节后',
-  };
-  return map[t] || t;
-}
-
-function kindShort(k) {
-  const map = {
-    clarification_risk: '澄清/风险',
-    market_recap: '龙虎榜/复盘',
-    ma_restructuring: '并购重组',
-    order_contract: '中标订单',
-    earnings: '业绩财报',
-    capacity_product: '扩产新品',
-    policy_regulation: '政策监管',
-    general_catalyst: '常规快讯',
-  };
-  return map[k] || k;
-}
-
-async function loadEventStudies() {
-  const sel = document.getElementById('studySelect');
-  try {
-    const data = await api('/api/v2/event-study/list');
-    const items = data.items || [];
-    sel.innerHTML = '';
-    if (items.length === 0) {
-      sel.innerHTML = '<option value="">(尚未运行历史事件研究)</option>';
-      document.getElementById('studyKpiGrid').innerHTML =
-        '<div class="card muted">尚无历史新闻×K线事件研究数据。请运行 <code>dx event-study-run --from 2025-01-01 --to 2025-12-31</code>。</div>';
-      return;
-    }
-    for (const it of items) {
-      const opt = document.createElement('option');
-      opt.value = it.study_key;
-      opt.textContent = `${it.study_key} (${it.from_date} ~ ${it.to_date}, ${it.total_cases}案例)`;
-      sel.appendChild(opt);
-    }
-    if (!state.studyKey || !items.some(i => i.study_key === state.studyKey)) {
-      state.studyKey = items[0].study_key;
-    }
-    sel.value = state.studyKey;
-    await loadStudyOverview();
-    state.caseOffset = 0;
-    await loadStudyCases();
-  } catch (e) {
-    document.getElementById('studyKpiGrid').innerHTML =
-      `<div class="card muted">事件研究加载失败: ${esc(e.message)}</div>`;
-  }
-}
-
-async function loadStudyOverview() {
-  if (!state.studyKey) return;
-  const ov = await api(`/api/v2/event-study/overview?study_key=${encodeURIComponent(state.studyKey)}`);
-  state.studyOverview = ov;
-  const s = ov.summary;
-  const all = s.overall_stats;
-
-  document.getElementById('studyKpiGrid').innerHTML = [
-    ['覆盖交易日', `${s.trading_days} 天`],
-    ['扫描新闻总数', s.total_articles_scanned.toLocaleString()],
-    ['有效个股事件', s.total_cases.toLocaleString()],
-    ['T0 当日平均超额', retSpan(all.t0_mean_excess)],
-    ['T0收盘后 5日平均超额', retSpan(all.fwd_5d_mean_excess)],
-    ['真正延续发酵率', `<span class="ret-up">${(all.sustained_rally_rate * 100).toFixed(1)}%</span>`],
-    ['冲高套人率 / 哑火率', `<span class="ret-down">${(all.fade_trap_rate * 100).toFixed(1)}%</span> / <span class="muted">${(all.silent_rate * 100).toFixed(1)}%</span>`],
-  ].map(([label, val]) => `<div class="kpi"><div class="label">${esc(label)}</div><div class="value" style="font-size:1.25rem">${val}</div></div>`).join('');
-
-  document.getElementById('studyFindingsList').innerHTML =
-    (s.findings_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
-  document.getElementById('studyDisclosures').innerHTML =
-    '<strong>诚实披露：</strong>' + (s.disclosures || []).map(d => `<code>${esc(d)}</code>`).join(' · ');
-
-  renderSliceDimension(state.studyDim);
-  renderStudyM4Table(ov);
-}
-
-function renderSliceDimension(dimKey) {
-  state.studyDim = dimKey;
-  document.querySelectorAll('#sliceDimBtns button').forEach(btn => {
-    btn.classList.toggle('active-dim', btn.dataset.dim === dimKey);
-  });
-  const ov = state.studyOverview;
-  if (!ov) return;
-  const rows = ov.summary[dimKey] || [];
-  renderEventCurveSvg(rows);
-
-  const tbody = document.querySelector('#sliceMatrixTable tbody');
-  if (rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="11" class="muted">暂无分组数据</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(r => `
-    <tr>
-      <td><strong>${esc(r.label)}</strong></td>
-      <td>${r.count.toLocaleString()} <span class="muted">(${(r.pct_of_total * 100).toFixed(1)}%)</span></td>
-      <td>${retSpan(r.t0_mean_excess)} <span class="muted">(${esc(fmtPct(r.t0_median_excess))})</span></td>
-      <td>${retSpan(r.t0_gap_mean)} / ${retSpan(r.t0_intraday_body_mean)}</td>
-      <td>${retSpan(r.fwd_1d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_3d_mean_excess)}</td>
-      <td>${retSpan(r.fwd_5d_mean_excess)} <span class="muted">(${r.fwd_5d_hit_rate != null ? (r.fwd_5d_hit_rate * 100).toFixed(1) + '%' : '-'})</span></td>
-      <td>${retSpan(r.fwd_10d_mean_excess)}</td>
-      <td>${(r.sustained_rally_rate * 100).toFixed(1)}%</td>
-      <td>${(r.fade_trap_rate * 100).toFixed(1)}%</td>
-      <td>${(r.silent_rate * 100).toFixed(1)}%</td>
-    </tr>`).join('');
-}
-
-function renderEventCurveSvg(rows) {
-  renderCurveSvgInto('eventCurveChart', rows);
-}
-
-function renderCurveSvgInto(containerId, rows) {
-  const wrap = document.getElementById(containerId);
-  const palette = ['#38bdf8', '#f59e0b', '#f87171', '#4ade80', '#c084fc', '#fb7185', '#2dd4bf', '#94a3b8'];
-  const series = rows.filter(r => r.curve && r.curve.length > 0);
-  if (series.length === 0) {
-    wrap.innerHTML = '<p class="muted">暂无轨迹曲线数据</p>';
-    return;
-  }
-  let minY = -0.01, maxY = 0.01;
-  for (const s of series) {
-    for (const pt of s.curve) {
-      if (pt.mean_cum_excess < minY) minY = pt.mean_cum_excess;
-      if (pt.mean_cum_excess > maxY) maxY = pt.mean_cum_excess;
+    if (tab === "history" && !state.sectorStudiesLoaded) {
+      loadHistoryTab();
+    } else if (tab === "tools" && !state.toolsLoaded) {
+      loadToolsTab();
     }
   }
-  const padY = Math.max(0.005, (maxY - minY) * 0.12);
-  minY -= padY;
-  maxY += padY;
 
-  const W = 880, H = 260, L = 58, R = 24, T = 20, B = 32;
-  const xOf = rel => L + ((rel + 5) / 15) * (W - L - R);
-  const yOf = val => T + ((maxY - val) / (maxY - minY)) * (H - T - B);
-
-  let grid = '';
-  for (let i = 0; i <= 4; i++) {
-    const v = minY + (i / 4) * (maxY - minY);
-    const y = yOf(v).toFixed(1);
-    grid += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#1f2a37" stroke-width="1"/>`;
-    grid += `<text x="${L - 6}" y="${Number(y) + 4}" text-anchor="end" fill="#93a4b8" font-size="11">${(v * 100).toFixed(1)}%</text>`;
-  }
-  const yZero = yOf(0).toFixed(1);
-  grid += `<line x1="${L}" y1="${yZero}" x2="${W - R}" y2="${yZero}" stroke="#475569" stroke-dasharray="4,3" stroke-width="1"/>`;
-
-  const xT0 = xOf(0).toFixed(1);
-  grid += `<rect x="${L}" y="${T}" width="${(xOf(-1) - L).toFixed(1)}" height="${H - T - B}" fill="rgba(148,163,184,0.05)"/>`;
-  grid += `<line x1="${xT0}" y1="${T}" x2="${xT0}" y2="${H - B}" stroke="#f59e0b" stroke-dasharray="5,3" stroke-width="1.5"/>`;
-  grid += `<text x="${Number(xT0) + 4}" y="${T + 12}" fill="#fcd34d" font-size="11">T0 消息首反日</text>`;
-
-  for (let rel = -5; rel <= 10; rel++) {
-    const x = xOf(rel).toFixed(1);
-    const lbl = rel === 0 ? 'T0' : (rel > 0 ? `+${rel}` : `${rel}`);
-    grid += `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="${rel === 0 ? '#fcd34d' : '#93a4b8'}" font-size="11">${lbl}</text>`;
-  }
-
-  let paths = '';
-  let legend = '';
-  series.forEach((s, idx) => {
-    const col = palette[idx % palette.length];
-    const pts = s.curve.map(pt => `${xOf(pt.rel_day).toFixed(1)},${yOf(pt.mean_cum_excess).toFixed(1)}`).join(' ');
-    paths += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${pts}"/>`;
-    for (const pt of s.curve) {
-      paths += `<circle cx="${xOf(pt.rel_day).toFixed(1)}" cy="${yOf(pt.mean_cum_excess).toFixed(1)}" r="2.6" fill="${col}"><title>${esc(s.label)} T${pt.rel_day >= 0 ? '+' + pt.rel_day : pt.rel_day}: ${fmtPct(pt.mean_cum_excess)}</title></circle>`;
-    }
-    legend += `<span><i class="legend-dot" style="background:${col}"></i>${esc(s.label)} (n=${s.count})</span>`;
+  $$("#main-tabs .nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  wrap.innerHTML = `
-    <div class="chart-legend">${legend}</div>
-    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:270px;display:block">
-      ${grid}
-      ${paths}
-    </svg>`;
-}
-
-function renderStudyM4Table(ov) {
-  const badgeEl = document.getElementById('studyGateBadge');
-  const mdBtn = document.getElementById('viewStudyMdBtn');
-  const mdBox = document.getElementById('studyMdBox');
-  mdBox.classList.add('hidden');
-  badgeEl.innerHTML = ov.release_gate_status
-    ? `<span class="badge ${badgeClass(ov.release_gate_status)}">Gate: ${esc(ov.release_gate_status)}</span>`
-    : '';
-  if (ov.summary && ov.summary.experiment_id) {
-    mdBtn.classList.remove('hidden');
-    mdBtn.onclick = async () => {
-      if (!mdBox.classList.contains('hidden')) {
-        mdBox.classList.add('hidden');
+  // ==================== TAB 1: DAILY 3-PANE COCKPIT ====================
+  async function loadDailyTab(forceDate) {
+    try {
+      const listRes = await apiJson("/api/v2/daily-brief/list?limit=60");
+      state.briefDates = listRes.items || [];
+      const sel = $("#brief-date-select");
+      if (!state.briefDates.length) {
+        sel.innerHTML = `<option value="">暂无数据</option>`;
+        $("#global-asof-meta").textContent = "暂无已生成简报";
         return;
       }
-      const res = await fetch(`/api/v2/experiments/${encodeURIComponent(ov.summary.experiment_id)}/report`);
-      mdBox.textContent = await res.text();
-      mdBox.classList.remove('hidden');
-    };
-  } else {
-    mdBtn.classList.add('hidden');
-  }
 
-  const tbody = document.querySelector('#studyM4Table tbody');
-  const rows = ov.baselines || [];
-  if (rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无关联的 M4 样本外模型对比记录</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(b => {
-    let metricStr = '-';
-    if (b.metrics && b.metrics.calibrated_test) {
-      const m = b.metrics.calibrated_test;
-      metricStr = `PR-AUC=${Number(m.pr_auc).toFixed(4)} · LogLoss=${Number(m.log_loss).toFixed(4)} · ECE=${Number(m.ece).toFixed(4)}`;
-    } else if (b.metrics && b.metrics.test) {
-      const m = b.metrics.test;
-      metricStr = `R²=${Number(m.r2).toFixed(4)} · RMSE=${Number(m.rmse).toFixed(4)} · MAE=${Number(m.mae).toFixed(4)}`;
+      const targetDate = forceDate || state.selectedBriefDate || state.briefDates[0].report_date;
+      state.selectedBriefDate = targetDate;
+      sel.innerHTML = state.briefDates
+        .map((d) => {
+          const mark = d.is_trading_day ? "" : ` (沿用${d.market_session_date.slice(5)})`;
+          const selected = d.report_date === targetDate ? "selected" : "";
+          return `<option value="${esc(d.report_date)}" ${selected}>${esc(d.report_date)}${mark}</option>`;
+        })
+        .join("");
+
+      state.brief = await apiJson(`/api/v2/daily-brief/latest?date=${encodeURIComponent(targetDate)}`);
+      renderDailyBrief();
+    } catch (err) {
+      $("#global-asof-meta").textContent = `加载失败: ${err.message}`;
     }
-    let impStr = '-';
-    let pStr = '-';
-    if (b.paired_tests && b.paired_tests.observed_improvement !== undefined) {
-      const p = b.paired_tests;
-      impStr = `${Number(p.observed_improvement) >= 0 ? '+' : ''}${Number(p.observed_improvement).toFixed(5)} [${Number(p.ci_low_95).toFixed(5)}, ${Number(p.ci_high_95).toFixed(5)}]`;
-      pStr = p.holm_adjusted_p_value !== null && p.holm_adjusted_p_value !== undefined
-        ? Number(p.holm_adjusted_p_value).toFixed(4)
-        : Number(p.raw_p_value).toFixed(4);
+  }
+
+  function boardKey(b) {
+    return `${b.track || "cls_concept"}:${b.board_code}`;
+  }
+
+  function getBoardsForMode(mode) {
+    const b = state.brief;
+    if (!b) return [];
+    switch (mode) {
+      case "strong": return b.top_strong_concepts || [];
+      case "evening": return b.evening_buzz_concepts || [];
+      case "weak": return b.top_weak_concepts || [];
+      case "silent": return b.silent_news_concepts || [];
+      case "sw": return b.all_sw_industries || [];
+      default: return b.top_strong_concepts || [];
     }
-    return `
-      <tr>
-        <td><code>${esc(b.target_key)}</code></td>
-        <td><strong>${esc(b.baseline_label)}</strong></td>
-        <td><span class="badge ${badgeClass(b.status === 'fitted' ? 'complete' : 'warning')}">${esc(b.status)}</span></td>
-        <td>${esc(metricStr)}</td>
-        <td>${esc(impStr)}</td>
-        <td>${esc(pStr)}</td>
-      </tr>`;
-  }).join('');
-}
-
-async function loadStudyCases() {
-  if (!state.studyKey) return;
-  const params = new URLSearchParams({
-    study_key: state.studyKey,
-    limit: String(state.caseLimit),
-    offset: String(state.caseOffset),
-    sort: document.getElementById('caseSortSelect').value || 'date_desc',
-  });
-  const q = document.getElementById('caseQueryInput').value.trim();
-  const timing = document.getElementById('caseTimingFilter').value;
-  const kind = document.getElementById('caseKindFilter').value;
-  const outcome = document.getElementById('caseOutcomeFilter').value;
-  const pre = document.getElementById('casePreFilter').value;
-  if (q) params.set('q', q);
-  if (timing) params.set('timing', timing);
-  if (kind) params.set('kind', kind);
-  if (outcome) params.set('outcome', outcome);
-  if (pre) params.set('pre_runup', pre);
-
-  const page = await api(`/api/v2/event-study/cases?${params.toString()}`);
-  state.caseTotal = page.total;
-  const items = page.items || [];
-  document.getElementById('caseCountMeta').textContent = `命中 ${page.total.toLocaleString()} 条案例`;
-  const start = page.total === 0 ? 0 : page.offset + 1;
-  const end = Math.min(page.total, page.offset + items.length);
-  document.getElementById('casePageMeta').textContent = `第 ${start}-${end} / ${page.total.toLocaleString()} 条`;
-  document.getElementById('casePrevBtn').disabled = page.offset <= 0;
-  document.getElementById('caseNextBtn').disabled = page.offset + items.length >= page.total;
-
-  const tbody = document.querySelector('#casesTable tbody');
-  if (items.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">没有符合筛选条件的历史案例</td></tr>';
-    return;
   }
-  tbody.innerHTML = items.map(c => `
-    <tr class="case-row ${state.selectedCaseKey === c.case_key ? 'selected' : ''}" data-key="${esc(c.case_key)}">
-      <td>${esc(c.effective_session)}</td>
-      <td>
-        <strong>${esc(c.security_name)}</strong> <span class="muted">${esc(c.security_id)}</span>
-        <div class="muted" style="font-size:0.78rem">${esc(c.industry || '-')} · ${esc(c.title.slice(0, 34))}</div>
-      </td>
-      <td>
-        <div>${esc(timingShort(c.timing_bucket))}</div>
-        <div class="muted" style="font-size:0.76rem">${esc(kindShort(c.event_kind))}</div>
-      </td>
-      <td>${retSpan(c.pre_ret_3d, 1)}</td>
-      <td>${retSpan(c.t0_excess_ret, 1)}</td>
-      <td>${retSpan(c.fwd_5d_excess, 1)}</td>
-      <td>${outcomeBadge(c.outcome_tag)}</td>
-    </tr>`).join('');
 
-  tbody.querySelectorAll('.case-row').forEach(row => {
-    row.addEventListener('click', () => loadCaseDetail(row.dataset.key));
-  });
-  if (items.length > 0 && (!state.selectedCaseKey || !items.some(i => i.case_key === state.selectedCaseKey))) {
-    await loadCaseDetail(items[0].case_key);
+  function getAllBriefBoardsMap() {
+    const b = state.brief;
+    const map = new Map();
+    if (!b) return map;
+    for (const arr of [
+      b.top_strong_concepts || [],
+      b.evening_buzz_concepts || [],
+      b.silent_news_concepts || [],
+      b.top_weak_concepts || [],
+      b.all_sw_industries || [],
+    ]) {
+      for (const item of arr) {
+        const k = boardKey(item);
+        if (!map.has(k)) map.set(k, item);
+      }
+    }
+    return map;
   }
-}
 
-async function loadCaseDetail(caseKey) {
-  state.selectedCaseKey = caseKey;
-  document.querySelectorAll('#casesTable tbody tr').forEach(r => {
-    r.classList.toggle('selected', r.dataset.key === caseKey);
-  });
-  const pane = document.getElementById('caseDetailPane');
-  pane.innerHTML = '<p class="muted">正在加载历史 K 线与新闻详情...</p>';
-  try {
-    const detail = await api(`/api/v2/event-study/cases/${encodeURIComponent(caseKey)}?study_key=${encodeURIComponent(state.studyKey)}`);
-    const c = detail.case;
-    const peers = detail.contrasting_peers || [];
+  function renderDailyBrief() {
+    const b = state.brief;
+    if (!b) return;
 
-    const metrics = [
-      ['消息前3日', retSpan(c.pre_ret_3d)],
-      ['T0 跳空', retSpan(c.t0_gap_ret)],
-      ['T0 实体', retSpan(c.t0_intraday_body)],
-      ['T0 超额', retSpan(c.t0_excess_ret)],
-      ['T0 量比', c.t0_amount_ratio != null ? `${Number(c.t0_amount_ratio).toFixed(2)}x` : '-'],
-      ['T+1 超额', retSpan(c.fwd_1d_excess)],
-      ['T+3 超额', retSpan(c.fwd_3d_excess)],
-      ['T+5 超额', retSpan(c.fwd_5d_excess)],
-      ['T+10 超额', retSpan(c.fwd_10d_excess)],
-      ['同行业异动', `${c.industry_anomaly_breadth}股 / 连续${c.industry_streak_days}天`],
-    ].map(([l, v]) => `<div class="mini-metric"><div class="label">${esc(l)}</div><div class="val">${v}</div></div>`).join('');
+    const sesTxt = b.is_trading_day ? `交易日 ${b.market_session_date}` : `沿用 ${b.market_session_date} 行情`;
+    $("#global-asof-meta").textContent = `${sesTxt} · 截至 ${b.as_of_shanghai.slice(5, 16)} · 讯 ${b.total_news_scanned}`;
 
-    const extras = (c.extra_titles || []).length
-      ? `<div class="muted" style="margin-top:0.4rem">同日其余相关电报：${c.extra_titles.map(t => `<div>· ${esc(t)}</div>`).join('')}</div>`
-      : '';
+    renderPulseRibbon(b.market_pulse);
 
-    const peersHtml = peers.length === 0
-      ? '<p class="muted">暂无同期反例对照</p>'
-      : `<div class="feed">${peers.map(p => `
-        <div class="peer-chip" data-key="${esc(p.case_key)}">
-          <div>
-            <strong>${esc(p.security_name)}</strong> <span class="muted">${esc(p.effective_session)} · ${esc(p.title.slice(0, 30))}</span>
-          </div>
-          <div style="white-space:nowrap">T0 ${retSpan(p.t0_excess_ret, 1)} · 5日 ${retSpan(p.fwd_5d_excess, 1)} ${outcomeBadge(p.outcome_tag)}</div>
-        </div>`).join('')}</div>`;
+    const allMap = getAllBriefBoardsMap();
+    if (!state.selectedBoardKey || !allMap.has(state.selectedBoardKey)) {
+      const modeList = getBoardsForMode(state.rankMode);
+      const first = modeList[0] || (b.top_strong_concepts || [])[0] || (b.all_sw_industries || [])[0];
+      state.selectedBoardKey = first ? boardKey(first) : "";
+    }
 
-    pane.innerHTML = `
-      <div class="feed-item-head">
-        <div>
-          <strong style="font-size:1.05rem">${esc(c.security_name)} (${esc(c.security_id)})</strong>
-          <span class="badge badge-info">${esc(c.industry || '未分类')}</span>
-          ${outcomeBadge(c.outcome_tag)}
+    renderConceptScatter();
+    renderConceptRank(true);
+    renderDrilldown();
+  }
+
+  // ---- Compact 44px Market Pulse Ribbon (Zero wasted vertical space!) ----
+  function renderPulseRibbon(p) {
+    if (!p) return;
+    const total = Math.max(1, p.traded_stocks || (p.up_count + p.down_count + p.flat_count));
+    const limUp = p.limit_up_approx_count || 0;
+    const limDn = p.limit_down_approx_count || 0;
+    const s5 = Math.max(0, (p.strong_5pct_count || 0) - limUp);
+    const u05 = Math.max(0, (p.up_count || 0) - Math.max(p.strong_5pct_count || 0, limUp));
+    const flat = p.flat_count || 0;
+    const w5 = Math.max(0, (p.weak_5pct_count || 0) - limDn);
+    const d05 = Math.max(0, (p.down_count || 0) - Math.max(p.weak_5pct_count || 0, limDn));
+
+    const segs = [
+      { label: "涨停", count: limUp, color: "#dc2626" },
+      { label: "涨≥5%", count: s5, color: "#ef4444" },
+      { label: "涨0~5%", count: u05, color: "#f87171" },
+      { label: "平盘", count: flat, color: "#52525b" },
+      { label: "跌0~5%", count: d05, color: "#34d399" },
+      { label: "跌≥5%", count: w5, color: "#10b981" },
+      { label: "跌停", count: limDn, color: "#047857" },
+    ];
+    const sum = Math.max(1, segs.reduce((a, x) => a + x.count, 0));
+    const W = 176;
+    let curX = 0;
+    let rects = "";
+    segs.forEach((s) => {
+      const w = (s.count / sum) * W;
+      if (w > 0.4) {
+        const tip = esc(`<b>${s.label}</b>：${s.count} 只（${((s.count / total) * 100).toFixed(1)}%）`);
+        rects += `<rect x="${curX.toFixed(1)}" y="0" width="${Math.max(1, w).toFixed(1)}" height="9" fill="${s.color}" data-tip="${tip}" />`;
+        curX += w;
+      }
+    });
+
+    const upPct = ((p.up_count / total) * 100).toFixed(0);
+    $("#ribbon-thermo").innerHTML = `
+      <div class="thermo-bar-wrap">
+        <svg class="thermo-svg" viewBox="0 0 ${W} 9">
+          <clipPath id="ribbon-clip"><rect x="0" y="0" width="${W}" height="9" rx="2.5"/></clipPath>
+          <g clip-path="url(#ribbon-clip)">${rects}</g>
+        </svg>
+        <div class="thermo-counts num">
+          <span class="c-up">涨 ${p.up_count} (${upPct}%)</span>
+          <span class="c-down">跌 ${p.down_count}</span>
         </div>
-        <span class="muted">T0=${esc(c.effective_session)} · ${esc(timingShort(c.timing_bucket))}</span>
       </div>
-      <div class="news-quote">
-        <div><strong>${esc(c.title)}</strong></div>
-        <div class="muted" style="margin:0.25rem 0">发布时间(上海)：<code>${esc(c.published_at_shanghai)}</code> · 类别：${esc(kindShort(c.event_kind))} · 匹配：${esc(c.matched_by)} · 当日相关电报 ${c.article_count} 条</div>
-        <div>${esc(c.content_excerpt)}</div>
-        ${extras}
+      <div class="ribbon-stats">
+        <div class="stat-pair"><span>涨跌停</span><strong class="num"><span class="c-up">${limUp}</span>/<span class="c-down">${limDn}</span></strong></div>
+        <div class="stat-pair"><span>全A等权</span><strong class="num ${clsPct(p.equal_weight_mean_ret)}">${fmtPct(p.equal_weight_mean_ret)}</strong></div>
+        <div class="stat-pair"><span>成交</span><strong class="num">${fmtYi(p.total_amount_billion_cny)}</strong></div>
       </div>
-      <div class="chart-wrap">${buildKlineSvg(c)}</div>
-      <div class="mini-metrics">${metrics}</div>
-      <h4 style="margin:0.8rem 0 0.4rem;font-size:0.9rem">同期同类反例对照（防幸存者偏差 · 点击切换K线）</h4>
-      ${peersHtml}
     `;
 
-    pane.querySelectorAll('.peer-chip').forEach(chip => {
-      chip.addEventListener('click', () => loadCaseDetail(chip.dataset.key));
-    });
-  } catch (e) {
-    pane.innerHTML = `<p class="muted">加载案例详情失败: ${esc(e.message)}</p>`;
+    const idxs = p.major_indices || [];
+    const maxAbs = Math.max(0.015, ...idxs.map((x) => Math.abs(x.daily_ret || 0)));
+    $("#ribbon-indices").innerHTML = idxs
+      .map((idx, i) => {
+        const r = isNum(idx.daily_ret) ? idx.daily_ret : 0;
+        const pctW = Math.min(100, Math.max(6, (Math.abs(r) / maxAbs) * 100));
+        const fill = r >= 0 ? "#ef4444" : "#10b981";
+        const shortName = idx.name.replace("指数", "");
+        const tip = esc(
+          `<b>${idx.name}</b> (${idx.code})<br/>收盘 ${fmtNum(idx.close)} · 涨跌 ${fmtPct(idx.daily_ret)}` +
+            (isNum(idx.amount_billion_cny) ? `<br/>成交 ${fmtYi(idx.amount_billion_cny)}` : "")
+        );
+        return `
+          <div class="idx-chip" data-tip="${tip}">
+            <span class="idx-name">${esc(shortName)}</span>
+            <span class="idx-ret num ${clsPct(idx.daily_ret)}">${fmtPct(idx.daily_ret)}</span>
+            <div class="idx-bar"><div class="idx-bar-fill" style="width:${pctW.toFixed(0)}%;background:${fill};animation-delay:${i * 35}ms;"></div></div>
+          </div>
+        `;
+      })
+      .join("");
   }
-}
 
-function buildKlineSvg(c) {
-  const bars = (c.kline_window || []).filter(b => b.open != null && b.high != null && b.low != null && b.close != null);
-  if (bars.length === 0) return '<p class="muted">暂无K线窗口数据</p>';
+  // ---- Pane A Top: 4-Quadrant Concept Bubble Map ----
+  function renderConceptScatter() {
+    const b = state.brief;
+    const host = $("#chart-concept-scatter");
+    if (!b) return;
 
-  const W = 680, H = 290;
-  const L = 52, R = 48, T = 24, K_H = 155, V_TOP = 192, V_H = 62;
-  let minP = Infinity, maxP = -Infinity, maxVol = 1;
-  let minEx = -0.02, maxEx = 0.02;
-  for (const b of bars) {
-    if (b.low < minP) minP = b.low;
-    if (b.high > maxP) maxP = b.high;
-    if ((b.amount || b.volume) > maxVol) maxVol = b.amount || b.volume;
-    if (b.cum_excess_from_t_minus_1 != null) {
-      if (b.cum_excess_from_t_minus_1 < minEx) minEx = b.cum_excess_from_t_minus_1;
-      if (b.cum_excess_from_t_minus_1 > maxEx) maxEx = b.cum_excess_from_t_minus_1;
+    const poolMap = new Map();
+    const sources = state.rankMode === "sw"
+      ? [b.all_sw_industries || []]
+      : [
+          b.top_strong_concepts || [],
+          b.evening_buzz_concepts || [],
+          b.silent_news_concepts || [],
+          b.top_weak_concepts || [],
+        ];
+    for (const arr of sources) {
+      for (const item of arr) {
+        if (!isNum(item.board_ret)) continue;
+        const k = boardKey(item);
+        if (!poolMap.has(k)) poolMap.set(k, item);
+      }
     }
-  }
-  const padP = Math.max(0.05, (maxP - minP) * 0.1);
-  minP -= padP;
-  maxP += padP;
-  const padEx = Math.max(0.01, (maxEx - minEx) * 0.12);
-  minEx -= padEx;
-  maxEx += padEx;
-
-  const step = (W - L - R) / Math.max(1, bars.length);
-  const bw = Math.max(6, Math.min(20, step * 0.58));
-  const xCenter = i => L + step * (i + 0.5);
-  const yPrice = p => T + ((maxP - p) / (maxP - minP)) * K_H;
-  const yEx = e => T + ((maxEx - e) / (maxEx - minEx)) * K_H;
-
-  let svg = '';
-  // Price grid lines (left axis) & Excess return labels (right axis)
-  for (let g = 0; g <= 3; g++) {
-    const p = minP + (g / 3) * (maxP - minP);
-    const e = minEx + (g / 3) * (maxEx - minEx);
-    const y = yPrice(p).toFixed(1);
-    svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#1f2a37" stroke-width="1"/>`;
-    svg += `<text x="${L - 5}" y="${Number(y) + 4}" text-anchor="end" fill="#93a4b8" font-size="10">${p.toFixed(2)}</text>`;
-    svg += `<text x="${W - R + 5}" y="${Number(y) + 4}" text-anchor="start" fill="#38bdf8" font-size="10">${(e * 100).toFixed(0)}%</text>`;
-  }
-
-  let exPoints = [];
-  bars.forEach((b, i) => {
-    const cx = xCenter(i);
-    if (b.rel_day === 0) {
-      svg += `<rect x="${(cx - step / 2).toFixed(1)}" y="${T}" width="${step.toFixed(1)}" height="${V_TOP + V_H - T}" fill="rgba(245,158,11,0.12)"/>`;
-      svg += `<line x1="${cx.toFixed(1)}" y1="${T}" x2="${cx.toFixed(1)}" y2="${V_TOP + V_H}" stroke="#f59e0b" stroke-dasharray="4,3" stroke-width="1.3"/>`;
-      svg += `<text x="${cx.toFixed(1)}" y="14" text-anchor="middle" fill="#fcd34d" font-size="10" font-weight="700">T0 新闻首反 (${esc(b.session_date.slice(5))})</text>`;
-    }
-    const isUp = b.close >= b.open;
-    const col = !b.traded ? '#64748b' : (isUp ? '#ef4444' : '#22c55e');
-    const yH = yPrice(b.high);
-    const yL = yPrice(b.low);
-    const yO = yPrice(b.open);
-    const yC = yPrice(b.close);
-    const top = Math.min(yO, yC);
-    const bodyH = Math.max(1.5, Math.abs(yC - yO));
-    const tip = `${b.session_date} (T${b.rel_day >= 0 ? '+' + b.rel_day : b.rel_day}) O:${b.open} H:${b.high} L:${b.low} C:${b.close} 日涨跌:${fmtPct(b.daily_ret)} 超额:${fmtPct(b.excess_ret)}`;
-
-    svg += `<line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1.3"/>`;
-    svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${col}" stroke="${col}"><title>${esc(tip)}</title></rect>`;
-
-    // Volume/amount bar
-    const vVal = b.amount || b.volume || 0;
-    const vh = Math.max(1, (vVal / maxVol) * V_H);
-    svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(V_TOP + V_H - vh).toFixed(1)}" width="${bw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" opacity="0.55"><title>成交额/量: ${Math.round(vVal).toLocaleString()}</title></rect>`;
-
-    if (b.cum_excess_from_t_minus_1 != null) {
-      exPoints.push(`${cx.toFixed(1)},${yEx(b.cum_excess_from_t_minus_1).toFixed(1)}`);
-    }
-
-    const lbl = b.rel_day === 0 ? 'T0' : (b.rel_day > 0 ? `+${b.rel_day}` : `${b.rel_day}`);
-    svg += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="${b.rel_day === 0 ? '#fcd34d' : '#93a4b8'}" font-size="10">${lbl}</text>`;
-  });
-
-  if (exPoints.length > 1) {
-    svg += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${exPoints.join(' ')}"/>`;
-  }
-
-  return `
-    <div class="chart-legend" style="margin-bottom:0.25rem">
-      <span><i class="legend-dot" style="background:#ef4444"></i>阳线(涨)</span>
-      <span><i class="legend-dot" style="background:#22c55e"></i>阴线(跌)</span>
-      <span><i class="legend-dot" style="background:#38bdf8"></i>右轴：相对大盘累计超额(以T-1=0%)</span>
-      <span><i class="legend-dot" style="background:#f59e0b"></i>T0 消息首反日</span>
-    </div>
-    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px;display:block">${svg}</svg>`;
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  document.querySelectorAll('.tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-      tab.classList.add('active');
-      document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
-    });
-  });
-
-  document.getElementById('modeSelect').addEventListener('change', async (e) => {
-    state.mode = e.target.value;
-    state.date = null;
-    await refreshAll();
-  });
-  document.getElementById('dateSelect').addEventListener('change', async (e) => {
-    state.date = e.target.value || null;
-    await loadSnapshot();
-    await loadChangesAndShadow();
-  });
-  document.getElementById('refreshBtn').addEventListener('click', refreshAll);
-  document.getElementById('themeFilterInput').addEventListener('input', renderThemes);
-  document.getElementById('closeTimelineBtn').addEventListener('click', () => {
-    document.getElementById('timelineCard').classList.add('hidden');
-  });
-  document.getElementById('lookupSymbolBtn').addEventListener('click', lookupSecurity);
-  document.getElementById('hypStatusFilter').addEventListener('change', loadHypotheses);
-  document.getElementById('severityFilter').addEventListener('change', loadChangesAndShadow);
-  document.getElementById('reloadResearchBtn').addEventListener('click', loadResearchAndSims);
-  document.getElementById('reloadSimBtn').addEventListener('click', loadResearchAndSims);
-
-  document.getElementById('dailyBriefDateSelect').addEventListener('change', async (e) => {
-    state.briefDate = e.target.value || null;
-    state.selectedBriefBoardCode = null;
-    await loadDailyBriefDetail();
-  });
-  document.getElementById('reloadDailyBriefBtn').addEventListener('click', loadDailyBriefs);
-  document.getElementById('toggleBriefMdBtn').addEventListener('click', async () => {
-    const box = document.getElementById('briefMdBox');
-    if (!box.classList.contains('hidden')) {
-      box.classList.add('hidden');
+    const pts = Array.from(poolMap.values());
+    if (!pts.length) {
+      host.innerHTML = `<div class="empty-hint">暂无概念分布数据</div>`;
       return;
     }
-    if (!state.briefDate) return;
-    const res = await fetch(`/api/v2/daily-brief/markdown?date=${encodeURIComponent(state.briefDate)}`);
-    box.textContent = await res.text();
-    box.classList.remove('hidden');
-  });
-  document.querySelectorAll('#briefBoardListBtns button').forEach(btn => {
-    btn.addEventListener('click', () => renderBriefBoardsList(btn.dataset.list));
-  });
 
-  document.getElementById('sectorStudySelect').addEventListener('change', async (e) => {
-    state.sectorStudyKey = e.target.value || null;
-    state.secEvtOffset = 0;
-    state.selectedSecEvtKey = null;
-    await loadSectorOverview();
-    await loadSectorEvents();
-  });
-  document.getElementById('reloadSectorBtn').addEventListener('click', loadSectorStudies);
-  document.querySelectorAll('#sectorTrackBtns button').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.sectorTrack = btn.dataset.track;
-      state.secEvtOffset = 0;
-      state.selectedSecEvtKey = null;
-      renderSectorTrack();
-      loadSectorEvents();
-    });
-  });
-  document.querySelectorAll('#sectorDimBtns button').forEach(btn => {
-    btn.addEventListener('click', () => renderSectorSliceDim(btn.dataset.dim));
-  });
-  document.getElementById('searchSecEvtsBtn').addEventListener('click', () => {
-    state.secEvtOffset = 0;
-    state.selectedSecEvtKey = null;
-    loadSectorEvents();
-  });
-  document.getElementById('secEvtQuery').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      state.secEvtOffset = 0;
-      state.selectedSecEvtKey = null;
-      loadSectorEvents();
+    const xs = pts.map((p) => (isNum(p.pre_ret_3d) ? p.pre_ret_3d : 0));
+    const ys = pts.map((p) => p.board_ret);
+    const xMin = Math.min(-0.04, ...xs) - 0.012;
+    const xMax = Math.max(0.08, ...xs) + 0.014;
+    const yMin = Math.min(-0.025, ...ys) - 0.008;
+    const yMax = Math.max(0.032, ...ys) + 0.01;
+    const maxAmt = Math.max(10, ...pts.map((p) => p.board_amount_billion_cny || 0));
+
+    const W = 460;
+    const H = 228;
+    const m = { l: 38, r: 12, t: 12, b: 22 };
+    const pw = W - m.l - m.r;
+    const ph = H - m.t - m.b;
+
+    const sx = (v) => m.l + ((v - xMin) / Math.max(0.001, xMax - xMin)) * pw;
+    const sy = (v) => m.t + ph - ((v - yMin) / Math.max(0.001, yMax - yMin)) * ph;
+
+    const x0 = sx(0);
+    const x6 = sx(0.06);
+    const y0 = sy(0);
+
+    let svg = `
+      <rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#0c0c0f" rx="4" />
+      <rect x="${m.l}" y="${m.t}" width="${Math.max(0, Math.min(x6, m.l + pw) - m.l).toFixed(1)}" height="${Math.max(0, y0 - m.t).toFixed(1)}" fill="rgba(239,68,68,0.035)" />
+      ${x6 < m.l + pw ? `<rect x="${x6.toFixed(1)}" y="${m.t}" width="${(m.l + pw - x6).toFixed(1)}" height="${ph}" fill="rgba(229,169,60,0.045)" />` : ""}
+      <line x1="${m.l}" y1="${y0.toFixed(1)}" x2="${m.l + pw}" y2="${y0.toFixed(1)}" stroke="rgba(255,255,255,0.1)" stroke-dasharray="3 3" />
+      <line x1="${x0.toFixed(1)}" y1="${m.t}" x2="${x0.toFixed(1)}" y2="${m.t + ph}" stroke="rgba(255,255,255,0.1)" stroke-dasharray="3 3" />
+    `;
+
+    if (x6 > m.l + 10 && x6 < m.l + pw - 10) {
+      svg += `<line x1="${x6.toFixed(1)}" y1="${m.t}" x2="${x6.toFixed(1)}" y2="${m.t + ph}" stroke="#e5a93c" stroke-opacity="0.45" stroke-dasharray="2 3" />`;
+      svg += `<text x="${(x6 + 3).toFixed(1)}" y="${m.t + 11}" fill="#e5a93c" fill-opacity="0.8" font-size="9">抢跑 +6%</text>`;
     }
-  });
-  ['secEvtLevel', 'secEvtTiming', 'secEvtOutcome', 'secEvtSort'].forEach(id => {
-    document.getElementById(id).addEventListener('change', () => {
-      state.secEvtOffset = 0;
-      state.selectedSecEvtKey = null;
-      loadSectorEvents();
+
+    // Subtle corner annotations
+    svg += `
+      <text x="${m.l + 6}" y="${m.t + 12}" fill="#52525b" font-size="9.5" font-weight="600">低位首动</text>
+      <text x="${m.l + pw - 6}" y="${m.t + ph - 6}" text-anchor="end" fill="#3f3f46" font-size="9.5">高位退潮</text>
+    `;
+
+    [yMin, 0, yMax].forEach((yv) => {
+      svg += `<text x="${m.l - 5}" y="${(sy(yv) + 3).toFixed(1)}" text-anchor="end" fill="#52525b" font-size="9" font-family="ui-monospace,monospace">${(yv * 100).toFixed(1)}%</text>`;
     });
-  });
-  document.getElementById('secEvtPrevBtn').addEventListener('click', () => {
-    state.secEvtOffset = Math.max(0, state.secEvtOffset - state.secEvtLimit);
-    loadSectorEvents();
-  });
-  document.getElementById('secEvtNextBtn').addEventListener('click', () => {
-    if (state.secEvtOffset + state.secEvtLimit < state.secEvtTotal) {
-      state.secEvtOffset += state.secEvtLimit;
-      loadSectorEvents();
+    [xMin, 0, 0.06, xMax]
+      .filter((v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 0.018)
+      .forEach((xv) => {
+        svg += `<text x="${sx(xv).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#52525b" font-size="9" font-family="ui-monospace,monospace">${(xv * 100).toFixed(0)}%</text>`;
+      });
+
+    const ordered = [...pts].sort((a, c) => (boardKey(a) === state.selectedBoardKey ? 1 : 0) - (boardKey(c) === state.selectedBoardKey ? 1 : 0));
+    const coords = [];
+
+    ordered.forEach((p) => {
+      const k = boardKey(p);
+      const isSel = k === state.selectedBoardKey;
+      const cx = sx(isNum(p.pre_ret_3d) ? p.pre_ret_3d : 0);
+      const cy = sy(p.board_ret);
+      const r = 4.5 + 7 * Math.sqrt(Math.max(0, p.board_amount_billion_cny || 0) / maxAmt);
+      const fill = linkageColor(p.linkage_type);
+      const tip = esc(
+        `<b>${p.board_name}</b><br/>今日 ${fmtPct(p.board_ret)} · 超额 ${fmtPct(p.excess_ret)}<br/>` +
+          `近3日 ${fmtPct(p.pre_ret_3d)}${p.front_run_risk ? " · 防抢跑" : ""}<br/>` +
+          `涨停 ${p.limit_up_count} · 成交 ${fmtYi(p.board_amount_billion_cny)}<br/>` +
+          `盘中 ${p.daytime_news_count} 讯 · 晚间 ${p.evening_news_count} 讯`
+      );
+      if (isSel) {
+        svg += `<circle class="scatter-ring" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r + 5).toFixed(1)}" fill="none" stroke="#f4f4f5" stroke-width="1.5" />`;
+      }
+      svg += `<circle class="scatter-dot" data-board-key="${esc(k)}" data-tip="${tip}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(isSel ? r + 1.2 : r).toFixed(1)}" fill="${fill}" fill-opacity="${isSel ? 0.98 : 0.7}" stroke="${isSel ? "#ffffff" : "#09090b"}" stroke-width="${isSel ? 1.5 : 0.8}" />`;
+      coords.push({ p, k, isSel, cx, cy, r });
+    });
+
+    // Collision-free labels
+    const labelOrder = [...coords].sort((a, c) => {
+      if (a.isSel !== c.isSel) return c.isSel ? 1 : -1;
+      const sa = Math.abs(a.p.board_ret || 0) * 100 + (a.p.limit_up_count || 0) * 0.7;
+      const sc = Math.abs(c.p.board_ret || 0) * 100 + (c.p.limit_up_count || 0) * 0.7;
+      return sc - sa;
+    });
+    const placed = [];
+    for (const item of labelOrder) {
+      if (placed.length >= 10 && !item.isSel) continue;
+      const txt = item.p.board_name.length > 5 ? item.p.board_name.slice(0, 5) : item.p.board_name;
+      const lw = txt.length * 9.5 + 6;
+      const lh = 12;
+      const lx = Math.min(m.l + pw - lw / 2 - 2, Math.max(m.l + lw / 2 + 2, item.cx));
+      const ly = item.cy - item.r - 4 < m.t + 12 ? item.cy + item.r + 11 : item.cy - item.r - 4;
+      const box = { x1: lx - lw / 2, x2: lx + lw / 2, y1: ly - lh, y2: ly + 2 };
+      const hit = placed.some((o) => !(box.x2 < o.x1 || box.x1 > o.x2 || box.y2 < o.y1 || box.y1 > o.y2));
+      if (!hit || item.isSel) {
+        placed.push(box);
+        svg += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="${item.isSel ? "#ffffff" : "#a1a1aa"}" font-size="${item.isSel ? "10.5" : "9.5"}" font-weight="${item.isSel ? "700" : "500"}" pointer-events="none">${esc(txt)}</text>`;
+      }
     }
-  });
 
-  document.getElementById('studySelect').addEventListener('change', async (e) => {
-    state.studyKey = e.target.value || null;
-    state.caseOffset = 0;
-    state.selectedCaseKey = null;
-    await loadStudyOverview();
-    await loadStudyCases();
-  });
-  document.getElementById('reloadStudyBtn').addEventListener('click', loadEventStudies);
-  document.querySelectorAll('#sliceDimBtns button').forEach(btn => {
-    btn.addEventListener('click', () => renderSliceDimension(btn.dataset.dim));
-  });
-  document.getElementById('searchCasesBtn').addEventListener('click', () => {
-    state.caseOffset = 0;
-    state.selectedCaseKey = null;
-    loadStudyCases();
-  });
-  document.getElementById('caseQueryInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      state.caseOffset = 0;
-      state.selectedCaseKey = null;
-      loadStudyCases();
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+    host.querySelectorAll("[data-board-key]").forEach((el) => {
+      el.addEventListener("click", () => selectBoard(el.getAttribute("data-board-key")));
+    });
+  }
+
+  // ---- Pane A Bottom: Concept Rank Horizontal Bars ----
+  function renderConceptRank(animateBars = false) {
+    const mode = state.rankMode;
+    const list = getBoardsForMode(mode);
+    const wrap = $("#chart-concept-rank");
+    const titles = {
+      strong: "领涨概念排名（点击同步联动中右栏）",
+      evening: "晚间发酵概念（15:00-21:00）",
+      weak: "领跌退潮概念",
+      silent: "消息多但股价哑火概念",
+      sw: "申万 31 个官方一级行业对照",
+    };
+    $("#rank-list-label").textContent = titles[mode] || "概念强度排名";
+
+    if (!list.length) {
+      wrap.innerHTML = `<div class="empty-hint">当前分组暂无板块记录</div>`;
+      return;
     }
-  });
-  ['caseTimingFilter', 'caseKindFilter', 'caseOutcomeFilter', 'casePreFilter', 'caseSortSelect'].forEach(id => {
-    document.getElementById(id).addEventListener('change', () => {
-      state.caseOffset = 0;
-      state.selectedCaseKey = null;
-      loadStudyCases();
+
+    const shown = mode === "sw" ? list.slice(0, 31) : list.slice(0, 20);
+    const isNewsScaled = mode === "evening" || mode === "silent";
+    const maxVal = isNewsScaled
+      ? Math.max(1, ...shown.map((x) => (mode === "evening" ? x.evening_news_count : x.daytime_news_count)))
+      : Math.max(0.01, ...shown.map((x) => Math.abs(x.board_ret || 0)));
+
+    wrap.innerHTML = shown
+      .map((item, idx) => {
+        const key = boardKey(item);
+        const active = key === state.selectedBoardKey ? "active" : "";
+        const ret = isNum(item.board_ret) ? item.board_ret : 0;
+        const rawW = isNewsScaled
+          ? ((mode === "evening" ? item.evening_news_count : item.daytime_news_count) / maxVal) * 100
+          : (Math.abs(ret) / maxVal) * 100;
+        const pctW = Math.max(4, Math.min(100, rawW));
+        const barCls = mode === "evening" ? "amber" : ret >= 0 ? "up" : "down";
+
+        const cues = [];
+        if (item.limit_up_count > 0) cues.push(`<span class="c-up">停${item.limit_up_count}</span>`);
+        if (item.evening_news_count > 0) cues.push(`<span class="c-amber">晚${item.evening_news_count}</span>`);
+        else if (item.daytime_news_count > 0) cues.push(`<span class="c-sub">讯${item.daytime_news_count}</span>`);
+        if (item.front_run_risk) cues.push(`<span class="c-amber">⚠</span>`);
+
+        const delayStyle = animateBars ? `animation-delay:${Math.min(idx * 18, 220)}ms;` : "animation:none;";
+        const tip = esc(
+          `<b>${item.board_name}</b><br/>今日 ${fmtPct(item.board_ret)} · 超额 ${fmtPct(item.excess_ret)}<br/>` +
+            `近3日 ${fmtPct(item.pre_ret_3d)} · 涨停 ${item.limit_up_count}家 · 成交 ${fmtYi(item.board_amount_billion_cny)}`
+        );
+
+        return `
+          <div class="rank-row ${active}" data-board-key="${esc(key)}" data-tip="${tip}">
+            <span class="rank-no num">${idx + 1}</span>
+            <span class="rank-name">${esc(item.board_name)}</span>
+            <div class="rank-bar-track">
+              <div class="rank-bar-fill ${barCls}" style="width:${pctW.toFixed(1)}%;${delayStyle}"></div>
+            </div>
+            <span class="rank-ret num ${clsPct(item.board_ret)}">${fmtPct(item.board_ret)}</span>
+            <span class="rank-meta num">${cues.join(" ")}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    wrap.querySelectorAll(".rank-row").forEach((el) => {
+      el.addEventListener("click", () => selectBoard(el.dataset.boardKey));
     });
-  });
-  document.getElementById('casePrevBtn').addEventListener('click', () => {
-    state.caseOffset = Math.max(0, state.caseOffset - state.caseLimit);
-    loadStudyCases();
-  });
-  document.getElementById('caseNextBtn').addEventListener('click', () => {
-    if (state.caseOffset + state.caseLimit < state.caseTotal) {
-      state.caseOffset += state.caseLimit;
-      loadStudyCases();
+  }
+
+  function selectBoard(key) {
+    if (!key || key === state.selectedBoardKey) return;
+    state.selectedBoardKey = key;
+    state.newsPhase = "all";
+    $$("#news-phase-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.phase === "all"));
+
+    // Update active state smoothly without restarting bar animation in Pane A
+    $$("#chart-concept-rank .rank-row").forEach((r) => {
+      const on = r.dataset.boardKey === key;
+      r.classList.toggle("active", on);
+      if (on) r.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    renderConceptScatter();
+    renderDrilldown();
+  }
+
+  // ---- Pane B (News) & Pane C (Stocks) Live Linked Render ----
+  function renderDrilldown() {
+    const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
+    const titleEl = $("#drill-concept-title");
+    const kpiEl = $("#drill-kpi-bar");
+    const newsEl = $("#drill-news-list");
+    const chartEl = $("#chart-board-stocks");
+    const tableEl = $("#drill-stocks-table");
+
+    if (!board) {
+      titleEl.innerHTML = `<span class="pane-title">概念消息</span>`;
+      kpiEl.innerHTML = "";
+      newsEl.innerHTML = `<div class="empty-hint">点选左侧概念即可同屏查看消息与个股</div>`;
+      chartEl.innerHTML = "";
+      tableEl.innerHTML = "";
+      return;
     }
-  });
 
-  document.getElementById('publishSnapshotBtn').addEventListener('click', async () => {
-    const d = document.getElementById('publishDateInput').value || state.date;
-    if (!d) { alert('请先选择交易日'); return; }
-    await api('/api/v2/snapshots/publish', {
-      method: 'POST',
-      body: JSON.stringify({ trade_date: d, mode: state.mode }),
+    const riskTag = board.front_run_risk
+      ? `<span class="tag tag-amber" data-tip="近3日累计涨幅≥6%，2025实证显示追高一日游套人率偏高">防抢跑</span>`
+      : "";
+    titleEl.innerHTML = `
+      <span class="pane-title">${esc(board.board_name)}</span>
+      ${linkageBadge(board.linkage_type)}
+      ${riskTag}
+    `;
+
+    kpiEl.innerHTML = `
+      <div class="ckpi"><span>今日涨跌</span><strong class="num ${clsPct(board.board_ret)}">${fmtPct(board.board_ret)}</strong></div>
+      <div class="ckpi"><span>相对全A超额</span><strong class="num ${clsPct(board.excess_ret)}">${fmtPct(board.excess_ret)}</strong></div>
+      <div class="ckpi"><span>近3日位置</span><strong class="num ${clsPct(board.pre_ret_3d)}">${fmtPct(board.pre_ret_3d)}</strong></div>
+      <div class="ckpi"><span>板块成交额</span><strong class="num">${fmtYi(board.board_amount_billion_cny)}</strong></div>
+    `;
+
+    $("#drill-stocks-meta").textContent =
+      `涨 ${board.up_count}/${board.traded_members} (${fmtPlainPct(board.up_ratio, 0)}) · 停 ${board.limit_up_count}`;
+
+    const allNews = board.latest_news || [];
+    const eveCnt = allNews.filter((n) => n.session_phase === "evening_after_close").length;
+    const dayCnt = allNews.length - eveCnt;
+    $$("#news-phase-tabs .seg").forEach((btn) => {
+      if (btn.dataset.phase === "all") btn.textContent = `全部 ${allNews.length}`;
+      if (btn.dataset.phase === "evening") btn.textContent = `晚间 ${eveCnt}`;
+      if (btn.dataset.phase === "daytime") btn.textContent = `盘中 ${dayCnt}`;
     });
-    state.date = d;
-    await refreshAll();
-  });
 
-  document.getElementById('reEvalHypBtn').addEventListener('click', async () => {
-    if (!state.snapshot) { alert('请先加载快照'); return; }
-    await api('/api/v2/hypotheses/evaluate', {
-      method: 'POST',
-      body: JSON.stringify({ snapshot_id: state.snapshot.id }),
+    renderDrillNews(board);
+    renderBoardStockChart(board);
+    renderBoardStockTable(board);
+  }
+
+  function renderDrillNews(board) {
+    const newsEl = $("#drill-news-list");
+    const allNews = board.latest_news || [];
+    const filtered = allNews.filter((n) => {
+      if (state.newsPhase === "evening") return n.session_phase === "evening_after_close";
+      if (state.newsPhase === "daytime") return n.session_phase !== "evening_after_close";
+      return true;
     });
-    await loadHypotheses();
-    await loadChangesAndShadow();
-  });
 
-  document.getElementById('verifyParityBtn').addEventListener('click', async () => {
-    if (!state.snapshot) { alert('请先加载快照'); return; }
-    await api('/api/v2/shadow/verify', {
-      method: 'POST',
-      body: JSON.stringify({ snapshot_id: state.snapshot.id, notes: 'workbench manual verify' }),
+    if (!filtered.length) {
+      newsEl.innerHTML = `<div class="empty-hint">该时段暂无直接匹配「${esc(board.board_name)}」的新闻快讯<br/><span class="c-muted">（可能为纯资金轮动或尚未出现新催化）</span></div>`;
+      return;
+    }
+
+    newsEl.innerHTML = filtered
+      .map((n, idx) => {
+        const isEve = n.session_phase === "evening_after_close";
+        const phaseTag = isEve ? `<span class="tag tag-amber">晚间</span>` : `<span class="tag tag-ivory">盘中</span>`;
+        const lvlTag = n.level === "A" || n.level === "B" ? `<span class="tag tag-up">${esc(n.level)}级</span>` : "";
+        const mentions = (n.mentioned_stocks || []).slice(0, 4);
+        const mentionHtml = mentions.length
+          ? `<div class="news-mentions">${mentions
+              .map((s) => {
+                const nameOnly = s.split("(")[0];
+                return `<span class="mention-chip" data-flash-stock="${esc(nameOnly)}">${esc(nameOnly)}</span>`;
+              })
+              .join("")}</div>`
+          : "";
+
+        return `
+          <article class="news-item ${isEve ? "evening" : ""}" style="animation-delay:${Math.min(idx * 24, 160)}ms;">
+            <div class="news-top">
+              ${phaseTag}${lvlTag}
+              <span class="news-time num">${esc(shortTime(n.published_at_shanghai))}</span>
+            </div>
+            <div class="news-title">${esc(n.title)}</div>
+            ${n.content_excerpt ? `<div class="news-excerpt">${esc(n.content_excerpt)}</div>` : ""}
+            ${mentionHtml}
+          </article>
+        `;
+      })
+      .join("");
+
+    // Clicking a mentioned stock in Pane B highlights that stock in Pane C right next to it!
+    newsEl.querySelectorAll("[data-flash-stock]").forEach((chip) => {
+      chip.addEventListener("click", () => highlightStockRow(chip.dataset.flashStock));
     });
-    await loadChangesAndShadow();
-  });
+  }
 
-  document.getElementById('createHypForm').addEventListener('submit', async (e) => {
+  function highlightStockRow(stockName) {
+    if (!stockName) return;
+    const rows = $$("#drill-stocks-table tbody tr");
+    for (const tr of rows) {
+      if (tr.dataset.stockName === stockName) {
+        tr.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        tr.classList.remove("row-flash");
+        void tr.offsetWidth;
+        tr.classList.add("row-flash");
+        setTimeout(() => tr.classList.remove("row-flash"), 1400);
+        break;
+      }
+    }
+  }
+
+  // ---- Pane C Top: Animated Stock Echelon SVG ----
+  function renderBoardStockChart(board) {
+    const host = $("#chart-board-stocks");
+    const stocks = (board.top_stocks || []).slice(0, 10);
+    if (!stocks.length) {
+      host.innerHTML = `<div class="empty-hint">暂无成分股数据</div>`;
+      return;
+    }
+
+    const W = 500;
+    const H = 112;
+    const m = { l: 6, r: 6, t: 18, b: 22 };
+    const pw = W - m.l - m.r;
+    const ph = H - m.t - m.b;
+    const vals = stocks.map((s) => (isNum(s.daily_ret) ? s.daily_ret : 0));
+    const maxV = Math.max(0.05, ...vals);
+    const minV = Math.min(0, ...vals);
+    const span = Math.max(0.05, maxV - minV);
+    const y0 = m.t + (maxV / span) * ph;
+    const colW = pw / stocks.length;
+    const bw = Math.min(28, colW * 0.56);
+
+    let svg = `<line x1="${m.l}" y1="${y0.toFixed(1)}" x2="${W - m.r}" y2="${y0.toFixed(1)}" stroke="rgba(255,255,255,0.12)" />`;
+
+    stocks.forEach((s, i) => {
+      const r = isNum(s.daily_ret) ? s.daily_ret : 0;
+      const cx = m.l + i * colW + colW / 2;
+      const bh = Math.max(2.5, (Math.abs(r) / span) * ph);
+      const by = r >= 0 ? y0 - bh : y0;
+      const fill = s.is_limit_up_approx ? "#dc2626" : r >= 0 ? "#ef4444" : "#10b981";
+      const lbl = s.security_name.length > 4 ? s.security_name.slice(0, 4) : s.security_name;
+      const tip = esc(
+        `<b>${s.security_name}</b> (${s.security_id})${s.is_core ? " · ★核心" : ""}<br/>` +
+          `今日 ${fmtPct(s.daily_ret)} · 近3日 ${fmtPct(s.ret_3d)}<br/>` +
+          `成交 ${fmtYi(s.amount_billion_cny)} · 量比 ${isNum(s.amount_ratio_20d) ? `${s.amount_ratio_20d.toFixed(1)}x` : "—"}` +
+          (s.assoc_desc ? `<br/><span style="color:#a1a1aa;">${s.assoc_desc.slice(0, 88)}</span>` : "")
+      );
+
+      svg += `
+        <g data-tip="${tip}">
+          <rect class="echelon-bar ${r < 0 ? "neg" : ""}" style="animation-delay:${i * 22}ms;" x="${(cx - bw / 2).toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}" fill-opacity="0.88" />
+          <text x="${cx.toFixed(1)}" y="${(r >= 0 ? by - 4 : by + bh + 10).toFixed(1)}" text-anchor="middle" fill="${r >= 0 ? "#fca5a5" : "#6ee7b7"}" font-size="9" font-weight="600" font-family="ui-monospace,monospace">${(r * 100).toFixed(1)}%</text>
+          ${s.is_core ? `<circle cx="${cx.toFixed(1)}" cy="${(r >= 0 ? by - 13 : by + bh + 15).toFixed(1)}" r="2" fill="#e5a93c" />` : ""}
+          <text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="#a1a1aa" font-size="9.5">${esc(lbl)}</text>
+        </g>
+      `;
+    });
+
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+  }
+
+  // ---- Pane C Bottom: Compact Stock Echelon Table ----
+  function renderBoardStockTable(board) {
+    const el = $("#drill-stocks-table");
+    const tops = board.top_stocks || [];
+    const weaks = board.weak_stocks || [];
+    if (!tops.length && !weaks.length) {
+      el.innerHTML = `<div class="empty-hint">暂无成分股行情</div>`;
+      return;
+    }
+
+    const maxAbs = Math.max(0.05, ...tops.map((s) => Math.abs(s.daily_ret || 0)), ...weaks.map((s) => Math.abs(s.daily_ret || 0)));
+
+    const renderRow = (s, idxLabel, animIdx) => {
+      const r = isNum(s.daily_ret) ? s.daily_ret : 0;
+      const w = Math.min(100, (Math.abs(r) / maxAbs) * 100);
+      const fill = r >= 0 ? "#ef4444" : "#10b981";
+      const star = s.is_core ? `<span class="core-star" data-tip="财联社核心关联标的">★</span>` : "";
+      const lim = s.is_limit_up_approx ? `<span class="tag tag-up">涨停</span>` : "";
+      const hit = s.news_mentioned_today ? `<span class="tag tag-ivory">提及</span>` : "";
+      const tipBtn = s.assoc_desc ? `<span class="logic-tip" data-tip="${esc(s.assoc_desc)}">逻辑</span>` : "";
+      const volStr = `${fmtYi(s.amount_billion_cny)}${isNum(s.amount_ratio_20d) ? `·${s.amount_ratio_20d.toFixed(1)}x` : ""}`;
+
+      return `
+        <tr data-stock-name="${esc(s.security_name)}" style="animation-delay:${Math.min(animIdx * 16, 180)}ms;">
+          <td class="num c-muted">${idxLabel}</td>
+          <td>
+            <div class="stock-cell">
+              ${star}
+              <span class="stock-name">${esc(s.security_name)}</span>
+              <span class="stock-code num">${esc(s.security_id.slice(0, 6))}</span>
+              ${lim}${hit}${tipBtn}
+            </div>
+          </td>
+          <td class="tr">
+            <div class="inline-bar-cell">
+              <div class="mini-bar-bg"><div class="mini-bar-fill" style="width:${w.toFixed(0)}%;background:${fill};animation-delay:${Math.min(animIdx * 18, 200)}ms;"></div></div>
+              <span class="num ${clsPct(s.daily_ret)}" style="min-width:52px;font-weight:600;">${fmtPct(s.daily_ret)}</span>
+            </div>
+          </td>
+          <td class="tr num ${clsPct(s.ret_3d)}">${fmtPct(s.ret_3d, 1)}</td>
+          <td class="tr num c-muted">${volStr}</td>
+        </tr>
+      `;
+    };
+
+    let rowsHtml = tops.map((s, i) => renderRow(s, String(i + 1), i)).join("");
+    if (weaks.length) {
+      rowsHtml += `<tr class="weak-sep"><td colspan="5">后排掉队参照（保留失败样本）</td></tr>`;
+      rowsHtml += weaks.map((s, i) => renderRow(s, "弱", tops.length + i)).join("");
+    }
+
+    el.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th style="width:24px;">#</th>
+            <th>标的</th>
+            <th class="tr">今日涨跌</th>
+            <th class="tr">3日</th>
+            <th class="tr">成交·量比</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  // ==================== Keyboard Navigation (↑ / ↓ in Pane A!) ====================
+  document.addEventListener("keydown", (e) => {
+    if (state.activeTab !== "daily") return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+
+    const list = getBoardsForMode(state.rankMode);
+    if (!list.length) return;
     e.preventDefault();
-    const fd = new FormData(e.target);
-    const msg = document.getElementById('createHypMsg');
-    msg.textContent = '提交中...';
-    const now = state.snapshot ? new Date(state.snapshot.as_of) : new Date();
-    const days = Math.max(1, Number(fd.get('valid_days') || 14));
-    const expires = new Date(now.getTime() + days * 86400 * 1000);
-    const parseVal = (raw) => {
-      const s = String(raw || '').trim();
-      return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : s;
-    };
-    const riskSec = String(fd.get('risk_security') || '').trim();
-    const riskMin = String(fd.get('risk_min_close') || '').trim();
-    const payload = {
-      title: String(fd.get('title')).trim(),
-      target_kind: fd.get('target_kind'),
-      target_id: String(fd.get('target_id')).trim(),
-      created_as_of: now.toISOString(),
-      evidence_ids: [],
-      condition_tree: {
-        op: 'metric',
-        field: String(fd.get('cond_field')).trim(),
-        cmp: fd.get('cond_cmp'),
-        value: parseVal(fd.get('cond_value')),
-      },
-      invalidation_rule: {
-        op: 'metric',
-        field: String(fd.get('inv_field')).trim(),
-        cmp: fd.get('inv_cmp'),
-        value: parseVal(fd.get('inv_value')),
-      },
-      price_risk_boundary: riskSec && riskMin ? {
-        security_id: riskSec,
-        min_close: riskMin,
-        note: 'workbench guardrail',
-      } : null,
-      expires_at: expires.toISOString(),
-      notes: String(fd.get('notes') || ''),
-    };
+    const curIdx = list.findIndex((item) => boardKey(item) === state.selectedBoardKey);
+    const nextIdx =
+      e.key === "ArrowDown"
+        ? (curIdx + 1) % list.length
+        : (curIdx - 1 + list.length) % list.length;
+    selectBoard(boardKey(list[nextIdx]));
+  });
+
+  // ==================== TAB 2: 2025 EMPIRICAL SPLIT WORKBENCH ====================
+  async function loadHistoryTab() {
+    state.sectorStudiesLoaded = true;
     try {
-      await api('/api/v2/hypotheses', { method: 'POST', body: JSON.stringify(payload) });
-      msg.textContent = '创建成功';
-      e.target.reset();
-      await loadHypotheses();
+      const list = await apiJson("/api/v2/sector-study/list");
+      const items = list.items || [];
+      if (items.length) {
+        const preferred = items.find((x) => x.study_key === "2025-two-stage-ew") || items[0];
+        state.sectorStudyKey = preferred.study_key;
+      }
+      state.sectorOverview = await apiJson(
+        `/api/v2/sector-study/overview?study_key=${encodeURIComponent(state.sectorStudyKey)}`
+      );
+      renderHistoryOverview();
+      await searchSectorEvents();
     } catch (err) {
-      msg.textContent = `创建失败: ${err.message}`;
+      $("#history-kpis").innerHTML = `<span class="c-muted">加载失败: ${esc(err.message)}</span>`;
+    }
+  }
+
+  function currentTrackBlock() {
+    if (!state.sectorOverview || !state.sectorOverview.summary) return null;
+    return state.historyTrack === "sw_industry"
+      ? state.sectorOverview.summary.sw_industry_track
+      : state.sectorOverview.summary.cls_concept_track;
+  }
+
+  function renderHistoryOverview() {
+    const tb = currentTrackBlock();
+    if (!tb) return;
+
+    const overall = tb.overall || {};
+    const tiers = tb.tier_comparison || [];
+    const leader = tiers.find((t) => t.tier_key === "t0_leaders_top3");
+    const lowPos = tiers.find((t) => t.tier_key === "low_pos_catchup_top3");
+
+    $("#history-kpis").innerHTML = `
+      <div class="stat-pair"><span>样本事件</span><strong class="num">${tb.total_events.toLocaleString()}</strong></div>
+      <div class="stat-pair"><span>板块5日超额</span><strong class="num ${clsPct(overall.fwd_5d_mean_excess)}">${fmtPct(overall.fwd_5d_mean_excess)}</strong></div>
+      <div class="stat-pair"><span>龙头 T+1→T+5</span><strong class="num"><span class="${clsPct(leader && leader.fwd_1d_mean_excess)}">${fmtPct(leader && leader.fwd_1d_mean_excess)}</span>→<span class="${clsPct(leader && leader.fwd_5d_mean_excess)}">${fmtPct(leader && leader.fwd_5d_mean_excess)}</span></strong></div>
+      <div class="stat-pair"><span>低位补涨5日</span><strong class="num ${clsPct(lowPos && lowPos.fwd_5d_mean_excess)}">${fmtPct(lowPos && lowPos.fwd_5d_mean_excess)}</strong></div>
+      <div class="stat-pair"><span>持续/一日游</span><strong class="num">${fmtPlainPct(overall.sustained_rate, 0)} / ${fmtPlainPct(overall.fade_trap_rate, 0)}</strong></div>
+    `;
+
+    renderTierGroupedBars(tiers);
+    renderSliceCurves(tb);
+    renderTopBoardsChips(tb.top_boards || []);
+  }
+
+  function renderTierGroupedBars(tiers) {
+    const host = $("#chart-tier-bars");
+    const tblHost = $("#table-tier-detail");
+    if (!tiers.length) {
+      host.innerHTML = `<div class="empty-hint">暂无选股分层数据</div>`;
+      return;
+    }
+
+    const keys = [
+      { field: "fwd_1d_mean_excess", label: "T+1", color: "#e4e4e7" },
+      { field: "fwd_3d_mean_excess", label: "T+3", color: "#a1a1aa" },
+      { field: "fwd_5d_mean_excess", label: "T+5", color: "#ef4444" },
+      { field: "fwd_10d_mean_excess", label: "T+10", color: "#e5a93c" },
+    ];
+    const allVals = [];
+    tiers.forEach((t) => keys.forEach((k) => { if (isNum(t[k.field])) allVals.push(t[k.field]); }));
+    const maxV = Math.max(0.008, ...allVals) * 1.24;
+    const minV = Math.min(-0.008, ...allVals) * 1.24;
+    const span = Math.max(0.01, maxV - minV);
+
+    const W = 560;
+    const H = 215;
+    const m = { l: 42, r: 10, t: 14, b: 28 };
+    const pw = W - m.l - m.r;
+    const ph = H - m.t - m.b;
+    const sy = (v) => m.t + ((maxV - v) / span) * ph;
+    const y0 = sy(0);
+
+    let svg = "";
+    [maxV, maxV / 2, 0, minV / 2, minV].forEach((yv) => {
+      const py = sy(yv);
+      const isZ = Math.abs(yv) < 1e-6;
+      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="${isZ ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"}" />`;
+      svg += `<text x="${m.l - 5}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#63636e" font-size="9.5" font-family="ui-monospace,monospace">${(yv * 100).toFixed(1)}%</text>`;
+    });
+
+    const grpW = pw / tiers.length;
+    const bw = Math.min(15, (grpW - 14) / 4);
+    tiers.forEach((t, gi) => {
+      const gx = m.l + gi * grpW + grpW / 2;
+      const startX = gx - (bw * 4 + 6) / 2;
+      const tip = esc(
+        `<b>${tierShortLabel(t.tier_key)}</b> (n=${t.event_count})<br/>` +
+          `T+1 ${fmtPct(t.fwd_1d_mean_excess)} · T+3 ${fmtPct(t.fwd_3d_mean_excess)}<br/>` +
+          `T+5 ${fmtPct(t.fwd_5d_mean_excess)} · T+10 ${fmtPct(t.fwd_10d_mean_excess)}<br/>` +
+          `5日胜率 ${fmtPlainPct(t.fwd_5d_hit_rate)}`
+      );
+      keys.forEach((k, ki) => {
+        const v = isNum(t[k.field]) ? t[k.field] : 0;
+        const x = startX + ki * (bw + 2);
+        const yv = sy(v);
+        const by = v >= 0 ? yv : y0;
+        const bh = Math.max(2, Math.abs(yv - y0));
+        svg += `<rect class="echelon-bar ${v < 0 ? "neg" : ""}" style="animation-delay:${gi * 32 + ki * 14}ms;" x="${x.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5" fill="${k.color}" fill-opacity="0.9" data-tip="${tip}" />`;
+        if (k.label === "T+5") {
+          const ly = v >= 0 ? by - 4 : by + bh + 9;
+          svg += `<text x="${(x + bw / 2).toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="#fca5a5" font-size="9" font-weight="600" font-family="ui-monospace,monospace">${(v * 100).toFixed(2)}%</text>`;
+        }
+      });
+      svg += `<text x="${gx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#a1a1aa" font-size="10.5" font-weight="600">${esc(tierShortLabel(t.tier_key))}</text>`;
+    });
+
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+
+    tblHost.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr><th>分层</th><th class="tr">样本</th><th class="tr">T+1</th><th class="tr">T+3</th><th class="tr">T+5</th><th class="tr">T+10</th><th class="tr">胜率</th></tr>
+        </thead>
+        <tbody>
+          ${tiers
+            .map(
+              (t) => `
+            <tr>
+              <td><b>${esc(tierShortLabel(t.tier_key))}</b></td>
+              <td class="tr num c-muted">${t.event_count}</td>
+              <td class="tr num ${clsPct(t.fwd_1d_mean_excess)}">${fmtPct(t.fwd_1d_mean_excess)}</td>
+              <td class="tr num ${clsPct(t.fwd_3d_mean_excess)}">${fmtPct(t.fwd_3d_mean_excess)}</td>
+              <td class="tr num ${clsPct(t.fwd_5d_mean_excess)}" style="font-weight:700;">${fmtPct(t.fwd_5d_mean_excess)}</td>
+              <td class="tr num ${clsPct(t.fwd_10d_mean_excess)}">${fmtPct(t.fwd_10d_mean_excess)}</td>
+              <td class="tr num">${fmtPlainPct(t.fwd_5d_hit_rate)}</td>
+            </tr>
+          `
+            )
+            .join("")}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderSliceCurves(tb) {
+    const host = $("#chart-slice-curves");
+    const tblHost = $("#table-slice-detail");
+    const rows = (tb && tb[state.curveDim]) || [];
+    if (!rows.length) {
+      host.innerHTML = `<div class="empty-hint">暂无路径曲线数据</div>`;
+      return;
+    }
+
+    const palette = ["#f4f4f5", "#ef4444", "#e5a93c", "#10b981", "#94a3b8", "#f87171"];
+    const shown = rows.slice(0, 6);
+    const allY = [];
+    shown.forEach((r) => (r.curve || []).forEach((pt) => { if (isNum(pt.mean_cum_excess)) allY.push(pt.mean_cum_excess); }));
+    const maxY = Math.max(0.012, ...allY) * 1.15;
+    const minY = Math.min(-0.012, ...allY) * 1.15;
+    const spanY = Math.max(0.01, maxY - minY);
+
+    const W = 560;
+    const H = 195;
+    const m = { l: 42, r: 12, t: 12, b: 22 };
+    const pw = W - m.l - m.r;
+    const ph = H - m.t - m.b;
+    const sx = (d) => m.l + ((d - -5) / 15) * pw;
+    const sy = (v) => m.t + ((maxY - v) / spanY) * ph;
+
+    let svg = "";
+    [maxY, maxY / 2, 0, minY / 2, minY].forEach((yv) => {
+      const py = sy(yv);
+      const isZ = Math.abs(yv) < 1e-6;
+      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="${isZ ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"}" />`;
+      svg += `<text x="${m.l - 5}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#63636e" font-size="9" font-family="ui-monospace,monospace">${(yv * 100).toFixed(1)}%</text>`;
+    });
+
+    const xT0 = sx(0);
+    svg += `<line x1="${xT0.toFixed(1)}" y1="${m.t}" x2="${xT0.toFixed(1)}" y2="${m.t + ph}" stroke="rgba(244,244,245,0.28)" stroke-dasharray="3 3" />`;
+    svg += `<text x="${xT0.toFixed(1)}" y="${m.t + 10}" text-anchor="middle" fill="#e4e4e7" font-size="9" font-weight="600">T0</text>`;
+
+    [-5, -3, -1, 0, 1, 3, 5, 10].forEach((d) => {
+      const lbl = d === 0 ? "T0" : d > 0 ? `T+${d}` : `T${d}`;
+      svg += `<text x="${sx(d).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#63636e" font-size="9" font-family="ui-monospace,monospace">${lbl}</text>`;
+    });
+
+    let legendHtml = "";
+    shown.forEach((row, idx) => {
+      const color = palette[idx % palette.length];
+      const pts = (row.curve || []).filter((p) => isNum(p.mean_cum_excess));
+      const label = shortSliceLabel(row);
+      legendHtml += `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:#a1a1aa;"><i style="width:10px;height:2px;background:${color};display:inline-block;"></i>${esc(label)} <small class="c-muted num">(${row.count})</small></span>`;
+
+      if (pts.length >= 2) {
+        const dPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.rel_day).toFixed(1)},${sy(p.mean_cum_excess).toFixed(1)}`).join(" ");
+        svg += `<path class="curve-path" style="animation-delay:${idx * 55}ms;" d="${dPath}" fill="none" stroke="${color}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" />`;
+      }
+      pts.forEach((p) => {
+        const dl = p.rel_day === 0 ? "T0" : p.rel_day > 0 ? `T+${p.rel_day}` : `T${p.rel_day}`;
+        const tip = esc(`<b>${label}</b> · ${dl}<br/>累计超额 ${fmtPct(p.mean_cum_excess)}（中位 ${fmtPct(p.median_cum_excess)}）`);
+        svg += `<circle cx="${sx(p.rel_day).toFixed(1)}" cy="${sy(p.mean_cum_excess).toFixed(1)}" r="2.8" fill="${color}" stroke="#0b0b0e" stroke-width="0.8" data-tip="${tip}" />`;
+      });
+    });
+
+    host.innerHTML = `<div class="curve-legend">${legendHtml}</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+
+    tblHost.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>分组</th><th class="tr">样本</th><th class="tr">T0</th><th class="tr">T+1</th><th class="tr">T+5</th><th class="tr">持续率</th><th class="tr">一日游</th></tr></thead>
+        <tbody>
+          ${rows
+            .map(
+              (r) => `
+            <tr>
+              <td><b>${esc(shortSliceLabel(r))}</b></td>
+              <td class="tr num c-muted">${r.count}</td>
+              <td class="tr num ${clsPct(r.t0_mean_excess)}">${fmtPct(r.t0_mean_excess)}</td>
+              <td class="tr num ${clsPct(r.fwd_1d_mean_excess)}">${fmtPct(r.fwd_1d_mean_excess)}</td>
+              <td class="tr num ${clsPct(r.fwd_5d_mean_excess)}" style="font-weight:700;">${fmtPct(r.fwd_5d_mean_excess)}</td>
+              <td class="tr num">${fmtPlainPct(r.sustained_rate, 0)}</td>
+              <td class="tr num">${fmtPlainPct(r.fade_trap_rate, 0)}</td>
+            </tr>
+          `
+            )
+            .join("")}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderTopBoardsChips(boards) {
+    const host = $("#chart-top-boards");
+    const top10 = boards.slice(0, 10);
+    if (!top10.length) {
+      host.innerHTML = "";
+      return;
+    }
+    host.innerHTML = top10
+      .map(
+        (b) => `
+      <button class="hot-chip" data-board-q="${esc(b.board_name)}" data-tip="${esc(`点击检索 2025 年「${b.board_name}」全部 ${b.event_count} 次催化事件`)}">
+        <span>${esc(b.board_name)}</span>
+        <span class="num ${clsPct(b.fwd_5d_mean_excess)}">${fmtPct(b.fwd_5d_mean_excess, 1)}</span>
+      </button>
+    `
+      )
+      .join("");
+
+    host.querySelectorAll(".hot-chip").forEach((el) => {
+      el.addEventListener("click", () => {
+        $("#sec-event-q").value = el.dataset.boardQ;
+        searchSectorEvents();
+      });
+    });
+  }
+
+  async function searchSectorEvents() {
+    const q = ($("#sec-event-q").value || "").trim();
+    const outcome = $("#sec-event-outcome").value;
+    const params = new URLSearchParams({
+      study_key: state.sectorStudyKey,
+      track: state.historyTrack,
+      limit: "40",
+    });
+    if (q) params.set("q", q);
+    if (outcome) params.set("outcome", outcome);
+
+    try {
+      const page = await apiJson(`/api/v2/sector-study/events?${params.toString()}`);
+      state.sectorEvents = page.items || [];
+      $("#sec-events-meta").textContent = `${page.total.toLocaleString()} 条`;
+      renderSectorEventsList();
+      if (state.sectorEvents.length) {
+        loadSectorEventDetail(state.sectorEvents[0].event_key);
+      } else {
+        $("#sec-event-detail").innerHTML = `<div class="empty-hint">未匹配到历史概念事件</div>`;
+      }
+    } catch (err) {
+      $("#sec-events-meta").textContent = `错误: ${err.message}`;
+    }
+  }
+
+  function renderSectorEventsList() {
+    const host = $("#sec-events-list");
+    host.innerHTML = state.sectorEvents
+      .map((e) => {
+        const active = e.event_key === state.selectedSectorEventKey ? "active" : "";
+        return `
+          <div class="list-item ${active}" data-event-key="${esc(e.event_key)}">
+            <div class="list-item-top">
+              <span class="list-item-name">${esc(e.board_name)} <small class="c-muted num">${esc(e.effective_session.slice(5))}</small></span>
+              ${outcomeBadge(e.outcome_tag)}
+            </div>
+            <div class="list-item-title">${esc(e.title)}</div>
+            <div class="list-item-foot num">
+              <span>T0 <b class="${clsPct(e.t0_excess_ret)}">${fmtPct(e.t0_excess_ret, 1)}</b></span>
+              <span>5日 <b class="${clsPct(e.fwd_5d_excess)}">${fmtPct(e.fwd_5d_excess, 1)}</b></span>
+              <span>低位 <b class="${clsPct(e.low_pos_5d_excess)}">${fmtPct(e.low_pos_5d_excess, 1)}</b></span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    host.querySelectorAll(".list-item").forEach((el) => {
+      el.addEventListener("click", () => loadSectorEventDetail(el.dataset.eventKey));
+    });
+  }
+
+  async function loadSectorEventDetail(eventKey) {
+    state.selectedSectorEventKey = eventKey;
+    $$("#sec-events-list .list-item").forEach((el) => el.classList.toggle("active", el.dataset.eventKey === eventKey));
+    const host = $("#sec-event-detail");
+
+    try {
+      const detail = await apiJson(
+        `/api/v2/sector-study/events/${encodeURIComponent(eventKey)}?study_key=${encodeURIComponent(state.sectorStudyKey)}`
+      );
+      const ev = detail.event;
+      const peers = detail.contrasting_peers || [];
+      const tierEntries = Object.entries(ev.tier_outcomes || {});
+      const picks = (ev.screened_picks || []).slice(0, 8);
+
+      const picksHtml = picks.length
+        ? `
+          <div style="margin-top:10px;">
+            <table class="data-table">
+              <thead><tr><th>分层</th><th>标的</th><th class="tr">T0</th><th class="tr">T+1</th><th class="tr">T+5</th></tr></thead>
+              <tbody>
+                ${picks
+                  .map(
+                    (p) => `
+                  <tr>
+                    <td><span class="tag tag-muted">${esc(tierShortLabel(p.tier))}</span></td>
+                    <td>
+                      <div class="stock-cell">
+                        ${p.is_core ? `<span class="core-star">★</span>` : ""}
+                        <span class="stock-name">${esc(p.security_name)}</span>
+                        ${p.assoc_desc ? `<span class="logic-tip" data-tip="${esc(p.assoc_desc)}">逻辑</span>` : ""}
+                      </div>
+                    </td>
+                    <td class="tr num ${clsPct(p.t0_excess_ret)}">${fmtPct(p.t0_excess_ret, 1)}</td>
+                    <td class="tr num ${clsPct(p.fwd_1d_excess)}">${fmtPct(p.fwd_1d_excess, 1)}</td>
+                    <td class="tr num ${clsPct(p.fwd_5d_excess)}" style="font-weight:700;">${fmtPct(p.fwd_5d_excess, 1)}</td>
+                  </tr>
+                `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `
+        : "";
+
+      const peersHtml = peers.length
+        ? `
+          <div style="margin-top:10px;">
+            <span class="pane-meta">同类反例/正例对照</span>
+            <div class="peers-row">
+              ${peers
+                .slice(0, 4)
+                .map(
+                  (p) => `
+                <button class="peer-btn" data-peer-key="${esc(p.event_key)}">
+                  ${outcomeBadge(p.outcome_tag)}
+                  <span>${esc(p.board_name)} ${esc(p.effective_session.slice(5))}</span>
+                  <b class="num ${clsPct(p.fwd_5d_excess)}">${fmtPct(p.fwd_5d_excess, 1)}</b>
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      host.innerHTML = `
+        <div class="detail-animate">
+          <div class="detail-head-row">
+            <div class="head-title-wrap">
+              <span class="pane-title" style="font-size:14.5px;">${esc(ev.board_name)}</span>
+              <span class="pane-meta num">${esc(ev.effective_session)}</span>
+              ${outcomeBadge(ev.outcome_tag)}
+              <span class="tag tag-ivory">${timingShort(ev.timing_bucket)}</span>
+              ${ev.news_level === "B" ? `<span class="tag tag-up">B级</span>` : ""}
+            </div>
+            <div class="num" style="font-size:11.5px;color:#a1a1aa;">
+              前3日 <b class="${clsPct(ev.pre_ret_3d)}">${fmtPct(ev.pre_ret_3d, 1)}</b> ·
+              T0 <b class="${clsPct(ev.t0_excess_ret)}">${fmtPct(ev.t0_excess_ret, 1)}</b> ·
+              5日 <b class="${clsPct(ev.fwd_5d_excess)}">${fmtPct(ev.fwd_5d_excess, 1)}</b>
+            </div>
+          </div>
+          <div class="detail-quote">
+            <div class="detail-quote-title">${esc(ev.title)}</div>
+            <div class="detail-quote-sub num">${esc(ev.published_at_shanghai)} · 同概念 ${ev.article_count} 讯</div>
+          </div>
+          <div class="kline-wrap">${renderKlineSvg(ev.kline_window || [], `${ev.board_name} T-5~T+10 K线与累计超额`)}</div>
+          ${renderEventTierMiniBars(tierEntries)}
+          ${picksHtml}
+          ${peersHtml}
+        </div>
+      `;
+
+      host.querySelectorAll("[data-peer-key]").forEach((btn) => {
+        btn.addEventListener("click", () => loadSectorEventDetail(btn.dataset.peerKey));
+      });
+    } catch (err) {
+      host.innerHTML = `<div class="empty-hint">加载失败: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderEventTierMiniBars(entries) {
+    if (!entries.length) return "";
+    const vals = entries.map(([, m]) => (isNum(m.fwd_5d_excess) ? m.fwd_5d_excess : 0));
+    const maxAbs = Math.max(0.02, ...vals.map((x) => Math.abs(x)));
+    const rows = entries
+      .map(([k, m], idx) => {
+        const v = isNum(m.fwd_5d_excess) ? m.fwd_5d_excess : 0;
+        const w = Math.max(4, Math.min(100, (Math.abs(v) / maxAbs) * 100));
+        const fill = v >= 0 ? "#ef4444" : "#10b981";
+        return `
+          <div style="display:grid;grid-template-columns:62px 1fr 56px;align-items:center;gap:8px;font-size:11.5px;">
+            <span class="c-muted">${esc(tierShortLabel(k))}</span>
+            <div style="height:6px;background:rgba(255,255,255,0.05);border-radius:2px;overflow:hidden;">
+              <div class="mini-bar-fill" style="width:${w.toFixed(0)}%;background:${fill};animation-delay:${idx * 28}ms;"></div>
+            </div>
+            <span class="num tr ${clsPct(m.fwd_5d_excess)}" style="font-weight:600;">${fmtPct(m.fwd_5d_excess, 1)}</span>
+          </div>
+        `;
+      })
+      .join("");
+    return `<div style="margin-top:9px;display:flex;flex-direction:column;gap:4px;">${rows}</div>`;
+  }
+
+  // ---- Reusable Candlestick + Volume + Cum Excess SVG ----
+  function renderKlineSvg(bars, titleText) {
+    const valid = (bars || []).filter((b) => isNum(b.close));
+    if (!valid.length) return `<div class="empty-hint">暂无 K 线窗口</div>`;
+
+    const W = 560;
+    const H = 205;
+    const m = { l: 42, r: 42, t: 18, b: 20 };
+    const pw = W - m.l - m.r;
+    const priceH = 118;
+    const volTop = m.t + priceH + 10;
+    const volH = H - volTop - m.b;
+
+    const highs = valid.map((b) => (isNum(b.high) ? b.high : b.close));
+    const lows = valid.map((b) => (isNum(b.low) ? b.low : b.close));
+    const pMax = Math.max(...highs);
+    const pMin = Math.min(...lows);
+    const pPad = Math.max((pMax - pMin) * 0.1, pMax * 0.01);
+    const yHi = pMax + pPad;
+    const yLo = Math.max(0, pMin - pPad);
+
+    const cumVals = bars.map((b) => (isNum(b.cum_excess_from_t_minus_1) ? b.cum_excess_from_t_minus_1 : 0));
+    const cMax = Math.max(0.03, ...cumVals) * 1.15;
+    const cMin = Math.min(-0.03, ...cumVals) * 1.15;
+    const maxAmt = Math.max(1, ...bars.map((b) => (isNum(b.amount) ? b.amount : b.volume || 0)));
+
+    const step = pw / bars.length;
+    const cw = Math.max(4.5, Math.min(15, step * 0.56));
+    const syP = (v) => m.t + ((yHi - v) / Math.max(1e-6, yHi - yLo)) * priceH;
+    const syC = (v) => m.t + ((cMax - v) / Math.max(1e-6, cMax - cMin)) * priceH;
+
+    let svg = `
+      <text x="${m.l}" y="11" fill="#a1a1aa" font-size="10" font-weight="600">${esc(titleText)}</text>
+      <text x="${W - m.r}" y="11" text-anchor="end" fill="#e5a93c" font-size="9.5">--- 累计超额</text>
+    `;
+
+    [yHi, (yHi + yLo) / 2, yLo].forEach((pv) => {
+      const py = syP(pv);
+      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="rgba(255,255,255,0.05)" />`;
+      svg += `<text x="${m.l - 4}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#52525b" font-size="8.5" font-family="ui-monospace,monospace">${pv.toFixed(2)}</text>`;
+    });
+
+    [cMax, 0, cMin].forEach((cv) => {
+      svg += `<text x="${W - m.r + 4}" y="${(syC(cv) + 3).toFixed(1)}" fill="#e5a93c" fill-opacity="0.8" font-size="8.5" font-family="ui-monospace,monospace">${(cv * 100).toFixed(0)}%</text>`;
+    });
+
+    let excessPath = "";
+    bars.forEach((b, i) => {
+      const cx = m.l + i * step + step / 2;
+      const dl = b.rel_day === 0 ? "T0" : b.rel_day > 0 ? `T+${b.rel_day}` : `T${b.rel_day}`;
+      if (b.rel_day === 0) {
+        svg += `<rect x="${(cx - step / 2).toFixed(1)}" y="${m.t}" width="${step.toFixed(1)}" height="${H - m.t - m.b}" fill="rgba(244,244,245,0.06)" />`;
+      }
+
+      const tip = esc(
+        `<b>${dl}</b> (${b.session_date})<br/>` +
+          `开 ${fmtNum(b.open)} 高 ${fmtNum(b.high)} 低 ${fmtNum(b.low)} 收 ${fmtNum(b.close)}<br/>` +
+          `日涨跌 ${fmtPct(b.daily_ret)} · 超额 ${fmtPct(b.excess_ret)} · 累计 ${fmtPct(b.cum_excess_from_t_minus_1)}`
+      );
+
+      if (isNum(b.close)) {
+        const open = isNum(b.open) ? b.open : b.close;
+        const high = isNum(b.high) ? b.high : Math.max(open, b.close);
+        const low = isNum(b.low) ? b.low : Math.min(open, b.close);
+        const up = b.close >= open;
+        const color = up ? "#ef4444" : "#10b981";
+        const yTop = syP(Math.max(open, b.close));
+        const yBot = syP(Math.min(open, b.close));
+        const bodyH = Math.max(1.5, yBot - yTop);
+
+        svg += `<g data-tip="${tip}">`;
+        svg += `<line x1="${cx.toFixed(1)}" y1="${syP(high).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${syP(low).toFixed(1)}" stroke="${color}" stroke-width="1.1" />`;
+        svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${cw.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}" fill-opacity="0.9" rx="1" />`;
+        const amtVal = isNum(b.amount) ? b.amount : b.volume || 0;
+        const vh = Math.max(1.5, (amtVal / maxAmt) * (volH - 2));
+        svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${(volTop + volH - vh).toFixed(1)}" width="${cw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${color}" fill-opacity="0.45" rx="1" />`;
+        svg += `</g>`;
+      }
+
+      if (isNum(b.cum_excess_from_t_minus_1)) {
+        excessPath += `${excessPath ? " L" : "M"}${cx.toFixed(1)},${syC(b.cum_excess_from_t_minus_1).toFixed(1)}`;
+      }
+      if (b.rel_day === -5 || b.rel_day === -2 || b.rel_day === 0 || b.rel_day === 3 || b.rel_day === 5 || b.rel_day === 10) {
+        svg += `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="${b.rel_day === 0 ? "#f4f4f5" : "#52525b"}" font-size="9" font-weight="${b.rel_day === 0 ? "700" : "400"}" font-family="ui-monospace,monospace">${dl}</text>`;
+      }
+    });
+
+    if (excessPath) {
+      svg += `<path class="curve-path" d="${excessPath}" fill="none" stroke="#e5a93c" stroke-width="1.6" stroke-dasharray="4 2.5" pointer-events="none" />`;
+    }
+
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+  }
+
+  // ==================== TAB 3: SINGLE STOCK & HYPOTHESES ====================
+  async function loadToolsTab() {
+    state.toolsLoaded = true;
+    try {
+      const list = await apiJson("/api/v2/event-study/list");
+      const items = list.items || [];
+      if (items.length) {
+        const preferred = items.find((x) => x.study_key === "2025-denoised") || items[0];
+        state.eventStudyKey = preferred.study_key;
+      }
+    } catch (_) {
+      // keep default
+    }
+    await Promise.all([searchStockCases(), loadHypotheses()]);
+  }
+
+  async function searchStockCases() {
+    const q = ($("#stock-case-q").value || "").trim();
+    const outcome = $("#stock-case-outcome").value;
+    const params = new URLSearchParams({ study_key: state.eventStudyKey, limit: "40" });
+    if (q) params.set("q", q);
+    if (outcome) params.set("outcome", outcome);
+
+    try {
+      const page = await apiJson(`/api/v2/event-study/cases?${params.toString()}`);
+      state.stockCases = page.items || [];
+      $("#stock-cases-meta").textContent = `${page.total.toLocaleString()} 条`;
+      renderStockCasesList();
+      if (state.stockCases.length) {
+        loadStockCaseDetail(state.stockCases[0].case_key);
+      } else {
+        $("#stock-case-detail").innerHTML = `<div class="empty-hint">未找到匹配的个股案例</div>`;
+      }
+    } catch (err) {
+      $("#stock-cases-meta").textContent = `错误: ${err.message}`;
+    }
+  }
+
+  function renderStockCasesList() {
+    const host = $("#stock-cases-list");
+    host.innerHTML = state.stockCases
+      .map((c) => {
+        const active = c.case_key === state.selectedStockCaseKey ? "active" : "";
+        return `
+          <div class="list-item ${active}" data-case-key="${esc(c.case_key)}">
+            <div class="list-item-top">
+              <span class="list-item-name">${esc(c.security_name)} <small class="c-muted num">${esc(c.security_id.slice(0, 6))} · ${esc(c.effective_session.slice(5))}</small></span>
+              ${outcomeBadge(c.outcome_tag)}
+            </div>
+            <div class="list-item-title">${esc(c.title)}</div>
+            <div class="list-item-foot num">
+              <span>T0 <b class="${clsPct(c.t0_excess_ret)}">${fmtPct(c.t0_excess_ret, 1)}</b></span>
+              <span>T+1 <b class="${clsPct(c.fwd_1d_excess)}">${fmtPct(c.fwd_1d_excess, 1)}</b></span>
+              <span>T+5 <b class="${clsPct(c.fwd_5d_excess)}">${fmtPct(c.fwd_5d_excess, 1)}</b></span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    host.querySelectorAll(".list-item").forEach((el) => {
+      el.addEventListener("click", () => loadStockCaseDetail(el.dataset.caseKey));
+    });
+  }
+
+  async function loadStockCaseDetail(caseKey) {
+    state.selectedStockCaseKey = caseKey;
+    $$("#stock-cases-list .list-item").forEach((el) => el.classList.toggle("active", el.dataset.caseKey === caseKey));
+    const host = $("#stock-case-detail");
+
+    try {
+      const detail = await apiJson(
+        `/api/v2/event-study/cases/${encodeURIComponent(caseKey)}?study_key=${encodeURIComponent(state.eventStudyKey)}`
+      );
+      const c = detail.case;
+      const peers = detail.contrasting_peers || [];
+
+      const peersHtml = peers.length
+        ? `
+          <div style="margin-top:12px;">
+            <span class="pane-meta">同类消息反例/正例对照（点击跳转）</span>
+            <div class="peers-row">
+              ${peers
+                .slice(0, 5)
+                .map(
+                  (p) => `
+                <button class="peer-btn" data-peer-case="${esc(p.case_key)}">
+                  ${outcomeBadge(p.outcome_tag)}
+                  <span>${esc(p.security_name)} ${esc(p.effective_session.slice(5))}</span>
+                  <b class="num ${clsPct(p.fwd_5d_excess)}">${fmtPct(p.fwd_5d_excess, 1)}</b>
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      host.innerHTML = `
+        <div class="detail-animate">
+          <div class="detail-head-row">
+            <div class="head-title-wrap">
+              <span class="pane-title" style="font-size:15px;">${esc(c.security_name)}</span>
+              <span class="pane-meta num">${esc(c.security_id)}</span>
+              ${outcomeBadge(c.outcome_tag)}
+              <span class="tag tag-ivory">${timingShort(c.timing_bucket)}</span>
+              <span class="tag tag-muted">${esc(c.industry || "其他")}</span>
+            </div>
+            <div class="num" style="font-size:12px;color:#a1a1aa;">
+              前3日 <b class="${clsPct(c.pre_ret_3d)}">${fmtPct(c.pre_ret_3d)}</b> ·
+              T0 <b class="${clsPct(c.t0_excess_ret)}">${fmtPct(c.t0_excess_ret)}</b> ·
+              T+5 <b class="${clsPct(c.fwd_5d_excess)}">${fmtPct(c.fwd_5d_excess)}</b>
+            </div>
+          </div>
+          <div class="detail-quote">
+            <div class="detail-quote-title">${esc(c.title)}</div>
+            <div class="detail-quote-sub">${esc(c.published_at_shanghai)}${c.content_excerpt ? ` · ${esc(c.content_excerpt.slice(0, 140))}` : ""}</div>
+          </div>
+          <div class="kline-wrap">${renderKlineSvg(c.kline_window || [], `${c.security_name} (${c.security_id}) T-5~T+10 日K线与累计超额`)}</div>
+          ${peersHtml}
+        </div>
+      `;
+
+      host.querySelectorAll("[data-peer-case]").forEach((btn) => {
+        btn.addEventListener("click", () => loadStockCaseDetail(btn.dataset.peerCase));
+      });
+    } catch (err) {
+      host.innerHTML = `<div class="empty-hint">加载失败: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadHypotheses() {
+    const host = $("#hyp-list");
+    try {
+      const res = await apiJson("/api/v2/hypotheses");
+      state.hypotheses = res.items || [];
+      if (!state.hypotheses.length) {
+        host.innerHTML = `<div class="empty-hint">暂无研究假设，点击右上角「+ 新建假设」记录跟踪逻辑</div>`;
+        return;
+      }
+      host.innerHTML = `
+        <table class="data-table">
+          <thead><tr><th>状态</th><th>假设标题</th><th>对象</th><th>备注</th><th class="tr">到期日</th><th class="tr">操作</th></tr></thead>
+          <tbody>
+            ${state.hypotheses
+              .map(
+                (h) => `
+              <tr>
+                <td>${hypStatusBadge(h.status)}</td>
+                <td><b>${esc(h.title)}</b></td>
+                <td class="num c-muted">${esc(h.target_kind)}:${esc(h.target_id)}</td>
+                <td class="c-sub">${esc(h.notes || "—")}</td>
+                <td class="tr num c-muted">${esc((h.expires_at || "").slice(0, 10))}</td>
+                <td class="tr">
+                  ${h.status !== "archived" ? `<button class="ctrl-btn ctrl-xs" data-archive-hyp="${esc(h.id)}">归档</button>` : `<span class="c-muted">已归档</span>`}
+                </td>
+              </tr>
+            `
+              )
+              .join("")}
+          </tbody>
+        </table>
+      `;
+      host.querySelectorAll("[data-archive-hyp]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await apiJson(`/api/v2/hypotheses/${encodeURIComponent(btn.dataset.archiveHyp)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: "archived" }),
+          });
+          loadHypotheses();
+        });
+      });
+    } catch (err) {
+      host.innerHTML = `<div class="empty-hint">加载假设失败: ${esc(err.message)}</div>`;
+    }
+  }
+
+  // ==================== Event Bindings ====================
+  $("#brief-date-select").addEventListener("change", (e) => {
+    state.selectedBoardKey = "";
+    loadDailyTab(e.target.value);
+  });
+
+  $("#btn-refresh").addEventListener("click", () => {
+    if (state.activeTab === "daily") loadDailyTab(state.selectedBriefDate);
+    else if (state.activeTab === "history") loadHistoryTab();
+    else loadToolsTab();
+  });
+
+  $("#btn-open-md").addEventListener("click", async () => {
+    try {
+      const q = state.selectedBriefDate ? `?date=${encodeURIComponent(state.selectedBriefDate)}` : "";
+      const md = await apiText(`/api/v2/daily-brief/markdown${q}`);
+      openModal(`每日盘后复盘简报 · ${state.selectedBriefDate || "最新"}`, md);
+    } catch (err) {
+      openModal("简报加载失败", err.message);
     }
   });
 
-  refreshAll();
-});
+  $$("#rank-mode-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rankMode = btn.dataset.mode;
+      $$("#rank-mode-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      const list = getBoardsForMode(state.rankMode);
+      state.selectedBoardKey = list.length ? boardKey(list[0]) : "";
+      renderConceptScatter();
+      renderConceptRank(true);
+      renderDrilldown();
+    });
+  });
+
+  $$("#news-phase-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.newsPhase = btn.dataset.phase;
+      $$("#news-phase-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
+      if (board) renderDrillNews(board);
+    });
+  });
+
+  $$("#history-track-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.historyTrack = btn.dataset.track;
+      $$("#history-track-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      renderHistoryOverview();
+      searchSectorEvents();
+    });
+  });
+
+  $$("#curve-dim-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.curveDim = btn.dataset.dim;
+      $$("#curve-dim-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      renderSliceCurves(currentTrackBlock());
+    });
+  });
+
+  $("#btn-toggle-tier-view").addEventListener("click", () => {
+    state.tierViewTable = !state.tierViewTable;
+    $("#chart-tier-bars").classList.toggle("hidden", state.tierViewTable);
+    $("#table-tier-detail").classList.toggle("hidden", !state.tierViewTable);
+    $("#btn-toggle-tier-view").textContent = state.tierViewTable ? "图表" : "明细";
+  });
+
+  $("#btn-toggle-slice-view").addEventListener("click", () => {
+    state.sliceViewTable = !state.sliceViewTable;
+    $("#chart-slice-curves").classList.toggle("hidden", state.sliceViewTable);
+    $("#table-slice-detail").classList.toggle("hidden", !state.sliceViewTable);
+    $("#btn-toggle-slice-view").textContent = state.sliceViewTable ? "图表" : "明细";
+  });
+
+  $("#btn-m4-report").addEventListener("click", async () => {
+    const expId = state.sectorOverview && state.sectorOverview.summary && state.sectorOverview.summary.experiment_id;
+    if (!expId) return openModal("M4 检验报告", "暂无关联实验 ID");
+    try {
+      openModal("M4 样本外检验报告", await apiText(`/api/v2/experiments/${encodeURIComponent(expId)}/report`));
+    } catch (err) {
+      openModal("加载失败", err.message);
+    }
+  });
+
+  $("#btn-sec-search").addEventListener("click", searchSectorEvents);
+  $("#sec-event-q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchSectorEvents(); });
+  $("#sec-event-outcome").addEventListener("change", searchSectorEvents);
+
+  $$("#tools-sub-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.toolsSub = btn.dataset.sub;
+      $$("#tools-sub-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      const isStocks = state.toolsSub === "stocks";
+      $("#subview-stocks").classList.toggle("hidden", !isStocks);
+      $("#tools-stock-filters").classList.toggle("hidden", !isStocks);
+      $("#subview-hypotheses").classList.toggle("hidden", isStocks);
+      $("#tools-hyp-actions").classList.toggle("hidden", isStocks);
+    });
+  });
+
+  $("#btn-stock-search").addEventListener("click", searchStockCases);
+  $("#stock-case-q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchStockCases(); });
+  $("#stock-case-outcome").addEventListener("change", searchStockCases);
+
+  $("#btn-toggle-hyp-form").addEventListener("click", () => $("#hyp-form").classList.toggle("hidden"));
+  $("#btn-cancel-hyp").addEventListener("click", () => $("#hyp-form").classList.add("hidden"));
+
+  $("#hyp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#hyp-form-msg");
+    msg.textContent = "保存中...";
+    const now = new Date();
+    const exp = new Date(now.getTime() + 30 * 86400 * 1000);
+    try {
+      await apiJson("/api/v2/hypotheses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: $("#hyp-title").value.trim(),
+          target_kind: $("#hyp-kind").value,
+          target_id: $("#hyp-target").value.trim(),
+          created_as_of: now.toISOString(),
+          expires_at: exp.toISOString(),
+          evidence_ids: [],
+          condition_tree: { op: "metric", field: "security_count", cmp: "gte", value: 1 },
+          invalidation_rule: { op: "metric", field: "security_count", cmp: "lt", value: 0 },
+          notes: $("#hyp-notes").value.trim(),
+        }),
+      });
+      msg.textContent = "";
+      $("#hyp-title").value = "";
+      $("#hyp-target").value = "";
+      $("#hyp-notes").value = "";
+      $("#hyp-form").classList.add("hidden");
+      loadHypotheses();
+    } catch (err) {
+      msg.textContent = `失败: ${err.message}`;
+    }
+  });
+
+  // ==================== Boot ====================
+  requestAnimationFrame(() => updateNavSlider(true));
+  loadDailyTab();
+})();

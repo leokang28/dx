@@ -360,7 +360,8 @@ impl PgStore {
         let json_val = serde_json::to_value(&brief).unwrap();
         let raw_str = serde_json::to_string(&json_val).unwrap();
         let rhash = raw_hash(raw_str.as_bytes());
-        let rev_key = format!("asof-{}", brief.as_of.format("%Y%m%dT%H%M%S"));
+        let hash_prefix: String = brief.content_hash.chars().take(12).collect();
+        let rev_key = format!("asof-{}-{hash_prefix}", brief.as_of.format("%Y%m%dT%H%M%S"));
         let ingested_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&self.pool)
             .await?;

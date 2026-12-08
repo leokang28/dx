@@ -1,671 +1,264 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DX v2 盘后题材研究工作台</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DX v2 · 盘后概念复盘终端</title>
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
+  <!-- Compact Institutional Header (46px) -->
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">DX v2</span>
-      <div>
-        <h1>A股盘后题材与事件研究工作台</h1>
-        <p class="subtitle">严格时点安全 · 日线盘后终稿 · 未验证结果显式标注</p>
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-badge">DX</span>
+        <span class="brand-title">DX v2</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-sub">概念·消息·个股复盘</span>
       </div>
+
+      <nav class="nav-track" id="main-tabs" role="tablist">
+        <span class="nav-slider" id="nav-slider" aria-hidden="true"></span>
+        <button class="nav-tab active" data-tab="daily" role="tab" aria-selected="true">今日复盘</button>
+        <button class="nav-tab" data-tab="history" role="tab" aria-selected="false">历史规律</button>
+        <button class="nav-tab" data-tab="tools" role="tab" aria-selected="false">个股回溯</button>
+      </nav>
     </div>
-    <div class="controls">
-      <label>模式
-        <select id="modeSelect">
-          <option value="exploratory" selected>exploratory (探索)</option>
-          <option value="historical_public">historical_public (历史公开)</option>
-          <option value="strict_live">strict_live (严格实盘)</option>
-        </select>
-      </label>
-      <label>交易日
-        <select id="dateSelect"></select>
-      </label>
-      <button id="refreshBtn" class="btn">刷新</button>
+
+    <div class="topbar-right">
+      <span class="asof-label num" id="global-asof-meta"></span>
+      <div class="ctrl-group" id="daily-topbar-ctrls">
+        <select id="brief-date-select" class="ctrl-select" aria-label="复盘日期"></select>
+        <button id="btn-open-md" class="ctrl-btn" title="查看或复制今日 Markdown 复盘简报">简报</button>
+      </div>
+      <button id="btn-refresh" class="ctrl-btn" title="刷新当前数据">刷新</button>
     </div>
   </header>
 
-  <section id="disclosureBanner" class="banner banner-warn">
-    <strong>研究边界声明：</strong>
-    本系统仅用于盘后研究与假设验证，所有未通过样本外检验的规则、分数和状态均属探索性结果，绝不构成投资建议。
-    <span id="contextMeta" class="meta-pill">等待加载快照...</span>
-  </section>
-
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="daily-brief">每日 21:00 联动复盘</button>
-    <button class="tab" data-tab="sector-study">2025 板块/概念催化对照</button>
-    <button class="tab" data-tab="event-study">个股直连新闻×K线</button>
-    <button class="tab" data-tab="overview">盘后市场总览</button>
-    <button class="tab" data-tab="themes">题材详情与时间轴</button>
-    <button class="tab" data-tab="security">个股多题材归因</button>
-    <button class="tab" data-tab="hypotheses">结构化假设</button>
-    <button class="tab" data-tab="changes">盘后变化与影子监控</button>
-    <button class="tab" data-tab="research">样本外研究与成交模拟</button>
-  </nav>
-
-  <main class="container">
-    <!-- Hero Tab: Daily 21:00 Post-Close Stock-Sector-News Linkage Brief -->
-    <section id="tab-daily-brief" class="panel active">
-      <div class="panel-header">
-        <h2>每日 21:00 盘后个股 · 板块 · 消息联动复盘</h2>
-        <div class="inline-actions">
-          <label class="muted">复盘日期
-            <select id="dailyBriefDateSelect"></select>
-          </label>
-          <button id="reloadDailyBriefBtn" class="btn btn-primary">刷新</button>
-          <button id="toggleBriefMdBtn" class="btn">查看 Markdown 简报</button>
-        </div>
+  <!-- Full-Viewport Workspace (Zero Page Scroll on Desktop) -->
+  <main class="workspace">
+    <!-- ==================== TAB 1: 今日复盘 (Same-Viewport 3-Pane Linked Cockpit) ==================== -->
+    <section id="tab-daily" class="view-pane active">
+      <!-- Compact Market Pulse Ribbon (44px) -->
+      <div class="ribbon pulse-ribbon">
+        <div class="ribbon-thermo" id="ribbon-thermo"></div>
+        <div class="ribbon-indices" id="ribbon-indices"></div>
       </div>
 
-      <div id="briefKpiGrid" class="kpi-grid"></div>
-      <div id="briefIndicesBar" class="mini-metrics" style="margin-bottom:1rem"></div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>今日核心联动摘要</h3>
-          <span id="briefMetaPill" class="meta-pill">等待加载...</span>
-        </div>
-        <ul id="briefBulletsList" class="findings-list"></ul>
-        <pre id="briefMdBox" class="code-box hidden" style="margin-top:0.75rem"></pre>
-      </div>
-
-      <div class="split-grid" style="margin-bottom:1rem">
-        <div class="card">
-          <h3>🔥 消息 + 盘面共振领涨</h3>
-          <div id="quadResonance" class="feed"></div>
-        </div>
-        <div class="card">
-          <h3>🌙 盘后 15:00–21:00 晚间最新发酵（次日线索）</h3>
-          <div id="quadEvening" class="feed"></div>
-        </div>
-        <div class="card">
-          <h3>📈 无明确新闻的纯资金异动领涨</h3>
-          <div id="quadPureCap" class="feed"></div>
-        </div>
-        <div class="card">
-          <h3>🧊 有重磅 B 级消息但盘面哑火/反跌</h3>
-          <div id="quadSilent" class="feed"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>今日板块排名 × 板块内个股排名 × 板块最新消息</h3>
-          <div class="inline-actions" id="briefBoardListBtns">
-            <button class="btn btn-sm active-dim" data-list="top_strong_concepts">最强概念 Top 25</button>
-            <button class="btn btn-sm" data-list="evening_buzz_concepts">晚间发酵概念 Top 15</button>
-            <button class="btn btn-sm" data-list="all_sw_industries">申万 31 行业全榜</button>
-            <button class="btn btn-sm" data-list="top_weak_concepts">领跌/退潮概念 Top 12</button>
-          </div>
-        </div>
-        <div class="case-explorer-grid">
-          <div class="table-wrap">
-            <table id="briefBoardsTable">
-              <thead>
-                <tr>
-                  <th>排名</th>
-                  <th>板块名称</th>
-                  <th>涨跌幅 (超额)</th>
-                  <th>上涨/涨停</th>
-                  <th>近3日</th>
-                  <th>盘中/晚间消息</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-          <div id="briefBoardDetailPane" class="case-detail-pane">
-            <p class="muted">点击左侧任意板块或上方四象限板块卡片，即可查看<strong>板块内个股完整排名</strong>与<strong>相关盘中/晚间最新消息</strong>。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 1: Two-Stage Sector/Concept Catalysis & 6-Tier Stock Screening -->
-    <section id="tab-sector-study" class="panel">
-      <div class="panel-header">
-        <h2>两段式热点研究：消息 → 板块/概念 K 线 → 板块内 6 梯队选股对照</h2>
-        <div class="inline-actions">
-          <div class="inline-actions" id="sectorTrackBtns">
-            <button class="btn btn-sm active-dim" data-track="cls_concept">轨道1：财联社概念板块 (细粒度)</button>
-            <button class="btn btn-sm" data-track="sw_industry">轨道2：申万31官方行业 (无未来函数对照)</button>
-          </div>
-          <select id="sectorStudySelect"></select>
-          <button id="reloadSectorBtn" class="btn btn-primary">刷新</button>
-        </div>
-      </div>
-
-      <div id="sectorKpiGrid" class="kpi-grid"></div>
-
-      <div class="card">
-        <h3>核心检验结论（双轨交叉验证）与方法论边界</h3>
-        <ul id="sectorFindingsList" class="findings-list"></ul>
-        <div id="sectorDisclosures" class="muted" style="margin-top:0.5rem"></div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>第二段核心对照：板块受消息催化后，不同选股梯队 T0 收盘后真实表现</h3>
-          <span id="sectorTrackBadge" class="badge badge-info"></span>
-        </div>
-        <div class="table-wrap">
-          <table id="sectorTierTable">
-            <thead>
-              <tr>
-                <th>板块内选股逻辑</th>
-                <th>有效事件数</th>
-                <th>T+1 超额</th>
-                <th>T+3 超额</th>
-                <th>T+5 平均超额 (中位)</th>
-                <th>T+10 超额</th>
-                <th>5日胜率</th>
-                <th>5日涨&gt;=3%率</th>
-                <th>5日亏&gt;=3%率</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>第一段板块级验证：消息前后 T-5 ~ T+10 板块累计超额曲线与分组矩阵</h3>
-          <div class="inline-actions" id="sectorDimBtns">
-            <button class="btn btn-sm active-dim" data-dim="by_level_and_topic">电报级别 &amp; 频道</button>
-            <button class="btn btn-sm" data-dim="by_timing">发布时点(盘中/盘后)</button>
-            <button class="btn btn-sm" data-dim="by_pre_runup">板块前3日抢跑</button>
-            <button class="btn btn-sm" data-dim="by_t0_reaction">板块首日K线反应</button>
-            <button class="btn btn-sm" data-dim="by_news_heat">当日消息刷屏密度</button>
-          </div>
-        </div>
-        <div id="sectorCurveChart" class="chart-wrap"></div>
-        <div class="table-wrap" style="margin-top:0.85rem">
-          <table id="sectorSliceTable">
-            <thead>
-              <tr>
-                <th>分组维度</th>
-                <th>事件数 (占比)</th>
-                <th>板块T0超额(中位)</th>
-                <th>T0跳空 / 实体</th>
-                <th>T+1超额</th>
-                <th>T+3超额</th>
-                <th>T+5超额(胜率)</th>
-                <th>T+10超额</th>
-                <th>板块延续率</th>
-                <th>一日游套人率</th>
-                <th>哑火无反应率</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="split-grid">
-        <div class="card">
-          <h3>2025 高频热点板块排行（板块 vs 龙头 vs 低位补涨）</h3>
-          <div class="table-wrap" style="max-height:360px;overflow-y:auto">
-            <table id="topBoardsTable">
-              <thead>
-                <tr>
-                  <th>板块/概念</th>
-                  <th>事件(B级)</th>
-                  <th>板块T0</th>
-                  <th>板块5日</th>
-                  <th>龙头5日</th>
-                  <th>低位补涨5日</th>
-                  <th>延续/套人</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </div>
-        <div class="card">
-          <div class="panel-header">
-            <h3>M4 样本外检验（板块级 &amp; 梯队级）</h3>
-            <span id="sectorGateBadge"></span>
-          </div>
-          <div class="table-wrap" style="max-height:360px;overflow-y:auto">
-            <table id="sectorM4Table">
-              <thead>
-                <tr>
-                  <th>目标</th>
-                  <th>基线</th>
-                  <th>样本外指标</th>
-                  <th>相对B0提升 / Holm p</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>板块催化案例逐条复盘（上方板块 K 线 + 下方 6 梯队筛选个股明细）</h3>
-          <span id="sectorEventCountMeta" class="muted"></span>
-        </div>
-        <div class="filter-bar">
-          <input id="secEvtQuery" type="text" placeholder="搜索板块/概念/关键词/标题（如 人形机器人、CPO、固态电池、低空经济）..." />
-          <select id="secEvtLevel">
-            <option value="">全部电报级别</option>
-            <option value="B">仅 B 级重要电报</option>
-            <option value="C">仅 C 级普通电报</option>
-          </select>
-          <select id="secEvtTiming">
-            <option value="">全部发布时点</option>
-            <option value="pre_open">开盘前</option>
-            <option value="intraday">盘中</option>
-            <option value="after_close_next_day">收盘后→次日</option>
-            <option value="weekend_holiday">休市→节后</option>
-          </select>
-          <select id="secEvtOutcome">
-            <option value="">全部板块结局</option>
-            <option value="sustained_theme">持续主线 (5日>=+2%)</option>
-            <option value="one_day_fade_trap">一日游套人 (首日涨→5日跌)</option>
-            <option value="silent_board">板块哑火无反应</option>
-            <option value="negative_drop">利好反跌</option>
-          </select>
-          <select id="secEvtSort">
-            <option value="date_desc">按日期倒序</option>
-            <option value="heat_desc">按当日新闻热度</option>
-            <option value="t0_desc">按板块T0超额最高</option>
-            <option value="fwd5_desc">按板块5日超额最高</option>
-            <option value="fwd5_asc">按板块5日超额最惨</option>
-          </select>
-          <button id="searchSecEvtsBtn" class="btn btn-primary">筛选</button>
-        </div>
-
-        <div class="case-explorer-grid">
-          <div>
-            <div class="table-wrap">
-              <table id="secEvtsTable">
-                <thead>
-                  <tr>
-                    <th>T0日期</th>
-                    <th>板块 / 催化新闻</th>
-                    <th>级别/时点</th>
-                    <th>板块T0</th>
-                    <th>板块5日</th>
-                    <th>龙头 / 补涨5日</th>
-                    <th>结局</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
+      <!-- 3-Column Linked Cockpit: A(概念全景) -> B(概念消息) -> C(概念个股) -->
+      <div class="cockpit-3">
+        <!-- Pane A: Concept Panorama (Quadrant Map + Strength Rank Bars) -->
+        <aside class="pane pane-concepts">
+          <div class="pane-head">
+            <div class="seg-track" id="rank-mode-tabs">
+              <button class="seg active" data-mode="strong">领涨</button>
+              <button class="seg" data-mode="evening">晚间</button>
+              <button class="seg" data-mode="weak">领跌</button>
+              <button class="seg" data-mode="silent">哑火</button>
+              <button class="seg seg-div" data-mode="sw" title="申万31个官方一级行业对照">申万</button>
             </div>
-            <div class="pager">
-              <button id="secEvtPrevBtn" class="btn btn-sm">上一页</button>
-              <span id="secEvtPageMeta" class="muted"></span>
-              <button id="secEvtNextBtn" class="btn btn-sm">下一页</button>
+            <span class="kbd-hint" title="支持键盘上下方向键快速切换概念">↑↓ 切换</span>
+          </div>
+
+          <div class="pane-scatter" id="chart-concept-scatter"></div>
+
+          <div class="pane-subbar">
+            <span class="subbar-title" id="rank-list-label">概念强度排名</span>
+            <span class="subbar-legend">
+              <span><i class="dot dot-up"></i>共振</span>
+              <span><i class="dot dot-ivory"></i>纯资金</span>
+              <span><i class="dot dot-amber"></i>晚间</span>
+              <span><i class="dot dot-down"></i>退潮</span>
+            </span>
+          </div>
+          <div class="pane-scroll rank-list" id="chart-concept-rank"></div>
+        </aside>
+
+        <!-- Pane B: Selected Concept Latest News (Updates live with Pane A) -->
+        <section class="pane pane-news">
+          <div class="pane-head" id="drill-news-head">
+            <div class="head-title-wrap" id="drill-concept-title">
+              <span class="pane-title">概念消息</span>
+            </div>
+            <div class="seg-track seg-compact" id="news-phase-tabs">
+              <button class="seg active" data-phase="all">全部</button>
+              <button class="seg" data-phase="evening">晚间</button>
+              <button class="seg" data-phase="daytime">盘中</button>
             </div>
           </div>
 
-          <div id="secEvtDetailPane" class="case-detail-pane">
-            <p class="muted">点击左侧任意 2025 板块催化事件，即可在此查看 <strong>板块/概念 T-5 ~ T+10 K线图</strong> 及 <strong>板块内 6 梯队筛出的具体个股名单与后续 1/5/10 日超额收益</strong>。</p>
+          <div class="concept-kpi-bar" id="drill-kpi-bar"></div>
+          <div class="pane-scroll news-stream" id="drill-news-list"></div>
+        </section>
+
+        <!-- Pane C: Selected Concept Stock Ranking (Updates live with Pane A & B) -->
+        <section class="pane pane-stocks">
+          <div class="pane-head">
+            <div class="head-title-wrap">
+              <span class="pane-title">概念内个股强度</span>
+              <span class="pane-meta num" id="drill-stocks-meta"></span>
+            </div>
+            <span class="pane-meta">★核心 · 悬停逻辑看关联</span>
           </div>
-        </div>
+
+          <div class="pane-echelon" id="chart-board-stocks"></div>
+          <div class="pane-scroll" id="drill-stocks-table"></div>
+        </section>
       </div>
     </section>
 
-    <!-- Tab 1: Historical Single-Stock News x K-Line Event Study -->
-    <section id="tab-event-study" class="panel">
-      <div class="panel-header">
-        <h2>历史新闻 × K线热点炒作逻辑对照研究</h2>
-        <div class="inline-actions">
-          <label class="muted">研究区间
-            <select id="studySelect"></select>
-          </label>
-          <button id="reloadStudyBtn" class="btn btn-primary">刷新研究</button>
+    <!-- ==================== TAB 2: 历史规律 (Same-Viewport 2-Pane Split) ==================== -->
+    <section id="tab-history" class="view-pane">
+      <div class="ribbon history-ribbon">
+        <div class="seg-track" id="history-track-tabs">
+          <button class="seg active" data-track="cls_concept">财联社 398 概念</button>
+          <button class="seg" data-track="sw_industry">申万 31 行业对照</button>
         </div>
+        <div class="ribbon-metrics" id="history-kpis"></div>
+        <button id="btn-m4-report" class="ctrl-btn">M4 检验报告</button>
       </div>
 
-      <div id="studyKpiGrid" class="kpi-grid"></div>
-
-      <div class="card">
-        <h3>核心检验结论与统计边界</h3>
-        <ul id="studyFindingsList" class="findings-list"></ul>
-        <div id="studyDisclosures" class="muted" style="margin-top:0.5rem"></div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>分组对照曲线（T-5 ~ T+10 相对大盘累计超额收益）与统计矩阵</h3>
-          <div class="inline-actions" id="sliceDimBtns">
-            <button class="btn btn-sm active-dim" data-dim="by_timing">发布时点(盘中/盘后)</button>
-            <button class="btn btn-sm" data-dim="by_pre_runup">消息前抢跑程度</button>
-            <button class="btn btn-sm" data-dim="by_event_kind">消息类别(含龙虎榜/澄清)</button>
-            <button class="btn btn-sm" data-dim="by_t0_reaction">首日K线反应</button>
-            <button class="btn btn-sm" data-dim="by_theme_breadth">单股 vs 板块共振</button>
-            <button class="btn btn-sm" data-dim="by_industry_streak">题材连续天数</button>
-          </div>
-        </div>
-        <div id="eventCurveChart" class="chart-wrap"></div>
-        <div class="table-wrap" style="margin-top:0.85rem">
-          <table id="sliceMatrixTable">
-            <thead>
-              <tr>
-                <th>分组维度</th>
-                <th>样本数 (占比)</th>
-                <th>T0超额(中位)</th>
-                <th>T0跳空 / 实体</th>
-                <th>T+1超额</th>
-                <th>T+3超额</th>
-                <th>T+5超额(胜率)</th>
-                <th>T+10超额</th>
-                <th>延续发酵率</th>
-                <th>追高套人率</th>
-                <th>哑火失败率</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>M4 样本外基线对照（纯K线 vs 纯新闻 vs 新闻+K线 vs 完整热点逻辑）</h3>
-          <div class="inline-actions">
-            <span id="studyGateBadge"></span>
-            <button id="viewStudyMdBtn" class="btn btn-sm hidden">展开 M4 Markdown 报告</button>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table id="studyM4Table">
-            <thead>
-              <tr>
-                <th>预测目标</th>
-                <th>基线模型</th>
-                <th>状态</th>
-                <th>样本外核心指标</th>
-                <th>相对B0提升 (95% CI)</th>
-                <th>Holm 校正 p 值</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-        <pre id="studyMdBox" class="code-box hidden"></pre>
-      </div>
-
-      <div class="card">
-        <div class="panel-header">
-          <h3>历史案例逐条复盘（新闻时点锚定 × T-5~T+10 日K线蜡烛图）</h3>
-          <span id="caseCountMeta" class="muted"></span>
-        </div>
-        <div class="filter-bar">
-          <input id="caseQueryInput" type="text" placeholder="搜索股票代码/简称/行业/新闻标题..." />
-          <select id="caseTimingFilter">
-            <option value="">全部发布时点</option>
-            <option value="pre_open">开盘前 (00:00-09:30)</option>
-            <option value="intraday">盘中 (09:30-15:00)</option>
-            <option value="after_close_next_day">收盘后 (15:00+→次日)</option>
-            <option value="weekend_holiday">休市/周末 (→节后)</option>
-          </select>
-          <select id="caseKindFilter">
-            <option value="">全部消息类别</option>
-            <option value="ma_restructuring">并购/重组/股权</option>
-            <option value="order_contract">中标/订单/合同</option>
-            <option value="earnings">业绩预告/财报</option>
-            <option value="capacity_product">扩产/投产/新品</option>
-            <option value="policy_regulation">政策/监管</option>
-            <option value="general_catalyst">常规公司快讯</option>
-            <option value="market_recap">事后龙虎榜/复盘</option>
-            <option value="clarification_risk">澄清/风险/减持</option>
-          </select>
-          <select id="caseOutcomeFilter">
-            <option value="">全部结果(含失败样本)</option>
-            <option value="sustained_rally">延续发酵 (5日超额>=+3%)</option>
-            <option value="fade_trap">追高套人 (首日冲高→5日回落)</option>
-            <option value="silent_no_reaction">哑火无反应 (失败样本)</option>
-            <option value="clarification_drop">澄清风险下跌</option>
-            <option value="mixed_or_mild">温和/中性</option>
-          </select>
-          <select id="casePreFilter">
-            <option value="">消息前走势(全部)</option>
-            <option value="pullback_lt_neg3">前3日回调 (&lt;-3%)</option>
-            <option value="flat_neg3_to_pos3">前3日横盘 (-3%~+3%)</option>
-            <option value="early_move_pos3_to_10">前3日先动 (+3%~+10%)</option>
-            <option value="front_run_ge_10">前3日抢跑 (&gt;=+10%)</option>
-          </select>
-          <select id="caseSortSelect">
-            <option value="date_desc">按日期倒序</option>
-            <option value="t0_desc">按T0超额最高</option>
-            <option value="fwd5_desc">按5日超额最高(大牛案例)</option>
-            <option value="fwd5_asc">按5日超额最惨(套人案例)</option>
-          </select>
-          <button id="searchCasesBtn" class="btn btn-primary">筛选</button>
-        </div>
-
-        <div class="case-explorer-grid">
-          <div>
-            <div class="table-wrap">
-              <table id="casesTable">
-                <thead>
-                  <tr>
-                    <th>T0日期</th>
-                    <th>标的 / 行业</th>
-                    <th>时点 &amp; 类别</th>
-                    <th>前3日</th>
-                    <th>T0超额</th>
-                    <th>5日超额</th>
-                    <th>结局</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
+      <div class="cockpit-2-history">
+        <!-- Left Half: Two Stacked Macro Empirical Charts (Zero Page Scroll) -->
+        <div class="history-left">
+          <div class="pane pane-half">
+            <div class="pane-head">
+              <div class="head-title-wrap">
+                <span class="pane-title">6 类选股分层超额（T+1 / T+3 / T+5 / T+10）</span>
+              </div>
+              <div class="head-actions">
+                <span class="subbar-legend">
+                  <span><i class="sq sq-1"></i>T+1</span>
+                  <span><i class="sq sq-3"></i>T+3</span>
+                  <span><i class="sq sq-5"></i>T+5</span>
+                  <span><i class="sq sq-10"></i>T+10</span>
+                </span>
+                <button class="ctrl-btn ctrl-xs" id="btn-toggle-tier-view">明细</button>
+              </div>
             </div>
-            <div class="pager">
-              <button id="casePrevBtn" class="btn btn-sm">上一页</button>
-              <span id="casePageMeta" class="muted"></span>
-              <button id="caseNextBtn" class="btn btn-sm">下一页</button>
+            <div class="pane-chart-fill" id="chart-tier-bars"></div>
+            <div class="pane-scroll hidden" id="table-tier-detail"></div>
+          </div>
+
+          <div class="pane pane-half">
+            <div class="pane-head">
+              <div class="seg-track seg-compact" id="curve-dim-tabs">
+                <button class="seg active" data-dim="by_pre_runup">前3日抢跑</button>
+                <button class="seg" data-dim="by_timing">发布时点</button>
+                <button class="seg" data-dim="by_level_and_topic">电报级别</button>
+                <button class="seg" data-dim="by_t0_reaction">首日形态</button>
+                <button class="seg" data-dim="by_news_heat">消息密度</button>
+              </div>
+              <button class="ctrl-btn ctrl-xs" id="btn-toggle-slice-view">明细</button>
+            </div>
+            <div class="pane-chart-fill" id="chart-slice-curves"></div>
+            <div class="pane-scroll hidden" id="table-slice-detail"></div>
+          </div>
+        </div>
+
+        <!-- Right Half: Same-Viewport Historical Concept K-Line Replay -->
+        <div class="pane history-right">
+          <div class="pane-head">
+            <div class="filter-inline">
+              <input id="sec-event-q" class="ctrl-input" type="search" placeholder="搜概念/关键词，如 人形机器人、CPO" />
+              <select id="sec-event-outcome" class="ctrl-select">
+                <option value="">全部结果</option>
+                <option value="sustained_theme">持续发酵</option>
+                <option value="one_day_fade_trap">一日游</option>
+                <option value="silent_board">哑火</option>
+                <option value="negative_drop">下跌</option>
+              </select>
+              <button id="btn-sec-search" class="ctrl-btn ctrl-accent">检索</button>
+            </div>
+            <span class="pane-meta num" id="sec-events-meta"></span>
+          </div>
+
+          <div class="hot-chips-bar" id="chart-top-boards"></div>
+
+          <div class="replay-cockpit">
+            <div class="pane-scroll replay-list" id="sec-events-list"></div>
+            <div class="pane-scroll replay-detail" id="sec-event-detail">
+              <div class="empty-hint">选择左侧事件查看 T-5 ~ T+10 K 线与分层收益</div>
             </div>
           </div>
-
-          <div id="caseDetailPane" class="case-detail-pane">
-            <p class="muted">点击左侧任意一条 2025 历史新闻案例，即可在此查看 <strong>T-5 ~ T+10 日K线蜡烛图 + 成交量 + 相对大盘超额曲线 + 新闻时点标注</strong>，以及同期同类反例对照。</p>
-          </div>
         </div>
       </div>
     </section>
 
-    <!-- Tab 1: Market Overview -->
-    <section id="tab-overview" class="panel">
-      <div class="panel-header">
-        <h2>盘后市场快照总览</h2>
-        <div class="inline-actions">
-          <input id="publishDateInput" type="date" />
-          <button id="publishSnapshotBtn" class="btn btn-primary">发布/更新盘后快照</button>
+    <!-- ==================== TAB 3: 个股回溯与假设 (Zero-Scroll Split) ==================== -->
+    <section id="tab-tools" class="view-pane">
+      <div class="ribbon tools-ribbon">
+        <div class="seg-track" id="tools-sub-tabs">
+          <button class="seg active" data-sub="stocks">2025 个股新闻×K线（降噪版）</button>
+          <button class="seg" data-sub="hypotheses">研究假设追踪</button>
         </div>
-      </div>
-      <div id="kpiGrid" class="kpi-grid"></div>
-      <div class="split-grid">
-        <div class="card">
-          <h3>题材状态分布</h3>
-          <div id="stateDistBox" class="bar-list"></div>
-        </div>
-        <div class="card">
-          <h3>快照溯源与数据质量说明</h3>
-          <div id="snapshotMetaBox" class="kv-list"></div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Tab 2: Themes & Timeline -->
-    <section id="tab-themes" class="panel">
-      <div class="panel-header">
-        <h2>当日活跃题材与状态</h2>
-        <div class="inline-actions">
-          <input id="themeFilterInput" type="text" placeholder="按名称/ID/状态筛选..." />
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table id="themesTable">
-          <thead>
-            <tr>
-              <th>题材标签</th>
-              <th>来源</th>
-              <th>迁移</th>
-              <th>状态</th>
-              <th>成员数 (核心/响应)</th>
-              <th>广度</th>
-              <th>活跃度</th>
-              <th>异常收益</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <div id="timelineCard" class="card hidden">
-        <div class="panel-header">
-          <h3 id="timelineTitle">题材时间轴</h3>
-          <button id="closeTimelineBtn" class="btn">关闭</button>
-        </div>
-        <div id="timelineBody"></div>
-      </div>
-    </section>
-
-    <!-- Tab 3: Security Multi-Theme Attribution -->
-    <section id="tab-security" class="panel">
-      <div class="panel-header">
-        <h2>个股多题材归因查询</h2>
-        <div class="inline-actions">
-          <input id="symbolInput" type="text" placeholder="输入股票代码，如 000001.SZ" />
-          <button id="lookupSymbolBtn" class="btn btn-primary">查询归因</button>
-        </div>
-      </div>
-      <div id="securityResult" class="card">
-        <p class="muted">请输入标准证券代码（如 <code>000001.SZ</code>、<code>600000.SH</code>）查询当日盘后多题材归因与不复权行情。</p>
-      </div>
-    </section>
-
-    <!-- Tab 4: Structured Hypotheses -->
-    <section id="tab-hypotheses" class="panel">
-      <div class="panel-header">
-        <h2>结构化研究假设与自动评估</h2>
-        <div class="inline-actions">
-          <select id="hypStatusFilter">
-            <option value="">全部状态</option>
-            <option value="active">active</option>
-            <option value="supported">supported</option>
-            <option value="weakened">weakened</option>
-            <option value="invalidated">invalidated</option>
-            <option value="unresolved">unresolved</option>
-            <option value="expired">expired</option>
-            <option value="archived">archived</option>
+        <div class="filter-inline" id="tools-stock-filters">
+          <input id="stock-case-q" class="ctrl-input" type="search" placeholder="股票/代码/关键词，如 寒武纪、订单" />
+          <select id="stock-case-outcome" class="ctrl-select">
+            <option value="">全部走势</option>
+            <option value="sustained_rally">持续拉升</option>
+            <option value="fade_trap">一日游</option>
+            <option value="silent_no_reaction">无响应</option>
+            <option value="clarification_drop">下跌</option>
           </select>
-          <button id="reEvalHypBtn" class="btn">基于当前快照重新评估</button>
+          <button id="btn-stock-search" class="ctrl-btn ctrl-accent">查询</button>
+          <span class="pane-meta num" id="stock-cases-meta"></span>
+        </div>
+
+        <div class="filter-inline hidden" id="tools-hyp-actions">
+          <button id="btn-toggle-hyp-form" class="ctrl-btn ctrl-accent">+ 新建假设</button>
         </div>
       </div>
-      <details class="card create-box">
-        <summary><strong>+ 新建结构化假设</strong>（逻辑条件 + 证伪条件 + 独立价格风险边界）</summary>
-        <form id="createHypForm" class="form-grid">
-          <label>假设标题 <input name="title" required maxlength="256" placeholder="例如：AI算力扩散延续" /></label>
-          <label>标的类型
-            <select name="target_kind">
-              <option value="theme">theme</option>
-              <option value="episode">episode</option>
-              <option value="market">market</option>
-              <option value="security">security</option>
+
+      <!-- Sub-view A: Single Stock K-Line Split -->
+      <div class="cockpit-2-tools" id="subview-stocks">
+        <div class="pane pane-scroll replay-list" id="stock-cases-list"></div>
+        <div class="pane pane-scroll replay-detail" id="stock-case-detail">
+          <div class="empty-hint">选择左侧个股事件查看 T-5 ~ T+10 K 线与反例对照</div>
+        </div>
+      </div>
+
+      <!-- Sub-view B: Research Hypotheses -->
+      <div class="hyp-workspace hidden" id="subview-hypotheses">
+        <form id="hyp-form" class="hyp-drawer hidden">
+          <div class="hyp-grid">
+            <input id="hyp-title" class="ctrl-input" required placeholder="假设标题，如：低位概念首动后3日放量延续" />
+            <select id="hyp-kind" class="ctrl-select">
+              <option value="theme">概念/主线 (theme)</option>
+              <option value="security">个股 (security)</option>
+              <option value="market">市场 (market)</option>
             </select>
-          </label>
-          <label>标的 ID <input name="target_id" required placeholder="theme_id / episode_id / CN_A / 000001.SZ" /></label>
-          <label>有效天数 <input name="valid_days" type="number" min="1" max="365" value="14" /></label>
-          <label>支持条件字段 <input name="cond_field" required value="active_theme_count" /></label>
-          <label>比较符
-            <select name="cond_cmp">
-              <option value="gte">&gt;=</option>
-              <option value="gt">&gt;</option>
-              <option value="lte">&lt;=</option>
-              <option value="lt">&lt;</option>
-              <option value="eq">==</option>
-              <option value="neq">!=</option>
-            </select>
-          </label>
-          <label>支持阈值 <input name="cond_value" required value="1" /></label>
-          <label>证伪条件字段 <input name="inv_field" required value="data_quality" /></label>
-          <label>证伪比较符
-            <select name="inv_cmp">
-              <option value="eq">==</option>
-              <option value="lt">&lt;</option>
-              <option value="lte">&lt;=</option>
-              <option value="gt">&gt;</option>
-              <option value="gte">&gt;=</option>
-            </select>
-          </label>
-          <label>证伪阈值 <input name="inv_value" required value="unavailable" /></label>
-          <label>价格风险标的(可选) <input name="risk_security" placeholder="如 000001.SZ" /></label>
-          <label>最低收盘价红线(可选) <input name="risk_min_close" placeholder="如 10.50" /></label>
-          <label class="full-row">备注 <input name="notes" placeholder="研究前提与观察要点" /></label>
-          <div class="full-row">
-            <button type="submit" class="btn btn-primary">提交假设</button>
-            <span id="createHypMsg" class="muted"></span>
+            <input id="hyp-target" class="ctrl-input" required placeholder="对象标识，如 机器人 / 688256.SH" />
+            <input id="hyp-notes" class="ctrl-input" placeholder="逻辑备注与观察窗口" />
+          </div>
+          <div class="hyp-actions">
+            <button type="submit" class="ctrl-btn ctrl-accent">保存假设</button>
+            <button type="button" id="btn-cancel-hyp" class="ctrl-btn">取消</button>
+            <span id="hyp-form-msg" class="pane-meta"></span>
           </div>
         </form>
-      </details>
-      <div id="hypothesesList" class="card-stack"></div>
-    </section>
-
-    <!-- Tab 5: Post-Close Changes & Shadow Parity -->
-    <section id="tab-changes" class="panel">
-      <div class="split-grid">
-        <div class="card">
-          <div class="panel-header">
-            <h3>盘后变化提醒</h3>
-            <select id="severityFilter">
-              <option value="">全部级别</option>
-              <option value="critical">critical</option>
-              <option value="warning">warning</option>
-              <option value="info">info</option>
-            </select>
-          </div>
-          <div id="changesList" class="feed"></div>
-        </div>
-        <div class="card">
-          <div class="panel-header">
-            <h3>影子运行与回放一致性</h3>
-            <button id="verifyParityBtn" class="btn">校验当前快照一致性</button>
-          </div>
-          <div id="shadowList" class="feed"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 6: M4 Out-of-Sample Research & M4-D Execution Simulation -->
-    <section id="tab-research" class="panel">
-      <div class="split-grid">
-        <div class="card">
-          <div class="panel-header">
-            <h3>样本外统计检验实验 (M4)</h3>
-            <button id="reloadResearchBtn" class="btn">刷新列表</button>
-          </div>
-          <div id="experimentsList" class="feed"></div>
-          <pre id="experimentReportBox" class="code-box hidden"></pre>
-        </div>
-        <div class="card">
-          <div class="panel-header">
-            <h3>保守日线成交模拟 (M4-D)</h3>
-            <button id="reloadSimBtn" class="btn">刷新列表</button>
-          </div>
-          <div id="simulationsList" class="feed"></div>
-        </div>
+        <div class="pane-scroll hyp-table-host" id="hyp-list"></div>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    <span>DX v2 · 40-Table Clean Architecture · Zero-Node Embedded Axum Workbench</span>
-  </footer>
+  <!-- Modal for Markdown Brief / M4 Report -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="pane-title" id="modal-title">复盘报告</span>
+        <div class="head-actions">
+          <button id="btn-modal-copy" class="ctrl-btn">复制原文</button>
+          <button id="btn-modal-close" class="ctrl-btn">关闭</button>
+        </div>
+      </div>
+      <pre id="modal-body" class="modal-pre"></pre>
+    </div>
+  </div>
+
+  <!-- Global Smooth Floating Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip" aria-hidden="true"></div>
 
   <script src="/assets/app.js"></script>
 </body>
