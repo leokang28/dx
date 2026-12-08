@@ -7,7 +7,7 @@
     briefDates: [],
     selectedBriefDate: "",
     brief: null,
-    rankMode: "strong", // strong | evening | weak | silent | sw
+    rankMode: "hot", // hot | strong | evening | weak | silent | sw
     selectedBoardKey: "", // `${track}:${board_code}`
     newsPhase: "all", // all | evening | daytime
     stockSort: "ret", // ret | rel | amt | low
@@ -359,12 +359,19 @@
     const b = state.brief;
     if (!b) return [];
     switch (mode) {
+      case "hot":
+        return b.top_hot_concepts && b.top_hot_concepts.length
+          ? b.top_hot_concepts
+          : b.top_strong_concepts || [];
       case "strong": return b.top_strong_concepts || [];
       case "evening": return b.evening_buzz_concepts || [];
       case "weak": return b.top_weak_concepts || [];
       case "silent": return b.silent_news_concepts || [];
       case "sw": return b.all_sw_industries || [];
-      default: return b.top_strong_concepts || [];
+      default:
+        return b.top_hot_concepts && b.top_hot_concepts.length
+          ? b.top_hot_concepts
+          : b.top_strong_concepts || [];
     }
   }
 
@@ -373,6 +380,7 @@
     const map = new Map();
     if (!b) return map;
     for (const arr of [
+      b.top_hot_concepts || [],
       b.top_strong_concepts || [],
       b.evening_buzz_concepts || [],
       b.silent_news_concepts || [],
@@ -494,6 +502,7 @@
     const sources = state.rankMode === "sw"
       ? [b.all_sw_industries || []]
       : [
+          b.top_hot_concepts || [],
           b.top_strong_concepts || [],
           b.evening_buzz_concepts || [],
           b.silent_news_concepts || [],
@@ -571,10 +580,14 @@
       const cy = sy(p.board_ret);
       const r = 4.5 + 7 * Math.sqrt(Math.max(0, p.board_amount_billion_cny || 0) / maxAmt);
       const fill = linkageColor(p.linkage_type);
+      const h = p.heat;
+      const heatLine = h
+        ? `主线热度 <b>${h.composite_score.toFixed(1)}</b> · 资金偏离 ${fmtPct(h.weighted_excess_ret)}<br/>`
+        : "";
       const tip = esc(
-        `<b>${p.board_name}</b><br/>今日 ${fmtPct(p.board_ret)} · 超额 ${fmtPct(p.excess_ret)}<br/>` +
+        `<b>${p.board_name}</b><br/>${heatLine}今日等权 ${fmtPct(p.board_ret)} · 超额 ${fmtPct(p.excess_ret)}<br/>` +
           `近3日 ${fmtPct(p.pre_ret_3d)}${p.front_run_risk ? " · 防抢跑" : ""}<br/>` +
-          `涨停 ${p.limit_up_count} · 成交 ${fmtYi(p.board_amount_billion_cny)}<br/>` +
+          `涨停 ${p.limit_up_count} · 成交 ${fmtYi(p.board_amount_billion_cny)}${isNum(p.board_amount_ratio_20d) ? ` (${p.board_amount_ratio_20d.toFixed(1)}x)` : ""}<br/>` +
           `盘中 ${p.daytime_news_count} 讯 · 晚间 ${p.evening_news_count} 讯`
       );
       if (isSel) {
@@ -587,8 +600,8 @@
     // Collision-free labels
     const labelOrder = [...coords].sort((a, c) => {
       if (a.isSel !== c.isSel) return c.isSel ? 1 : -1;
-      const sa = Math.abs(a.p.board_ret || 0) * 100 + (a.p.limit_up_count || 0) * 0.7;
-      const sc = Math.abs(c.p.board_ret || 0) * 100 + (c.p.limit_up_count || 0) * 0.7;
+      const sa = (a.p.heat ? a.p.heat.composite_score : 0) * 1.4 + Math.abs(a.p.board_ret || 0) * 80 + (a.p.limit_up_count || 0) * 1.2;
+      const sc = (c.p.heat ? c.p.heat.composite_score : 0) * 1.4 + Math.abs(c.p.board_ret || 0) * 80 + (c.p.limit_up_count || 0) * 1.2;
       return sc - sa;
     });
     const placed = [];
@@ -619,7 +632,8 @@
     const list = getBoardsForMode(mode);
     const wrap = $("#chart-concept-rank");
     const titles = {
-      strong: "领涨概念排名（点击同步联动中右栏）",
+      hot: "短线主线热度排名（探索性 0-100 · 点击联动）",
+      strong: "当日涨幅排名（等权涨跌幅 · 点击联动）",
       evening: "晚间发酵概念（15:00-21:00）",
       weak: "领跌退潮概念",
       silent: "消息多但股价哑火概念",
@@ -632,33 +646,66 @@
       return;
     }
 
-    const shown = mode === "sw" ? list.slice(0, 31) : list.slice(0, 20);
+    const shown = mode === "sw" ? list.slice(0, 31) : list.slice(0, 22);
+    const isHotMode = mode === "hot" && shown.some((x) => x.heat && isNum(x.heat.composite_score));
     const isNewsScaled = mode === "evening" || mode === "silent";
-    const maxVal = isNewsScaled
-      ? Math.max(1, ...shown.map((x) => (mode === "evening" ? x.evening_news_count : x.daytime_news_count)))
-      : Math.max(0.01, ...shown.map((x) => Math.abs(x.board_ret || 0)));
+    const maxVal = isHotMode
+      ? 100
+      : isNewsScaled
+        ? Math.max(1, ...shown.map((x) => (mode === "evening" ? x.evening_news_count : x.daytime_news_count)))
+        : Math.max(0.01, ...shown.map((x) => Math.abs(x.board_ret || 0)));
 
     wrap.innerHTML = shown
       .map((item, idx) => {
         const key = boardKey(item);
         const active = key === state.selectedBoardKey ? "active" : "";
         const ret = isNum(item.board_ret) ? item.board_ret : 0;
-        const rawW = isNewsScaled
-          ? ((mode === "evening" ? item.evening_news_count : item.daytime_news_count) / maxVal) * 100
-          : (Math.abs(ret) / maxVal) * 100;
-        const pctW = Math.max(4, Math.min(100, rawW));
-        const barCls = mode === "evening" ? "amber" : ret >= 0 ? "up" : "down";
+        const h = item.heat;
+        const wEx = h && isNum(h.weighted_excess_ret) ? h.weighted_excess_ret : item.excess_ret;
+
+        let pctW;
+        let barCls;
+        let valHtml;
+        if (isHotMode && h && isNum(h.composite_score)) {
+          pctW = Math.max(6, Math.min(100, h.composite_score));
+          barCls = (isNum(wEx) ? wEx : ret) >= 0 ? "hot" : "amber";
+          const scoreCls = h.composite_score >= 72 ? "c-up" : h.composite_score >= 58 ? "c-amber" : "c-sub";
+          valHtml = `<span class="rank-ret num ${scoreCls}">${h.composite_score.toFixed(1)}</span>`;
+        } else {
+          const rawW = isNewsScaled
+            ? ((mode === "evening" ? item.evening_news_count : item.daytime_news_count) / maxVal) * 100
+            : (Math.abs(ret) / maxVal) * 100;
+          pctW = Math.max(4, Math.min(100, rawW));
+          barCls = mode === "evening" ? "amber" : ret >= 0 ? "up" : "down";
+          valHtml = `<span class="rank-ret num ${clsPct(item.board_ret)}">${fmtPct(item.board_ret)}</span>`;
+        }
 
         const cues = [];
-        if (item.limit_up_count > 0) cues.push(`<span class="c-up">停${item.limit_up_count}</span>`);
-        if (item.evening_news_count > 0) cues.push(`<span class="c-amber">晚${item.evening_news_count}</span>`);
-        else if (item.daytime_news_count > 0) cues.push(`<span class="c-sub">讯${item.daytime_news_count}</span>`);
-        if (item.front_run_risk) cues.push(`<span class="c-amber">⚠</span>`);
+        if (isHotMode) {
+          if (isNum(wEx)) {
+            cues.push(`<span class="${clsPct(wEx)}">偏${(wEx * 100 >= 0 ? "+" : "") + (wEx * 100).toFixed(1)}%</span>`);
+          }
+          if (isNum(item.board_amount_ratio_20d) && item.board_amount_ratio_20d >= 1.5) {
+            cues.push(`<span class="c-amber">${item.board_amount_ratio_20d.toFixed(1)}x</span>`);
+          } else if (item.limit_up_count > 0) {
+            cues.push(`<span class="c-up">停${item.limit_up_count}</span>`);
+          }
+        } else {
+          if (item.limit_up_count > 0) cues.push(`<span class="c-up">停${item.limit_up_count}</span>`);
+          if (item.evening_news_count > 0) cues.push(`<span class="c-amber">晚${item.evening_news_count}</span>`);
+          else if (item.daytime_news_count > 0) cues.push(`<span class="c-sub">讯${item.daytime_news_count}</span>`);
+          if (item.front_run_risk) cues.push(`<span class="c-amber">⚠</span>`);
+        }
 
         const delayStyle = animateBars ? `animation-delay:${Math.min(idx * 18, 220)}ms;` : "animation:none;";
+        const heatTip = h
+          ? `主线热度 <b>${h.composite_score.toFixed(1)}</b>（探索性截面分位）<br/>` +
+            `偏离 ${h.deviation_score.toFixed(0)} · 资金 ${h.capital_score.toFixed(0)} · 龙头 ${h.leader_score.toFixed(0)} · 承接 ${h.resilience_score.toFixed(0)} · 催化 ${h.catalyst_score.toFixed(0)}<br/>` +
+            `资金偏离 ${fmtPct(h.weighted_excess_ret)} · 龙头5日 ${fmtPct(h.top3_ret_5d)}<br/>`
+          : "";
         const tip = esc(
-          `<b>${item.board_name}</b><br/>今日 ${fmtPct(item.board_ret)} · 超额 ${fmtPct(item.excess_ret)}<br/>` +
-            `近3日 ${fmtPct(item.pre_ret_3d)} · 涨停 ${item.limit_up_count}家 · 成交 ${fmtYi(item.board_amount_billion_cny)}`
+          `<b>${item.board_name}</b><br/>${heatTip}今日等权 ${fmtPct(item.board_ret)} · 成交 ${fmtYi(item.board_amount_billion_cny)}` +
+            `${isNum(item.board_amount_ratio_20d) ? ` (${item.board_amount_ratio_20d.toFixed(2)}x)` : ""} · 涨停 ${item.limit_up_count}家`
         );
 
         return `
@@ -668,7 +715,7 @@
             <div class="rank-bar-track">
               <div class="rank-bar-fill ${barCls}" style="width:${pctW.toFixed(1)}%;${delayStyle}"></div>
             </div>
-            <span class="rank-ret num ${clsPct(item.board_ret)}">${fmtPct(item.board_ret)}</span>
+            ${valHtml}
             <span class="rank-meta num">${cues.join(" ")}</span>
           </div>
         `;
@@ -701,6 +748,7 @@
     const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
     const titleEl = $("#drill-concept-title");
     const kpiEl = $("#drill-kpi-bar");
+    const heatEl = $("#drill-heat-strip");
     const newsEl = $("#drill-news-list");
     const chartEl = $("#chart-board-stocks");
     const tableEl = $("#drill-stocks-table");
@@ -708,6 +756,10 @@
     if (!board) {
       titleEl.innerHTML = `<span class="pane-title">概念消息</span>`;
       kpiEl.innerHTML = "";
+      if (heatEl) {
+        heatEl.innerHTML = "";
+        heatEl.classList.add("hidden");
+      }
       newsEl.innerHTML = `<div class="empty-hint">点选左侧概念即可同屏查看消息与个股</div>`;
       chartEl.innerHTML = "";
       tableEl.innerHTML = "";
@@ -723,12 +775,88 @@
       ${riskTag}
     `;
 
-    kpiEl.innerHTML = `
-      <div class="ckpi"><span>今日涨跌</span><strong class="num ${clsPct(board.board_ret)}">${fmtPct(board.board_ret)}</strong></div>
-      <div class="ckpi"><span>相对全A超额</span><strong class="num ${clsPct(board.excess_ret)}">${fmtPct(board.excess_ret)}</strong></div>
-      <div class="ckpi"><span>近3日位置</span><strong class="num ${clsPct(board.pre_ret_3d)}">${fmtPct(board.pre_ret_3d)}</strong></div>
-      <div class="ckpi"><span>板块成交额</span><strong class="num">${fmtYi(board.board_amount_billion_cny)}</strong></div>
-    `;
+    const h = board.heat;
+    if (h && isNum(h.composite_score)) {
+      const scoreCls = h.composite_score >= 72 ? "c-up" : h.composite_score >= 58 ? "c-amber" : "c-sub";
+      const wEx = isNum(h.weighted_excess_ret) ? h.weighted_excess_ret : board.excess_ret;
+      const volRatioStr = isNum(board.board_amount_ratio_20d) ? `${board.board_amount_ratio_20d.toFixed(1)}x` : "—";
+      const top3Str = fmtPct(h.top3_ret_5d, 1);
+      const cposStr = isNum(h.core_close_pos) ? `${(h.core_close_pos * 100).toFixed(0)}%` : "—";
+      kpiEl.innerHTML = `
+        <div class="ckpi" data-tip="${esc("<b>短线主线热度分 (0-100)</b><br/>探索性截面分位指标（未做样本外统计校准）：<br/>相对偏离25% + 放量资金25% + 龙头高度25% + 高位承接15% + 消息催化10%")}">
+          <span>主线热度</span>
+          <strong class="num ${scoreCls}">${h.composite_score.toFixed(1)}<em class="ckpi-sub">/100</em></strong>
+        </div>
+        <div class="ckpi" data-tip="${esc(`<b>资金加权相对大盘偏离</b>：${fmtPct(wEx)}<br/>成交额加权涨跌 ${fmtPct(h.weighted_board_ret)} · 等权涨跌 ${fmtPct(board.board_ret)}<br/>近5日相对大盘偏离 ${fmtPct(h.excess_ret_5d)}`)}">
+          <span>资金偏离 / 等权</span>
+          <strong class="num ${clsPct(wEx)}">${fmtPct(wEx, 1)}<em class="ckpi-sub">${fmtPct(board.board_ret, 1)}</em></strong>
+        </div>
+        <div class="ckpi" data-tip="${esc(`<b>资金吸金与放量</b><br/>今日成交 ${fmtYi(board.board_amount_billion_cny)}（占全A ${(h.market_amount_share * 100).toFixed(1)}%）<br/>20日量比 ${volRatioStr} · 近3日均量比 ${isNum(h.amount_ratio_3d_avg) ? h.amount_ratio_3d_avg.toFixed(2) + "x" : "—"}<br/>≥20亿活跃大票 ${h.active_big_cap_count} 只`)}">
+          <span>量比 / 成交</span>
+          <strong class="num">${volRatioStr}<em class="ckpi-sub">${fmtYi(board.board_amount_billion_cny)}</em></strong>
+        </div>
+        <div class="ckpi" data-tip="${esc(`<b>龙头高度与日内承接</b><br/>前3强5日均涨 ${top3Str} · 20日新高成交占比 ${fmtPlainPct(h.high_20d_amt_ratio, 0)}<br/>核心日内收盘位置 ${cposStr} · 高位放量承接比 ${fmtPlainPct(h.high_pos_support_ratio, 0)}<br/>大面/炸板资金占比 ${(h.big_loss_amt_ratio * 100).toFixed(1)}%`)}">
+          <span>龙头5日 / 承接</span>
+          <strong class="num ${clsPct(h.top3_ret_5d)}">${top3Str}<em class="ckpi-sub">收${cposStr}</em></strong>
+        </div>
+      `;
+
+      if (heatEl) {
+        const dims = [
+          {
+            lbl: "偏离",
+            val: h.deviation_score,
+            tip: `<b>相对大盘偏离 (25%)</b><br/>资金加权当日偏离 ${fmtPct(h.weighted_excess_ret)}<br/>近5日累计偏离 ${fmtPct(h.excess_ret_5d)}<br/>大盘跌日抗跌Alpha ${fmtPct(h.down_day_alpha_5d)}`,
+          },
+          {
+            lbl: "资金",
+            val: h.capital_score,
+            tip: `<b>资金吸金与放量 (25%)</b><br/>近3日均量比 ${isNum(h.amount_ratio_3d_avg) ? h.amount_ratio_3d_avg.toFixed(2) + "x" : "—"} · 今日20日量比 ${volRatioStr}<br/>占两市成交 ${(h.market_amount_share * 100).toFixed(1)}% · ≥20亿活跃大票 ${h.active_big_cap_count}只`,
+          },
+          {
+            lbl: "龙头",
+            val: h.leader_score,
+            tip: `<b>龙头高度与梯队 (25%)</b><br/>前3强5日均涨 ${top3Str} · 涨停 ${board.limit_up_count}家 / >5% ${board.strong_5pct_count}家<br/>20日新高成交比 ${fmtPlainPct(h.high_20d_amt_ratio, 0)} · 大面占比 ${(h.big_loss_amt_ratio * 100).toFixed(1)}%`,
+          },
+          {
+            lbl: "承接",
+            val: h.resilience_score,
+            tip: `<b>高位承接韧性 (15%)</b><br/>核心加权日内收盘位 (C-L)/(H-L) = ${cposStr}<br/>高位放量未破位承接比 ${fmtPlainPct(h.high_pos_support_ratio, 0)}`,
+          },
+          {
+            lbl: "催化",
+            val: h.catalyst_score,
+            tip: `<b>消息催化共识 (10%)</b><br/>盘中 ${board.daytime_news_count}条(${board.daytime_b_count}B) · 晚间 ${board.evening_news_count}条(${board.evening_b_count}B)<br/>已自动剔除收评/复盘汇总稿`,
+          },
+        ];
+        heatEl.innerHTML = dims
+          .map((d) => {
+            const fillCls = d.val >= 70 ? "" : d.val >= 45 ? "mid" : "low";
+            return `
+              <div class="heat-dim" data-tip="${esc(d.tip)}">
+                <div class="heat-dim-top">
+                  <span class="heat-dim-lbl">${d.lbl}</span>
+                  <span class="heat-dim-val num">${d.val.toFixed(0)}</span>
+                </div>
+                <div class="heat-dim-track"><div class="heat-dim-fill ${fillCls}" style="width:${Math.max(4, Math.min(100, d.val)).toFixed(0)}%;"></div></div>
+              </div>
+            `;
+          })
+          .join("");
+        heatEl.classList.remove("hidden");
+      }
+    } else {
+      if (heatEl) {
+        heatEl.innerHTML = "";
+        heatEl.classList.add("hidden");
+      }
+      kpiEl.innerHTML = `
+        <div class="ckpi"><span>今日涨跌</span><strong class="num ${clsPct(board.board_ret)}">${fmtPct(board.board_ret)}</strong></div>
+        <div class="ckpi"><span>相对全A超额</span><strong class="num ${clsPct(board.excess_ret)}">${fmtPct(board.excess_ret)}</strong></div>
+        <div class="ckpi"><span>近3日位置</span><strong class="num ${clsPct(board.pre_ret_3d)}">${fmtPct(board.pre_ret_3d)}</strong></div>
+        <div class="ckpi"><span>板块成交额</span><strong class="num">${fmtYi(board.board_amount_billion_cny)}</strong></div>
+      `;
+    }
 
     $("#drill-stocks-meta").textContent =
       `涨 ${board.up_count}/${board.traded_members} (${fmtPlainPct(board.up_ratio, 0)}) · 停 ${board.limit_up_count}`;

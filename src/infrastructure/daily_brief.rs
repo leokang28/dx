@@ -516,7 +516,11 @@ impl PgStore {
                 down_count: b.market_pulse.down_count,
                 limit_up_approx_count: b.market_pulse.limit_up_approx_count,
                 total_amount_billion_cny: b.market_pulse.total_amount_billion_cny,
-                top_concept: b.top_strong_concepts.first().map(|c| c.board_name.clone()),
+                top_concept: b
+                    .top_hot_concepts
+                    .first()
+                    .or_else(|| b.top_strong_concepts.first())
+                    .map(|c| c.board_name.clone()),
                 evening_news_total: b.evening_news_total,
                 generated_at: row.try_get("ingested_at")?,
             });
@@ -587,7 +591,7 @@ impl PgStore {
                 Ok(b) => tracing::info!(
                     report_date = %b.report_date,
                     market_session = %b.market_session_date,
-                    top_concept = ?b.top_strong_concepts.first().map(|c| &c.board_name),
+                    top_concept = ?b.top_hot_concepts.first().or_else(|| b.top_strong_concepts.first()).map(|c| &c.board_name),
                     evening_news = b.evening_news_total,
                     "daily linkage brief generated on startup"
                 ),
@@ -646,7 +650,7 @@ impl PgStore {
                             report_date = %b.report_date,
                             market_session = %b.market_session_date,
                             is_trading_day = b.is_trading_day,
-                            top_concept = ?b.top_strong_concepts.first().map(|c| &c.board_name),
+                            top_concept = ?b.top_hot_concepts.first().or_else(|| b.top_strong_concepts.first()).map(|c| &c.board_name),
                             evening_news = b.evening_news_total,
                             "scheduled 21:00 daily linkage brief persisted"
                         );

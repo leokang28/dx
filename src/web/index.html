@@ -50,8 +50,9 @@
         <!-- Pane A: Concept Panorama (Quadrant Map + Strength Rank Bars) -->
         <aside class="pane pane-concepts">
           <div class="pane-head">
-            <div class="seg-track" id="rank-mode-tabs">
-              <button class="seg active" data-mode="strong">领涨</button>
+            <div class="seg-track seg-compact" id="rank-mode-tabs">
+              <button class="seg active" data-mode="hot" title="短线主线热度与强度（偏离+资金+龙头+承接+催化，探索性0-100分位）">主线</button>
+              <button class="seg" data-mode="strong" title="按当日板块等权涨跌幅排序">领涨</button>
               <button class="seg" data-mode="evening">晚间</button>
               <button class="seg" data-mode="weak">领跌</button>
               <button class="seg" data-mode="silent">哑火</button>
@@ -88,6 +89,7 @@
           </div>
 
           <div class="concept-kpi-bar" id="drill-kpi-bar"></div>
+          <div class="heat-strip hidden" id="drill-heat-strip"></div>
           <div class="pane-scroll news-stream" id="drill-news-list"></div>
         </section>
 
