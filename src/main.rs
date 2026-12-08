@@ -473,6 +473,37 @@ enum Command {
         #[arg(long, default_value = "2025-two-stage")]
         study_key: String,
     },
+    /// 每日盘后个股·板块·消息联动复盘（默认生成当日最新复盘并封存入库，可导出 Markdown）。
+    DailyBriefRun {
+        #[arg(long, default_value = ".env")]
+        env_file: std::path::PathBuf,
+        #[arg(long)]
+        date: Option<chrono::NaiveDate>,
+        #[arg(long)]
+        out_dir: Option<std::path::PathBuf>,
+        #[arg(long)]
+        markdown: bool,
+    },
+    /// 常驻定时任务：每天北京时间 21:00 自动执行盘后个股·板块·消息联动复盘。
+    DailyBriefDaemon {
+        #[arg(long, default_value = ".env")]
+        env_file: std::path::PathBuf,
+        #[arg(long, default_value_t = 21)]
+        hour: u32,
+        #[arg(long, default_value_t = 0)]
+        minute: u32,
+        #[arg(long)]
+        run_on_start: bool,
+        #[arg(long)]
+        out_dir: Option<std::path::PathBuf>,
+    },
+    /// 查看已封存的每日盘后联动复盘（支持 JSON 或 Markdown 渲染）。
+    DailyBriefShow {
+        #[arg(long)]
+        date: Option<chrono::NaiveDate>,
+        #[arg(long)]
+        markdown: bool,
+    },
 }
 
 #[tokio::main]
@@ -1617,6 +1648,56 @@ async fn main() -> anyhow::Result<()> {
                 .run_historical_sector_study(&env_file, &study_key, from, to)
                 .await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Command::DailyBriefRun {
+            env_file,
+            date,
+            out_dir,
+            markdown,
+        } => {
+            let store = PgStore::new(pool);
+            let brief = store
+                .run_daily_linkage_brief(&env_file, date, out_dir.as_deref())
+                .await?;
+            if markdown {
+                print!(
+                    "{}",
+                    dx::domain::daily_brief::render_daily_brief_markdown(&brief)
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&brief)?);
+            }
+        }
+        Command::DailyBriefDaemon {
+            env_file,
+            hour,
+            minute,
+            run_on_start,
+            out_dir,
+        } => {
+            let store = PgStore::new(pool);
+            store
+                .run_daily_brief_daemon(
+                    &env_file,
+                    hour,
+                    minute,
+                    run_on_start,
+                    out_dir.as_deref(),
+                    shutdown_channel(),
+                )
+                .await?;
+        }
+        Command::DailyBriefShow { date, markdown } => {
+            let store = PgStore::new(pool);
+            let brief = store.get_daily_brief(date).await?;
+            if markdown {
+                print!(
+                    "{}",
+                    dx::domain::daily_brief::render_daily_brief_markdown(&brief)
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&brief)?);
+            }
         }
     }
     Ok(())

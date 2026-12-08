@@ -63,5 +63,40 @@ services:
     security_opt: [no-new-privileges:true]
     stop_grace_period: 320s
     restart: unless-stopped
+  brief-scheduler:
+    image: dx-v2:local
+    command:
+      - daily-brief-daemon
+      - --env-file
+      - /run/dx/source.env
+      - --hour
+      - "21"
+      - --minute
+      - "0"
+      - --run-on-start
+      - --out-dir
+      - /var/lib/dx/briefs
+    environment:
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx_v2
+      DX_SOURCE_LOOPBACK_HOST: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - type: bind
+        source: ${DX_SOURCE_ENV_FILE:-./.env}
+        target: /run/dx/source.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./.local/daily-briefs
+        target: /var/lib/dx/briefs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
+    restart: unless-stopped
 volumes:
   postgres-v2-data:

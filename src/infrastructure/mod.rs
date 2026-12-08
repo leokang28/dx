@@ -1,6 +1,7 @@
 //! PostgreSQL and delivery adapters.
 pub mod calendar_source;
 pub mod control;
+pub mod daily_brief;
 pub mod daily_report;
 pub mod database;
 pub mod datasets;

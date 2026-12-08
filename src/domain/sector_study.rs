@@ -835,8 +835,8 @@ fn derive_cls_keywords(board_name: &str) -> Vec<String> {
 
 type ZhKeywordBuckets = HashMap<(char, char), Vec<(Vec<char>, String, usize)>>;
 
-struct BoardKeywordIndex {
-    boards: Vec<ConceptBoardDef>,
+pub(crate) struct BoardKeywordIndex {
+    pub(crate) boards: Vec<ConceptBoardDef>,
     /// ASCII / uppercase keywords (case-insensitive boundary check, e.g. CPO, AI, 6G, HBM, eVTOL).
     ascii_kws: Vec<(String, usize)>,
     /// Chinese / mixed keywords indexed by first 2 chars.
@@ -844,7 +844,7 @@ struct BoardKeywordIndex {
 }
 
 impl BoardKeywordIndex {
-    fn build(
+    pub(crate) fn build(
         boards: Vec<ConceptBoardDef>,
         custom_kws: Option<&HashMap<String, Vec<String>>>,
     ) -> Self {
@@ -886,7 +886,7 @@ impl BoardKeywordIndex {
     }
 
     /// Match text against board keywords. Returns `(board_idx, matched_keyword)` capped to avoid noise.
-    fn match_text(&self, text: &str) -> Vec<(usize, String)> {
+    pub(crate) fn match_text(&self, text: &str) -> Vec<(usize, String)> {
         let mut found: BTreeMap<usize, String> = BTreeMap::new();
         let chars: Vec<char> = text.chars().take(600).collect();
         let n = chars.len();

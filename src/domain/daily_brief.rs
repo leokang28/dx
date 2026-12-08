@@ -1,0 +1,1490 @@
+//! Daily 21:00 Post-Close Stock-Sector-News Linkage Analysis Domain Engine.
+//! Strictly point-in-time (`<= as_of`): distinguishes daytime catalysis (`prev_close 15:00 .. 15:00`)
+//! from evening post-close fermentation (`15:00 .. 21:00`), ranks strongest & weakest CLS concepts
+//! and all 31 official Shenwan industries, ranks top & laggard stocks inside every ranked board,
+//! classifies 4 linkage quadrants, flags front-run risk (`pre_ret_3d >= +6%`), and renders Markdown.
+use super::{
+    error::{DomainError, Result},
+    event_study::{CompactDailyBar, EntityIndex, SecurityMeta},
+    policy::content_hash,
+    sector_study::{
+        BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle, IndexDailyBar,
+        SectorTrack, official_sw_industry_specs,
+    },
+};
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+
+pub const DAILY_BRIEF_VERSION: &str = "dx-daily-brief-v1";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MajorIndexQuote {
+    pub code: String,
+    pub name: String,
+    pub close: f64,
+    pub daily_ret: Option<f64>,
+    pub amount_billion_cny: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MarketPulse {
+    pub traded_stocks: usize,
+    pub up_count: usize,
+    pub down_count: usize,
+    pub flat_count: usize,
+    pub limit_up_approx_count: usize,
+    pub limit_down_approx_count: usize,
+    pub strong_5pct_count: usize,
+    pub weak_5pct_count: usize,
+    pub equal_weight_mean_ret: Option<f64>,
+    pub median_ret: Option<f64>,
+    pub total_amount_billion_cny: f64,
+    pub major_indices: Vec<MajorIndexQuote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BoardStockRankRow {
+    pub rank: usize,
+    pub security_id: String,
+    pub security_name: String,
+    pub is_core: bool,
+    pub close: f64,
+    pub daily_ret: Option<f64>,
+    pub excess_ret: Option<f64>,
+    pub ret_3d: Option<f64>,
+    pub ret_5d: Option<f64>,
+    pub amount_billion_cny: f64,
+    pub amount_ratio_20d: Option<f64>,
+    pub is_limit_up_approx: bool,
+    pub news_mentioned_today: bool,
+    pub assoc_desc: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BoardNewsItem {
+    pub public_id: String,
+    pub published_at: DateTime<Utc>,
+    pub published_at_shanghai: String,
+    /// `"daytime_catalyst"` (prev_close 15:00 .. today 15:00) or `"evening_after_close"` (>= 15:00).
+    pub session_phase: String,
+    pub level: String,
+    pub primary_topic: String,
+    pub matched_keyword: String,
+    pub title: String,
+    pub content_excerpt: String,
+    pub mentioned_stocks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BoardLinkageSnapshot {
+    pub rank: usize,
+    pub track: SectorTrack,
+    pub board_code: String,
+    pub board_name: String,
+    /// `"news_and_price_resonance"` | `"pure_capital_surge"` | `"news_without_price_lift"`
+    /// | `"evening_fermenting"` | `"fading_pullback"` | `"neutral"`
+    pub linkage_type: String,
+    pub traded_members: usize,
+    pub up_count: usize,
+    pub up_ratio: Option<f64>,
+    pub limit_up_count: usize,
+    pub strong_5pct_count: usize,
+    pub board_ret: Option<f64>,
+    pub excess_ret: Option<f64>,
+    pub pre_ret_3d: Option<f64>,
+    pub pre_ret_5d: Option<f64>,
+    pub board_amount_billion_cny: f64,
+    pub board_amount_ratio_20d: Option<f64>,
+    pub front_run_risk: bool,
+    pub daytime_news_count: usize,
+    pub daytime_b_count: usize,
+    pub evening_news_count: usize,
+    pub evening_b_count: usize,
+    pub top_stocks: Vec<BoardStockRankRow>,
+    pub weak_stocks: Vec<BoardStockRankRow>,
+    pub latest_news: Vec<BoardNewsItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuadrantBoardPill {
+    pub track: SectorTrack,
+    pub board_code: String,
+    pub board_name: String,
+    pub board_ret: Option<f64>,
+    pub excess_ret: Option<f64>,
+    pub pre_ret_3d: Option<f64>,
+    pub limit_up_count: usize,
+    pub daytime_news_count: usize,
+    pub evening_news_count: usize,
+    pub evening_b_count: usize,
+    pub front_run_risk: bool,
+    pub top_stock_summary: String,
+    pub headline_excerpt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LinkageQuadrants {
+    /// News + Market resonance leaders (daytime news >= 1 & board_ret >= +1.5%).
+    pub resonance_leaders: Vec<QuadrantBoardPill>,
+    /// Pure capital movers (no daytime news & board_ret >= +1.5%).
+    pub pure_capital_movers: Vec<QuadrantBoardPill>,
+    /// Heavy daytime B-level news but muted/negative market reaction.
+    pub news_silent_or_fade: Vec<QuadrantBoardPill>,
+    /// Post-close 15:00..as_of fresh news fermentation for next session watch.
+    pub evening_watch: Vec<QuadrantBoardPill>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DailyLinkageBrief {
+    pub version: String,
+    pub report_date: NaiveDate,
+    pub market_session_date: NaiveDate,
+    pub is_trading_day: bool,
+    pub as_of: DateTime<Utc>,
+    pub as_of_shanghai: String,
+    pub total_news_scanned: usize,
+    pub daytime_news_total: usize,
+    pub evening_news_total: usize,
+    pub market_pulse: MarketPulse,
+    pub quadrants: LinkageQuadrants,
+    pub top_strong_concepts: Vec<BoardLinkageSnapshot>,
+    pub top_weak_concepts: Vec<BoardLinkageSnapshot>,
+    pub all_sw_industries: Vec<BoardLinkageSnapshot>,
+    pub evening_buzz_concepts: Vec<BoardLinkageSnapshot>,
+    pub summary_bullets: Vec<String>,
+    pub disclosures: Vec<String>,
+    pub content_hash: String,
+}
+
+fn finite_mean(vals: &[f64]) -> Option<f64> {
+    let mut s = 0.0;
+    let mut n = 0usize;
+    for &x in vals {
+        if x.is_finite() {
+            s += x;
+            n += 1;
+        }
+    }
+    if n == 0 { None } else { Some(s / (n as f64)) }
+}
+
+fn finite_median(vals: &[f64]) -> Option<f64> {
+    let mut v: Vec<f64> = vals.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let m = v.len();
+    Some(if m % 2 == 1 {
+        v[m / 2]
+    } else {
+        0.5 * (v[m / 2 - 1] + v[m / 2])
+    })
+}
+
+fn round6(v: f64) -> f64 {
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 1_000_000.0).round() / 1_000_000.0
+    }
+}
+
+fn round_opt(v: Option<f64>) -> Option<f64> {
+    v.filter(|x| x.is_finite()).map(round6)
+}
+
+fn approx_limit_threshold(code: &str, name: &str) -> f64 {
+    if name.contains("ST") {
+        0.047
+    } else if code.ends_with(".BJ") {
+        0.295
+    } else if code.starts_with("300") || code.starts_with("301") || code.starts_with("688") {
+        0.195
+    } else {
+        0.095
+    }
+}
+
+struct StockSnapshot {
+    code: String,
+    name: String,
+    close: f64,
+    daily_ret: Option<f64>,
+    excess_ret: Option<f64>,
+    ret_3d: Option<f64>,
+    ret_5d: Option<f64>,
+    amount_cny: f64,
+    amount_ratio_20d: Option<f64>,
+    is_limit_up: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_daily_linkage_brief(
+    report_date: NaiveDate,
+    market_session_date: NaiveDate,
+    as_of: DateTime<Utc>,
+    open_days: &[NaiveDate],
+    securities: Vec<SecurityMeta>,
+    bars_by_sec: &HashMap<String, HashMap<NaiveDate, CompactDailyBar>>,
+    index_bars: &HashMap<String, HashMap<NaiveDate, IndexDailyBar>>,
+    cls_boards: Vec<ConceptBoardDef>,
+    articles: &[EnrichedNewsArticle],
+) -> Result<DailyLinkageBrief> {
+    let Some(t0_pos) = open_days.iter().position(|&d| d == market_session_date) else {
+        return Err(DomainError::invalid(
+            "market_session_date",
+            "market_session_date not present in open_days",
+        ));
+    };
+    let is_trading_day = report_date == market_session_date;
+    let as_of_sh = as_of.with_timezone(&chrono_tz::Asia::Shanghai);
+    let as_of_shanghai = as_of_sh.format("%Y-%m-%d %H:%M:%S").to_string();
+
+    // Time boundary separating daytime catalysis vs post-close evening news:
+    //   daytime_catalyst: (prev_trading_day 15:00 Shanghai) .. (market_session_date 15:00 Shanghai)
+    //   evening_after_close: (market_session_date 15:00 Shanghai) .. as_of
+    let market_close_cutoff = chrono_tz::Asia::Shanghai
+        .from_local_datetime(
+            &market_session_date
+                .and_hms_opt(15, 0, 0)
+                .expect("valid close time"),
+        )
+        .single()
+        .expect("shanghai")
+        .with_timezone(&Utc);
+    let prev_close_start = if t0_pos > 0 {
+        chrono_tz::Asia::Shanghai
+            .from_local_datetime(
+                &open_days[t0_pos - 1]
+                    .and_hms_opt(15, 0, 0)
+                    .expect("valid close time"),
+            )
+            .single()
+            .expect("shanghai")
+            .with_timezone(&Utc)
+    } else {
+        market_close_cutoff - chrono::Duration::hours(24)
+    };
+
+    // 1. Compute stock-level snapshots on `market_session_date` & full-market MarketPulse.
+    let mut stock_snaps: HashMap<String, StockSnapshot> = HashMap::with_capacity(securities.len());
+    let mut all_rets: Vec<f64> = Vec::with_capacity(securities.len());
+    let mut up_count = 0usize;
+    let mut down_count = 0usize;
+    let mut flat_count = 0usize;
+    let mut limit_up_approx_count = 0usize;
+    let mut limit_down_approx_count = 0usize;
+    let mut strong_5pct_count = 0usize;
+    let mut weak_5pct_count = 0usize;
+    let mut total_amount_cny = 0.0;
+
+    for m in &securities {
+        if m.list_date.is_some_and(|ld| ld > market_session_date)
+            || m.delist_date.is_some_and(|dd| dd < market_session_date)
+        {
+            continue;
+        }
+        let Some(bars) = bars_by_sec.get(&m.code) else {
+            continue;
+        };
+        let Some(cur) = bars.get(&market_session_date) else {
+            continue;
+        };
+        if !cur.is_traded() {
+            continue;
+        }
+        let Some(ac_now) = cur.adj_close() else {
+            continue;
+        };
+        let amt = if cur.amount.is_finite() && cur.amount > 0.0 {
+            cur.amount
+        } else {
+            0.0
+        };
+        total_amount_cny += amt;
+
+        let daily_ret = if t0_pos > 0 {
+            bars.get(&open_days[t0_pos - 1])
+                .and_then(|b| b.adj_close())
+                .map(|c0| (ac_now / c0) - 1.0)
+                .filter(|r| r.is_finite() && *r > -0.5 && *r < 2.0)
+        } else {
+            None
+        };
+        let ret_k = |k: usize| -> Option<f64> {
+            if t0_pos < k {
+                return None;
+            }
+            let base = bars.get(&open_days[t0_pos - k])?.adj_close()?;
+            let r = (ac_now / base) - 1.0;
+            if r.is_finite() { Some(r) } else { None }
+        };
+        let ret_3d = ret_k(3);
+        let ret_5d = ret_k(5);
+
+        // 20-day amount ratio
+        let start = t0_pos.saturating_sub(20);
+        let mut hist_amt = Vec::with_capacity(20);
+        for &d in &open_days[start..t0_pos] {
+            if let Some(b) = bars.get(&d)
+                && b.is_traded()
+                && b.amount.is_finite()
+                && b.amount > 0.0
+            {
+                hist_amt.push(b.amount);
+            }
+        }
+        let amount_ratio_20d = if hist_amt.len() >= 10 {
+            finite_median(&hist_amt)
+                .filter(|&med| med > 0.0)
+                .map(|med| amt / med)
+        } else {
+            None
+        };
+
+        let lim_th = approx_limit_threshold(&m.code, &m.name);
+        let mut is_lu = false;
+        if let Some(r) = daily_ret {
+            all_rets.push(r);
+            if r > 0.0001 {
+                up_count += 1;
+            } else if r < -0.0001 {
+                down_count += 1;
+            } else {
+                flat_count += 1;
+            }
+            if r >= lim_th {
+                is_lu = true;
+                limit_up_approx_count += 1;
+            } else if r <= -lim_th {
+                limit_down_approx_count += 1;
+            }
+            if r >= 0.05 {
+                strong_5pct_count += 1;
+            } else if r <= -0.05 {
+                weak_5pct_count += 1;
+            }
+        }
+
+        stock_snaps.insert(
+            m.code.clone(),
+            StockSnapshot {
+                code: m.code.clone(),
+                name: m.name.clone(),
+                close: round6(cur.close),
+                daily_ret,
+                excess_ret: None,
+                ret_3d,
+                ret_5d,
+                amount_cny: amt,
+                amount_ratio_20d,
+                is_limit_up: is_lu,
+            },
+        );
+    }
+
+    let eq_mean = finite_mean(&all_rets);
+    let med_ret = finite_median(&all_rets);
+    if let Some(bm) = eq_mean {
+        for snap in stock_snaps.values_mut() {
+            snap.excess_ret = snap.daily_ret.map(|r| r - bm);
+        }
+    }
+
+    // Major broad-market index quotes
+    let major_specs = [
+        ("000001.SH", "上证指数"),
+        ("000300.SH", "沪深300"),
+        ("399006.SZ", "创业板指"),
+        ("000688.SH", "科创50"),
+        ("000852.SH", "中证1000"),
+        ("000985.CSI", "中证全指"),
+    ];
+    let mut major_indices = Vec::new();
+    let mut csi_all_ret = eq_mean;
+    for (code, name) in major_specs {
+        if let Some(imap) = index_bars.get(code)
+            && let Some(cur) = imap.get(&market_session_date)
+            && let Some(c1) = cur.valid_close()
+        {
+            let dret = if t0_pos > 0 {
+                imap.get(&open_days[t0_pos - 1])
+                    .and_then(|p| p.valid_close())
+                    .map(|c0| (c1 / c0) - 1.0)
+            } else {
+                None
+            };
+            if code == "000985.CSI" && dret.is_some() {
+                csi_all_ret = dret;
+            }
+            major_indices.push(MajorIndexQuote {
+                code: code.into(),
+                name: name.into(),
+                close: round6(c1),
+                daily_ret: round_opt(dret),
+                amount_billion_cny: if cur.amount.is_finite() && cur.amount > 0.0 {
+                    Some(round6(cur.amount / 1e8))
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
+    let market_pulse = MarketPulse {
+        traded_stocks: stock_snaps.len(),
+        up_count,
+        down_count,
+        flat_count,
+        limit_up_approx_count,
+        limit_down_approx_count,
+        strong_5pct_count,
+        weak_5pct_count,
+        equal_weight_mean_ret: round_opt(eq_mean),
+        median_ret: round_opt(med_ret),
+        total_amount_billion_cny: round6(total_amount_cny / 1e8),
+        major_indices,
+    };
+
+    // 2. Build Shenwan 31 official industry board definitions & keyword indices.
+    let mut sw_boards = Vec::new();
+    let mut sw_kw_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (idx_code, ind_name, kws) in official_sw_industry_specs() {
+        let members: Vec<ConceptMemberInfo> = securities
+            .iter()
+            .filter(|m| m.industry == ind_name)
+            .map(|m| ConceptMemberInfo {
+                code: m.code.clone(),
+                name: m.name.clone(),
+                is_core: false,
+                weight: 1,
+                assoc_desc: format!("申万一级行业: {ind_name}"),
+            })
+            .collect();
+        if !members.is_empty() {
+            sw_kw_map.insert(
+                idx_code.to_string(),
+                kws.iter().map(|s| (*s).to_string()).collect(),
+            );
+            sw_boards.push(ConceptBoardDef {
+                board_code: idx_code.into(),
+                board_name: ind_name.into(),
+                track: SectorTrack::SwIndustry,
+                members,
+                official_index_code: Some(idx_code.into()),
+            });
+        }
+    }
+
+    let cls_index = BoardKeywordIndex::build(cls_boards, None);
+    let sw_index = BoardKeywordIndex::build(sw_boards, Some(&sw_kw_map));
+    let entity_index = EntityIndex::build(securities);
+
+    // 3. Scan strictly PIT news (`prev_close_start <= published_at <= as_of`), split daytime vs evening!
+    let mut cls_news_map: HashMap<usize, Vec<BoardNewsItem>> = HashMap::new();
+    let mut sw_news_map: HashMap<usize, Vec<BoardNewsItem>> = HashMap::new();
+    let mut mentioned_stocks_today: BTreeSet<String> = BTreeSet::new();
+    let mut daytime_news_total = 0usize;
+    let mut evening_news_total = 0usize;
+    let mut total_news_scanned = 0usize;
+
+    for art in articles {
+        if art.published_at < prev_close_start || art.published_at > as_of {
+            continue;
+        }
+        total_news_scanned += 1;
+        let is_evening = art.published_at >= market_close_cutoff;
+        if is_evening {
+            evening_news_total += 1;
+        } else {
+            daytime_news_total += 1;
+        }
+        let phase = if is_evening {
+            "evening_after_close"
+        } else {
+            "daytime_catalyst"
+        };
+        let is_b = art.level.eq_ignore_ascii_case("B") || art.level.eq_ignore_ascii_case("A");
+        let level_norm = if is_b { "B" } else { "C" };
+        let scan_text = if is_b {
+            format!(
+                "{}\n{}",
+                art.title,
+                art.content.chars().take(280).collect::<String>()
+            )
+        } else {
+            art.title.clone()
+        };
+        let pub_sh = art
+            .published_at
+            .with_timezone(&chrono_tz::Asia::Shanghai)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let combined_sec = format!(
+            "{}\n{}",
+            art.title,
+            art.content.chars().take(600).collect::<String>()
+        );
+        let sec_hits: Vec<String> = entity_index
+            .match_text(&combined_sec, market_session_date)
+            .into_iter()
+            .map(|(si, _)| {
+                let m = entity_index.meta(si);
+                mentioned_stocks_today.insert(m.code.clone());
+                format!("{}({})", m.name, m.code)
+            })
+            .take(6)
+            .collect();
+
+        let title_trim: String = art.title.trim().chars().take(160).collect();
+        let content_trim: String = art.content.trim().chars().take(320).collect();
+
+        let cls_hits = cls_index.match_text(&scan_text);
+        if !cls_hits.is_empty() && cls_hits.len() <= 6 {
+            for (b_idx, kw) in cls_hits {
+                cls_news_map.entry(b_idx).or_default().push(BoardNewsItem {
+                    public_id: art.public_id.clone(),
+                    published_at: art.published_at,
+                    published_at_shanghai: pub_sh.clone(),
+                    session_phase: phase.into(),
+                    level: level_norm.into(),
+                    primary_topic: art.primary_topic.clone(),
+                    matched_keyword: kw,
+                    title: title_trim.clone(),
+                    content_excerpt: content_trim.clone(),
+                    mentioned_stocks: sec_hits.clone(),
+                });
+            }
+        }
+        let sw_hits = sw_index.match_text(&scan_text);
+        if !sw_hits.is_empty() && sw_hits.len() <= 5 {
+            for (b_idx, kw) in sw_hits {
+                sw_news_map.entry(b_idx).or_default().push(BoardNewsItem {
+                    public_id: art.public_id.clone(),
+                    published_at: art.published_at,
+                    published_at_shanghai: pub_sh.clone(),
+                    session_phase: phase.into(),
+                    level: level_norm.into(),
+                    primary_topic: art.primary_topic.clone(),
+                    matched_keyword: kw,
+                    title: title_trim.clone(),
+                    content_excerpt: content_trim.clone(),
+                    mentioned_stocks: sec_hits.clone(),
+                });
+            }
+        }
+    }
+
+    // 4. Score & build complete linkage snapshots for every board in both tracks.
+    let build_board_snaps = |b_index: &BoardKeywordIndex,
+                             news_map: &HashMap<usize, Vec<BoardNewsItem>>,
+                             bench_ret: Option<f64>|
+     -> Vec<BoardLinkageSnapshot> {
+        let mut out = Vec::with_capacity(b_index.boards.len());
+        for (b_idx, b) in b_index.boards.iter().enumerate() {
+            let mut active_mems: Vec<(&ConceptMemberInfo, &StockSnapshot)> = Vec::new();
+            let mut sum_ret = 0.0;
+            let mut cnt_ret = 0usize;
+            let mut sum_3d = 0.0;
+            let mut cnt_3d = 0usize;
+            let mut sum_5d = 0.0;
+            let mut cnt_5d = 0usize;
+            let mut up_n = 0usize;
+            let mut lu_n = 0usize;
+            let mut s5_n = 0usize;
+            let mut amt_sum = 0.0;
+
+            for m in &b.members {
+                let Some(st) = stock_snaps.get(&m.code) else {
+                    continue;
+                };
+                amt_sum += st.amount_cny;
+                if let Some(r) = st.daily_ret {
+                    sum_ret += r;
+                    cnt_ret += 1;
+                    if r > 0.0001 {
+                        up_n += 1;
+                    }
+                    if r >= 0.05 {
+                        s5_n += 1;
+                    }
+                }
+                if st.is_limit_up {
+                    lu_n += 1;
+                }
+                if let Some(r3) = st.ret_3d {
+                    sum_3d += r3;
+                    cnt_3d += 1;
+                }
+                if let Some(r5) = st.ret_5d {
+                    sum_5d += r5;
+                    cnt_5d += 1;
+                }
+                active_mems.push((m, st));
+            }
+            if active_mems.len() < 3 {
+                continue;
+            }
+
+            // Use official index return & amount ratio if available (SW 31 industries), else constituent mean.
+            let mut board_ret = if cnt_ret > 0 {
+                Some(sum_ret / (cnt_ret as f64))
+            } else {
+                None
+            };
+            let mut pre_ret_3d = if cnt_3d > 0 {
+                Some(sum_3d / (cnt_3d as f64))
+            } else {
+                None
+            };
+            let mut pre_ret_5d = if cnt_5d > 0 {
+                Some(sum_5d / (cnt_5d as f64))
+            } else {
+                None
+            };
+            let mut board_amt_ratio = None;
+
+            if let Some(idx_code) = b.official_index_code.as_deref()
+                && let Some(imap) = index_bars.get(idx_code)
+                && let Some(cur) = imap.get(&market_session_date)
+                && let Some(c1) = cur.valid_close()
+            {
+                if t0_pos > 0
+                    && let Some(c0) = imap
+                        .get(&open_days[t0_pos - 1])
+                        .and_then(|p| p.valid_close())
+                {
+                    board_ret = Some((c1 / c0) - 1.0);
+                }
+                if t0_pos >= 3
+                    && let Some(c3) = imap
+                        .get(&open_days[t0_pos - 3])
+                        .and_then(|p| p.valid_close())
+                {
+                    pre_ret_3d = Some((c1 / c3) - 1.0);
+                }
+                if t0_pos >= 5
+                    && let Some(c5) = imap
+                        .get(&open_days[t0_pos - 5])
+                        .and_then(|p| p.valid_close())
+                {
+                    pre_ret_5d = Some((c1 / c5) - 1.0);
+                }
+                let start = t0_pos.saturating_sub(20);
+                let hist: Vec<f64> = open_days[start..t0_pos]
+                    .iter()
+                    .filter_map(|d| {
+                        imap.get(d)
+                            .map(|x| x.amount)
+                            .filter(|&a| a.is_finite() && a > 0.0)
+                    })
+                    .collect();
+                if hist.len() >= 10
+                    && cur.amount.is_finite()
+                    && cur.amount > 0.0
+                    && let Some(med) = finite_median(&hist)
+                    && med > 0.0
+                {
+                    board_amt_ratio = Some(cur.amount / med);
+                }
+            } else {
+                // Compute 20d constituent total amount ratio for CLS concepts.
+                let start = t0_pos.saturating_sub(20);
+                let mut hist_totals = Vec::with_capacity(20);
+                for &d in &open_days[start..t0_pos] {
+                    let mut day_sum = 0.0;
+                    for m in &b.members {
+                        if let Some(bar) = bars_by_sec.get(&m.code).and_then(|mp| mp.get(&d))
+                            && bar.is_traded()
+                            && bar.amount.is_finite()
+                            && bar.amount > 0.0
+                        {
+                            day_sum += bar.amount;
+                        }
+                    }
+                    if day_sum > 0.0 {
+                        hist_totals.push(day_sum);
+                    }
+                }
+                if hist_totals.len() >= 10
+                    && amt_sum > 0.0
+                    && let Some(med) = finite_median(&hist_totals)
+                    && med > 0.0
+                {
+                    board_amt_ratio = Some(amt_sum / med);
+                }
+            }
+
+            let excess_ret = board_ret.zip(bench_ret).map(|(r, bm)| r - bm);
+            let up_ratio = if cnt_ret > 0 {
+                Some((up_n as f64) / (cnt_ret as f64))
+            } else {
+                None
+            };
+
+            let mut news_list = news_map.get(&b_idx).cloned().unwrap_or_default();
+            let daytime_news_count = news_list
+                .iter()
+                .filter(|n| n.session_phase == "daytime_catalyst")
+                .count();
+            let daytime_b_count = news_list
+                .iter()
+                .filter(|n| n.session_phase == "daytime_catalyst" && n.level == "B")
+                .count();
+            let evening_news_count = news_list
+                .iter()
+                .filter(|n| n.session_phase == "evening_after_close")
+                .count();
+            let evening_b_count = news_list
+                .iter()
+                .filter(|n| n.session_phase == "evening_after_close" && n.level == "B")
+                .count();
+
+            // Sort latest news: evening first, then B-level first, then latest published_at.
+            news_list.sort_by(|a, b| {
+                let pa = usize::from(a.session_phase != "evening_after_close");
+                let pb = usize::from(b.session_phase != "evening_after_close");
+                let la = usize::from(a.level != "B");
+                let lb = usize::from(b.level != "B");
+                pa.cmp(&pb)
+                    .then_with(|| la.cmp(&lb))
+                    .then_with(|| b.published_at.cmp(&a.published_at))
+            });
+            news_list.truncate(10);
+
+            // Rank stocks inside this board by daily_ret descending.
+            active_mems.sort_by(|a, b| {
+                b.1.daily_ret
+                    .unwrap_or(-99.0)
+                    .total_cmp(&a.1.daily_ret.unwrap_or(-99.0))
+                    .then_with(|| b.1.amount_cny.total_cmp(&a.1.amount_cny))
+            });
+            let to_rank_row =
+                |rank: usize, m: &ConceptMemberInfo, st: &StockSnapshot| BoardStockRankRow {
+                    rank,
+                    security_id: st.code.clone(),
+                    security_name: st.name.clone(),
+                    is_core: m.is_core,
+                    close: st.close,
+                    daily_ret: round_opt(st.daily_ret),
+                    excess_ret: round_opt(st.excess_ret),
+                    ret_3d: round_opt(st.ret_3d),
+                    ret_5d: round_opt(st.ret_5d),
+                    amount_billion_cny: round6(st.amount_cny / 1e8),
+                    amount_ratio_20d: round_opt(st.amount_ratio_20d),
+                    is_limit_up_approx: st.is_limit_up,
+                    news_mentioned_today: mentioned_stocks_today.contains(&st.code),
+                    assoc_desc: m.assoc_desc.clone(),
+                };
+            let top_stocks: Vec<BoardStockRankRow> = active_mems
+                .iter()
+                .take(15)
+                .enumerate()
+                .map(|(i, (m, st))| to_rank_row(i + 1, m, st))
+                .collect();
+            let weak_stocks: Vec<BoardStockRankRow> = if active_mems.len() > 15 {
+                let total_m = active_mems.len();
+                active_mems
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .enumerate()
+                    .map(|(i, (m, st))| to_rank_row(total_m - i, m, st))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let bret = board_ret.unwrap_or(0.0);
+            let ex = excess_ret.unwrap_or(0.0);
+            let linkage_type = if bret >= 0.015 && daytime_news_count > 0 {
+                "news_and_price_resonance"
+            } else if bret >= 0.015 && daytime_news_count == 0 {
+                "pure_capital_surge"
+            } else if daytime_b_count > 0 && ex <= 0.003 {
+                "news_without_price_lift"
+            } else if evening_b_count > 0 || evening_news_count >= 2 {
+                "evening_fermenting"
+            } else if bret <= -0.015 {
+                "fading_pullback"
+            } else {
+                "neutral"
+            };
+
+            out.push(BoardLinkageSnapshot {
+                rank: 0,
+                track: b.track,
+                board_code: b.board_code.clone(),
+                board_name: b.board_name.clone(),
+                linkage_type: linkage_type.into(),
+                traded_members: active_mems.len(),
+                up_count: up_n,
+                up_ratio: round_opt(up_ratio),
+                limit_up_count: lu_n,
+                strong_5pct_count: s5_n,
+                board_ret: round_opt(board_ret),
+                excess_ret: round_opt(excess_ret),
+                pre_ret_3d: round_opt(pre_ret_3d),
+                pre_ret_5d: round_opt(pre_ret_5d),
+                board_amount_billion_cny: round6(amt_sum / 1e8),
+                board_amount_ratio_20d: round_opt(board_amt_ratio),
+                front_run_risk: pre_ret_3d.is_some_and(|v| v >= 0.06),
+                daytime_news_count,
+                daytime_b_count,
+                evening_news_count,
+                evening_b_count,
+                top_stocks,
+                weak_stocks,
+                latest_news: news_list,
+            });
+        }
+        out
+    };
+
+    let mut cls_all = build_board_snaps(&cls_index, &cls_news_map, eq_mean);
+    let mut sw_all = build_board_snaps(&sw_index, &sw_news_map, csi_all_ret);
+
+    // Rank CLS concepts strongest -> weakest
+    cls_all.sort_by(|a, b| {
+        b.board_ret
+            .unwrap_or(-99.0)
+            .total_cmp(&a.board_ret.unwrap_or(-99.0))
+            .then_with(|| b.limit_up_count.cmp(&a.limit_up_count))
+            .then_with(|| a.board_code.cmp(&b.board_code))
+    });
+    let top_strong_concepts: Vec<BoardLinkageSnapshot> = cls_all
+        .iter()
+        .take(25)
+        .enumerate()
+        .map(|(i, b)| {
+            let mut c = b.clone();
+            c.rank = i + 1;
+            c
+        })
+        .collect();
+    let top_weak_concepts: Vec<BoardLinkageSnapshot> = cls_all
+        .iter()
+        .rev()
+        .take(12)
+        .enumerate()
+        .map(|(i, b)| {
+            let mut c = b.clone();
+            c.rank = i + 1;
+            c
+        })
+        .collect();
+
+    // Rank evening buzz concepts (15:00..as_of news heat)
+    let mut evening_candidates: Vec<BoardLinkageSnapshot> = cls_all
+        .iter()
+        .filter(|b| b.evening_news_count > 0)
+        .cloned()
+        .collect();
+    evening_candidates.sort_by(|a, b| {
+        b.evening_b_count
+            .cmp(&a.evening_b_count)
+            .then_with(|| b.evening_news_count.cmp(&a.evening_news_count))
+            .then_with(|| {
+                b.board_ret
+                    .unwrap_or(-99.0)
+                    .total_cmp(&a.board_ret.unwrap_or(-99.0))
+            })
+    });
+    let evening_buzz_concepts: Vec<BoardLinkageSnapshot> = evening_candidates
+        .into_iter()
+        .take(15)
+        .enumerate()
+        .map(|(i, mut b)| {
+            b.rank = i + 1;
+            b
+        })
+        .collect();
+
+    // Rank all 31 Shenwan official industries strongest -> weakest
+    sw_all.sort_by(|a, b| {
+        b.board_ret
+            .unwrap_or(-99.0)
+            .total_cmp(&a.board_ret.unwrap_or(-99.0))
+            .then_with(|| a.board_code.cmp(&b.board_code))
+    });
+    let all_sw_industries: Vec<BoardLinkageSnapshot> = sw_all
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut b)| {
+            b.rank = i + 1;
+            b
+        })
+        .collect();
+
+    // Build 4-quadrant linkage summary pills from CLS concepts
+    let to_pill = |b: &BoardLinkageSnapshot| -> QuadrantBoardPill {
+        let top_stock_summary = b
+            .top_stocks
+            .iter()
+            .take(3)
+            .map(|s| {
+                let r = s
+                    .daily_ret
+                    .map(|v| format!("{:+.1}%", v * 100.0))
+                    .unwrap_or_else(|| "-".into());
+                format!("{}{}", s.security_name, r)
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let headline_excerpt = b
+            .latest_news
+            .first()
+            .map(|n| n.title.clone())
+            .unwrap_or_else(|| "当日无直接匹配新闻".into());
+        QuadrantBoardPill {
+            track: b.track,
+            board_code: b.board_code.clone(),
+            board_name: b.board_name.clone(),
+            board_ret: b.board_ret,
+            excess_ret: b.excess_ret,
+            pre_ret_3d: b.pre_ret_3d,
+            limit_up_count: b.limit_up_count,
+            daytime_news_count: b.daytime_news_count,
+            evening_news_count: b.evening_news_count,
+            evening_b_count: b.evening_b_count,
+            front_run_risk: b.front_run_risk,
+            top_stock_summary,
+            headline_excerpt,
+        }
+    };
+
+    let resonance_leaders: Vec<QuadrantBoardPill> = cls_all
+        .iter()
+        .filter(|b| b.board_ret.is_some_and(|r| r >= 0.015) && b.daytime_news_count > 0)
+        .take(8)
+        .map(to_pill)
+        .collect();
+    let pure_capital_movers: Vec<QuadrantBoardPill> = cls_all
+        .iter()
+        .filter(|b| b.board_ret.is_some_and(|r| r >= 0.015) && b.daytime_news_count == 0)
+        .take(8)
+        .map(to_pill)
+        .collect();
+    let mut silent_cands: Vec<&BoardLinkageSnapshot> = cls_all
+        .iter()
+        .filter(|b| b.daytime_b_count > 0 && b.excess_ret.is_some_and(|e| e <= 0.003))
+        .collect();
+    silent_cands.sort_by(|a, b| {
+        b.daytime_b_count.cmp(&a.daytime_b_count).then_with(|| {
+            a.excess_ret
+                .unwrap_or(0.0)
+                .total_cmp(&b.excess_ret.unwrap_or(0.0))
+        })
+    });
+    let news_silent_or_fade: Vec<QuadrantBoardPill> =
+        silent_cands.into_iter().take(8).map(to_pill).collect();
+    let evening_watch: Vec<QuadrantBoardPill> =
+        evening_buzz_concepts.iter().take(8).map(to_pill).collect();
+
+    let quadrants = LinkageQuadrants {
+        resonance_leaders,
+        pure_capital_movers,
+        news_silent_or_fade,
+        evening_watch,
+    };
+
+    // Synthesize crisp executive summary bullets
+    let pct = |v: Option<f64>| match v {
+        Some(x) => format!("{:+.2}%", x * 100.0),
+        None => "N/A".into(),
+    };
+    let mut summary_bullets = vec![format!(
+        "全市场脉搏（行情日 {}，复盘截止 {}）：上涨 {} / 下跌 {} / 平 {}，近似涨停 {} 家、跌停 {} 家，全A等权均值 {}（中位数 {}），全市场成交额 {:.0} 亿元。",
+        market_session_date,
+        as_of_shanghai,
+        market_pulse.up_count,
+        market_pulse.down_count,
+        market_pulse.flat_count,
+        market_pulse.limit_up_approx_count,
+        market_pulse.limit_down_approx_count,
+        pct(market_pulse.equal_weight_mean_ret),
+        pct(market_pulse.median_ret),
+        market_pulse.total_amount_billion_cny,
+    )];
+    if !top_strong_concepts.is_empty() {
+        let top5: Vec<String> = top_strong_concepts
+            .iter()
+            .take(5)
+            .map(|b| {
+                format!(
+                    "{}（{}，涨停{}家，新闻{}条）",
+                    b.board_name,
+                    pct(b.board_ret),
+                    b.limit_up_count,
+                    b.daytime_news_count + b.evening_news_count
+                )
+            })
+            .collect();
+        summary_bullets.push(format!("今日最强概念 Top5：{}。", top5.join("；")));
+    }
+    if !all_sw_industries.is_empty() {
+        let sw5: Vec<String> = all_sw_industries
+            .iter()
+            .take(5)
+            .map(|b| format!("{}（{}）", b.board_name, pct(b.board_ret)))
+            .collect();
+        summary_bullets.push(format!("申万一级行业 Top5：{}。", sw5.join("；")));
+    }
+    if !evening_buzz_concepts.is_empty() {
+        let ev5: Vec<String> = evening_buzz_concepts
+            .iter()
+            .take(5)
+            .map(|b| {
+                let warn = if b.front_run_risk {
+                    "[已抢跑警戒]"
+                } else {
+                    ""
+                };
+                format!(
+                    "{}{}（晚间{}条/{}B，近3日{}）",
+                    b.board_name,
+                    warn,
+                    b.evening_news_count,
+                    b.evening_b_count,
+                    pct(b.pre_ret_3d)
+                )
+            })
+            .collect();
+        summary_bullets.push(format!(
+            "盘后 15:00 至 {} 晚间最新发酵板块：{}。",
+            as_of_sh.format("%H:%M"),
+            ev5.join("；")
+        ));
+    }
+
+    let mut brief = DailyLinkageBrief {
+        version: DAILY_BRIEF_VERSION.into(),
+        report_date,
+        market_session_date,
+        is_trading_day,
+        as_of,
+        as_of_shanghai,
+        total_news_scanned,
+        daytime_news_total,
+        evening_news_total,
+        market_pulse,
+        quadrants,
+        top_strong_concepts,
+        top_weak_concepts,
+        all_sw_industries,
+        evening_buzz_concepts,
+        summary_bullets,
+        disclosures: vec![
+            "exploratory_post_close_linkage: 每日盘后联动复盘仅用于客观研究，不构成投资建议。".into(),
+            "2025_empirical_reminder: 根据2025全年样本外实证，板块前3日已大涨>=6%后见消息追高的一日游套人率显著升高，且龙头次日溢价在T+2~T+5普遍回吐。".into(),
+            "concept_snapshot: 财联社概念成分基于公开概念快照，申万31行业使用官方历史指数对照。".into(),
+        ],
+        content_hash: String::new(),
+    };
+    brief.content_hash = compute_brief_hash(&brief)?;
+    Ok(brief)
+}
+
+pub fn compute_brief_hash(brief: &DailyLinkageBrief) -> Result<String> {
+    let mut copy = brief.clone();
+    copy.content_hash.clear();
+    content_hash(&copy)
+}
+
+/// Render a clean, self-contained Chinese Markdown evening report suitable for archiving or messaging.
+pub fn render_daily_brief_markdown(b: &DailyLinkageBrief) -> String {
+    let pct = |v: Option<f64>| match v {
+        Some(x) => format!("{:+.2}%", x * 100.0),
+        None => "-".into(),
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# DX v2 每日盘后个股·板块·消息联动复盘（{}）\n\n",
+        b.report_date
+    ));
+    out.push_str(&format!(
+        "- **行情交易日**：`{}`（{}）\n- **复盘截止时点（上海）**：`{}`\n- **扫描终稿新闻**：{} 条（当日盘中催化 {} 条 / 盘后晚间发酵 {} 条）\n\n",
+        b.market_session_date,
+        if b.is_trading_day { "正常交易日" } else { "休市日·沿用最近交易日行情" },
+        b.as_of_shanghai,
+        b.total_news_scanned,
+        b.daytime_news_total,
+        b.evening_news_total
+    ));
+
+    out.push_str("## 一、核心摘要\n\n");
+    for line in &b.summary_bullets {
+        out.push_str(&format!("- {line}\n"));
+    }
+
+    if !b.market_pulse.major_indices.is_empty() {
+        out.push_str("\n### 主要宽基指数\n\n| 指数 | 收盘 | 涨跌幅 | 成交额(亿元) |\n| --- | ---: | ---: | ---: |\n");
+        for idx in &b.market_pulse.major_indices {
+            out.push_str(&format!(
+                "| {} ({}) | {:.2} | {} | {} |\n",
+                idx.name,
+                idx.code,
+                idx.close,
+                pct(idx.daily_ret),
+                idx.amount_billion_cny
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "-".into())
+            ));
+        }
+    }
+
+    out.push_str("\n## 二、今日最强概念板块排名（Top 15）与板块内领涨股\n\n");
+    out.push_str("| 排名 | 概念板块 | 当日涨跌 | 超额 | 上涨家数 | 涨停 | 近3日 | 盘中/晚间新闻 | 领涨前3股 |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
+    for c in b.top_strong_concepts.iter().take(15) {
+        let leaders = c
+            .top_stocks
+            .iter()
+            .take(3)
+            .map(|s| format!("{}({})", s.security_name, pct(s.daily_ret)))
+            .collect::<Vec<_>>()
+            .join("、");
+        let warn = if c.front_run_risk { " ⚠抢跑" } else { "" };
+        out.push_str(&format!(
+            "| {} | {}{} | {} | {} | {}/{} | {} | {} | {}/{} | {} |\n",
+            c.rank,
+            c.board_name,
+            warn,
+            pct(c.board_ret),
+            pct(c.excess_ret),
+            c.up_count,
+            c.traded_members,
+            c.limit_up_count,
+            pct(c.pre_ret_3d),
+            c.daytime_news_count,
+            c.evening_news_count,
+            leaders
+        ));
+    }
+
+    out.push_str("\n## 三、前 5 强概念详细联动（板块内 Top 8 个股 + 最新相关消息）\n");
+    for c in b.top_strong_concepts.iter().take(5) {
+        out.push_str(&format!(
+            "\n### #{}. {}（今日 {}，超额 {}，近3日 {}，涨停 {} 家）\n\n",
+            c.rank,
+            c.board_name,
+            pct(c.board_ret),
+            pct(c.excess_ret),
+            pct(c.pre_ret_3d),
+            c.limit_up_count
+        ));
+        out.push_str("| 排名 | 股票 | 核心 | 收盘 | 今日涨跌 | 近3日 | 成交额(亿) | 量比 |\n| ---: | --- | :---: | ---: | ---: | ---: | ---: | ---: |\n");
+        for s in c.top_stocks.iter().take(8) {
+            out.push_str(&format!(
+                "| {} | {} ({}) | {} | {:.2} | {} | {} | {:.2} | {} |\n",
+                s.rank,
+                s.security_name,
+                s.security_id,
+                if s.is_core { "★" } else { "" },
+                s.close,
+                pct(s.daily_ret),
+                pct(s.ret_3d),
+                s.amount_billion_cny,
+                s.amount_ratio_20d
+                    .map(|v| format!("{v:.2}x"))
+                    .unwrap_or_else(|| "-".into())
+            ));
+        }
+        if c.latest_news.is_empty() {
+            out.push_str("\n- *当日无直接关键词匹配的新闻电报（偏向纯资金轮动/暗线异动）*\n");
+        } else {
+            out.push_str("\n**相关最新消息**：\n");
+            for n in c.latest_news.iter().take(4) {
+                let ph = if n.session_phase == "evening_after_close" {
+                    "晚间"
+                } else {
+                    "盘中"
+                };
+                out.push_str(&format!(
+                    "- `[{}|{}级|{}]` {}\n",
+                    ph, n.level, n.published_at_shanghai, n.title
+                ));
+            }
+        }
+    }
+
+    out.push_str("\n## 四、申万 31 官方一级行业排名（Top 10）\n\n");
+    out.push_str("| 排名 | 申万行业 | 指数涨跌 | 相对中证全指 | 上涨比 | 涨停 | 盘中/晚间新闻 | 领涨前2股 |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |\n");
+    for sw in b.all_sw_industries.iter().take(10) {
+        let leaders = sw
+            .top_stocks
+            .iter()
+            .take(2)
+            .map(|s| format!("{}({})", s.security_name, pct(s.daily_ret)))
+            .collect::<Vec<_>>()
+            .join("、");
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {}/{} | {} |\n",
+            sw.rank,
+            sw.board_name,
+            pct(sw.board_ret),
+            pct(sw.excess_ret),
+            sw.up_ratio
+                .map(|v| format!("{:.0}%", v * 100.0))
+                .unwrap_or_else(|| "-".into()),
+            sw.limit_up_count,
+            sw.daytime_news_count,
+            sw.evening_news_count,
+            leaders
+        ));
+    }
+
+    if !b.evening_buzz_concepts.is_empty() {
+        out.push_str("\n## 五、盘后 15:00 至 21:00 晚间最新发酵板块（次日观察线索）\n\n");
+        for ev in b.evening_buzz_concepts.iter().take(8) {
+            let warn = if ev.front_run_risk {
+                " **[⚠ 近3日已涨>=6%，谨防提前抢跑兑现]**"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "- **{}**{}（晚间 {} 条 / {}B，今日盘面 {}，近3日 {}）：{}\n",
+                ev.board_name,
+                warn,
+                ev.evening_news_count,
+                ev.evening_b_count,
+                pct(ev.board_ret),
+                pct(ev.pre_ret_3d),
+                ev.latest_news
+                    .first()
+                    .map(|n| n.title.as_str())
+                    .unwrap_or("-")
+            ));
+        }
+    }
+
+    out.push_str("\n---\n*风险提示：本复盘为严格时点盘后探索性数据分析，不构成任何投资建议。*\n");
+    out
+}
+
+/// Pure deterministic next trigger calculation for daily `hour:minute` Asia/Shanghai schedule.
+pub fn next_shanghai_trigger(now_utc: DateTime<Utc>, hour: u32, minute: u32) -> DateTime<Utc> {
+    let sh_now = now_utc.with_timezone(&chrono_tz::Asia::Shanghai);
+    let target_time = NaiveTime::from_hms_opt(hour, minute, 0).expect("valid schedule time");
+    let today_target = chrono_tz::Asia::Shanghai
+        .from_local_datetime(&sh_now.date_naive().and_time(target_time))
+        .single()
+        .expect("shanghai")
+        .with_timezone(&Utc);
+    if now_utc < today_target {
+        today_target
+    } else {
+        let tomorrow = sh_now.date_naive().succ_opt().expect("next date");
+        chrono_tz::Asia::Shanghai
+            .from_local_datetime(&tomorrow.and_time(target_time))
+            .single()
+            .expect("shanghai")
+            .with_timezone(&Utc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Datelike;
+
+    fn sample_days() -> Vec<NaiveDate> {
+        let mut out = Vec::new();
+        let mut d = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        while out.len() < 26 {
+            if d.weekday() != chrono::Weekday::Sat && d.weekday() != chrono::Weekday::Sun {
+                out.push(d);
+            }
+            d = d.succ_opt().unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn daily_brief_separates_daytime_and_evening_news_and_ranks_boards_and_stocks() {
+        let days = sample_days();
+        let today = *days.last().unwrap();
+        let secs = vec![
+            SecurityMeta {
+                code: "300001.SZ".into(),
+                name: "算力核心".into(),
+                exchange: "SZ".into(),
+                industry: "通信".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2015, 1, 1).unwrap()),
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "300002.SZ".into(),
+                name: "光模块二号".into(),
+                exchange: "SZ".into(),
+                industry: "通信".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2015, 1, 1).unwrap()),
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "300003.SZ".into(),
+                name: "光器件三号".into(),
+                exchange: "SZ".into(),
+                industry: "通信".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2015, 1, 1).unwrap()),
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "600000.SH".into(),
+                name: "基准大行".into(),
+                exchange: "SH".into(),
+                industry: "银行".into(),
+                status: "在市".into(),
+                list_date: Some(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap()),
+                delist_date: None,
+            },
+        ];
+
+        let mut bars = HashMap::new();
+        for (si, m) in secs.iter().enumerate() {
+            let mut mp = HashMap::new();
+            let mut px = 10.0;
+            for (di, &d) in days.iter().enumerate() {
+                let r = if di == days.len() - 1 {
+                    match si {
+                        0 => 0.199,
+                        1 => 0.08,
+                        2 => 0.03,
+                        _ => -0.01,
+                    }
+                } else {
+                    0.002
+                };
+                let open = px;
+                px *= 1.0 + r;
+                mp.insert(
+                    d,
+                    CompactDailyBar {
+                        open,
+                        high: px * 1.01,
+                        low: open * 0.99,
+                        close: px,
+                        adj_factor: 1.0,
+                        volume: 1_000_000,
+                        amount: 500_000_000.0,
+                        turnover: Some(3.0),
+                    },
+                );
+            }
+            bars.insert(m.code.clone(), mp);
+        }
+
+        let boards = vec![ConceptBoardDef {
+            board_code: "cls_cpo".into(),
+            board_name: "CPO".into(),
+            track: SectorTrack::ClsConcept,
+            official_index_code: None,
+            members: secs[..3]
+                .iter()
+                .enumerate()
+                .map(|(i, m)| ConceptMemberInfo {
+                    code: m.code.clone(),
+                    name: m.name.clone(),
+                    is_core: i == 0,
+                    weight: 3,
+                    assoc_desc: "高速光模块".into(),
+                })
+                .collect(),
+        }];
+
+        let mk_sh = |d: NaiveDate, h: u32, m: u32| {
+            chrono_tz::Asia::Shanghai
+                .from_local_datetime(&d.and_hms_opt(h, m, 0).unwrap())
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let as_of = mk_sh(today, 21, 0);
+        let articles = vec![
+            EnrichedNewsArticle {
+                public_id: "day-1".into(),
+                source: "cls".into(),
+                published_at: mk_sh(today, 10, 15),
+                title: "海外光模块需求超预期，CPO产业链放量".into(),
+                content: "800G光模块订单爆发".into(),
+                level: "B".into(),
+                primary_topic: "行业动态".into(),
+            },
+            EnrichedNewsArticle {
+                public_id: "eve-1".into(),
+                source: "cls".into(),
+                published_at: mk_sh(today, 19, 30),
+                title: "晚间重磅：1.6T光模块通过客户验证".into(),
+                content: "CPO厂商公布最新进展".into(),
+                level: "B".into(),
+                primary_topic: "行业动态".into(),
+            },
+            EnrichedNewsArticle {
+                public_id: "future-1".into(),
+                source: "cls".into(),
+                published_at: mk_sh(today, 22, 0), // AFTER as_of 21:00 -> MUST be ignored!
+                title: "未来新闻不应进入21点复盘".into(),
+                content: "CPO未来消息".into(),
+                level: "B".into(),
+                primary_topic: "行业动态".into(),
+            },
+        ];
+
+        let brief = build_daily_linkage_brief(
+            today,
+            today,
+            as_of,
+            &days,
+            secs,
+            &bars,
+            &HashMap::new(),
+            boards,
+            &articles,
+        )
+        .unwrap();
+
+        assert_eq!(brief.total_news_scanned, 2); // future 22:00 excluded!
+        assert_eq!(brief.daytime_news_total, 1);
+        assert_eq!(brief.evening_news_total, 1);
+        assert_eq!(brief.top_strong_concepts.len(), 1);
+        let cpo = &brief.top_strong_concepts[0];
+        assert_eq!(cpo.board_name, "CPO");
+        assert_eq!(cpo.daytime_news_count, 1);
+        assert_eq!(cpo.evening_news_count, 1);
+        assert_eq!(cpo.top_stocks[0].security_id, "300001.SZ");
+        assert!(cpo.top_stocks[0].is_limit_up_approx);
+        assert_eq!(cpo.linkage_type, "news_and_price_resonance");
+
+        let md = render_daily_brief_markdown(&brief);
+        assert!(md.contains("CPO"));
+        assert!(md.contains("算力核心"));
+        assert!(md.contains("晚间重磅"));
+        assert!(!md.contains("未来新闻"));
+    }
+
+    #[test]
+    fn next_shanghai_trigger_schedules_21_00_correctly() {
+        let mk_sh = |y: i32, mo: u32, d: u32, h: u32, m: u32| {
+            chrono_tz::Asia::Shanghai
+                .from_local_datetime(
+                    &NaiveDate::from_ymd_opt(y, mo, d)
+                        .unwrap()
+                        .and_hms_opt(h, m, 0)
+                        .unwrap(),
+                )
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        // At 12:00 -> same day 21:00
+        let t1 = next_shanghai_trigger(mk_sh(2026, 12, 8, 12, 0), 21, 0);
+        assert_eq!(t1, mk_sh(2026, 12, 8, 21, 0));
+        // At 21:05 -> next day 21:00
+        let t2 = next_shanghai_trigger(mk_sh(2026, 12, 8, 21, 5), 21, 0);
+        assert_eq!(t2, mk_sh(2026, 12, 9, 21, 0));
+    }
+}

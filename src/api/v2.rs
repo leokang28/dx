@@ -3,6 +3,7 @@ use super::error::{ApiError, json_rejection};
 use crate::{
     application::{m4_research::M4Repository, m5_pipeline::M5Repository},
     domain::{
+        daily_brief::render_daily_brief_markdown,
         error::DomainError,
         m4_execution::SimulationRequest,
         m4_validation::{ExperimentRunRequest, render_markdown_report},
@@ -516,6 +517,39 @@ async fn sector_study_event_detail(
     Ok(Json(serde_json::to_value(detail).unwrap()))
 }
 
+#[derive(Deserialize)]
+struct DailyBriefQuery {
+    date: Option<NaiveDate>,
+}
+
+async fn list_daily_briefs(
+    State(store): State<PgStore>,
+    q: Result<Query<LimitQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let items = store.list_daily_briefs(q.limit.unwrap_or(60)).await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn get_daily_brief(
+    State(store): State<PgStore>,
+    q: Result<Query<DailyBriefQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let brief = store.get_daily_brief(q.date).await?;
+    Ok(Json(serde_json::to_value(brief).unwrap()))
+}
+
+async fn get_daily_brief_markdown(
+    State(store): State<PgStore>,
+    q: Result<Query<DailyBriefQuery>, QueryRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let q = query_ok(q)?;
+    let brief = store.get_daily_brief(q.date).await?;
+    let md = render_daily_brief_markdown(&brief);
+    Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], md))
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
@@ -568,5 +602,11 @@ pub(super) fn routes() -> Router<PgStore> {
         .route(
             "/api/v2/sector-study/events/{event_key}",
             get(sector_study_event_detail),
+        )
+        .route("/api/v2/daily-brief/list", get(list_daily_briefs))
+        .route("/api/v2/daily-brief/latest", get(get_daily_brief))
+        .route(
+            "/api/v2/daily-brief/markdown",
+            get(get_daily_brief_markdown),
         )
 }

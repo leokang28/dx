@@ -1,4 +1,5 @@
 //! Pure contracts and policy. No I/O, environment access, or system clock.
+pub mod daily_brief;
 pub mod daily_report;
 pub mod direct_inputs;
 pub mod episode_contract;

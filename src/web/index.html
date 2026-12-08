@@ -37,7 +37,8 @@
   </section>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="sector-study">板块/概念催化与选股对照</button>
+    <button class="tab active" data-tab="daily-brief">每日 21:00 联动复盘</button>
+    <button class="tab" data-tab="sector-study">2025 板块/概念催化对照</button>
     <button class="tab" data-tab="event-study">个股直连新闻×K线</button>
     <button class="tab" data-tab="overview">盘后市场总览</button>
     <button class="tab" data-tab="themes">题材详情与时间轴</button>
@@ -48,8 +49,85 @@
   </nav>
 
   <main class="container">
-    <!-- Hero Tab: Two-Stage Sector/Concept Catalysis & 6-Tier Stock Screening -->
-    <section id="tab-sector-study" class="panel active">
+    <!-- Hero Tab: Daily 21:00 Post-Close Stock-Sector-News Linkage Brief -->
+    <section id="tab-daily-brief" class="panel active">
+      <div class="panel-header">
+        <h2>每日 21:00 盘后个股 · 板块 · 消息联动复盘</h2>
+        <div class="inline-actions">
+          <label class="muted">复盘日期
+            <select id="dailyBriefDateSelect"></select>
+          </label>
+          <button id="reloadDailyBriefBtn" class="btn btn-primary">刷新</button>
+          <button id="toggleBriefMdBtn" class="btn">查看 Markdown 简报</button>
+        </div>
+      </div>
+
+      <div id="briefKpiGrid" class="kpi-grid"></div>
+      <div id="briefIndicesBar" class="mini-metrics" style="margin-bottom:1rem"></div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>今日核心联动摘要</h3>
+          <span id="briefMetaPill" class="meta-pill">等待加载...</span>
+        </div>
+        <ul id="briefBulletsList" class="findings-list"></ul>
+        <pre id="briefMdBox" class="code-box hidden" style="margin-top:0.75rem"></pre>
+      </div>
+
+      <div class="split-grid" style="margin-bottom:1rem">
+        <div class="card">
+          <h3>🔥 消息 + 盘面共振领涨</h3>
+          <div id="quadResonance" class="feed"></div>
+        </div>
+        <div class="card">
+          <h3>🌙 盘后 15:00–21:00 晚间最新发酵（次日线索）</h3>
+          <div id="quadEvening" class="feed"></div>
+        </div>
+        <div class="card">
+          <h3>📈 无明确新闻的纯资金异动领涨</h3>
+          <div id="quadPureCap" class="feed"></div>
+        </div>
+        <div class="card">
+          <h3>🧊 有重磅 B 级消息但盘面哑火/反跌</h3>
+          <div id="quadSilent" class="feed"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h3>今日板块排名 × 板块内个股排名 × 板块最新消息</h3>
+          <div class="inline-actions" id="briefBoardListBtns">
+            <button class="btn btn-sm active-dim" data-list="top_strong_concepts">最强概念 Top 25</button>
+            <button class="btn btn-sm" data-list="evening_buzz_concepts">晚间发酵概念 Top 15</button>
+            <button class="btn btn-sm" data-list="all_sw_industries">申万 31 行业全榜</button>
+            <button class="btn btn-sm" data-list="top_weak_concepts">领跌/退潮概念 Top 12</button>
+          </div>
+        </div>
+        <div class="case-explorer-grid">
+          <div class="table-wrap">
+            <table id="briefBoardsTable">
+              <thead>
+                <tr>
+                  <th>排名</th>
+                  <th>板块名称</th>
+                  <th>涨跌幅 (超额)</th>
+                  <th>上涨/涨停</th>
+                  <th>近3日</th>
+                  <th>盘中/晚间消息</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="briefBoardDetailPane" class="case-detail-pane">
+            <p class="muted">点击左侧任意板块或上方四象限板块卡片，即可查看<strong>板块内个股完整排名</strong>与<strong>相关盘中/晚间最新消息</strong>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 1: Two-Stage Sector/Concept Catalysis & 6-Tier Stock Screening -->
+    <section id="tab-sector-study" class="panel">
       <div class="panel-header">
         <h2>两段式热点研究：消息 → 板块/概念 K 线 → 板块内 6 梯队选股对照</h2>
         <div class="inline-actions">
