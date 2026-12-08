@@ -1,10 +1,9 @@
-//! PostgreSQL persistence, fast live upstream loader, Markdown export,
+//! PostgreSQL persistence (`dx_v2.daily_brief`), fast live upstream loader, Markdown export,
 //! and 21:00 Asia/Shanghai scheduled daemon for Daily Post-Close Linkage Briefs.
 use super::{
-    facts::PgStore,
     knowledge_gateway::{DEFAULT_NEWS_FEED_URL, NewsFeedClient},
-    security_source::exchange_for_code,
     source_database::{market_options, news_options},
+    store::PgStore,
 };
 use crate::{
     application::error::{AppError, Result},
@@ -14,10 +13,9 @@ use crate::{
             next_shanghai_trigger, render_daily_brief_markdown,
         },
         error::DomainError,
-        event_study::{CompactDailyBar, SecurityMeta},
-        policy::raw_hash,
-        sector_study::{
-            ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle, IndexDailyBar, SectorTrack,
+        market_catalog::{
+            CompactDailyBar, ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle,
+            IndexDailyBar, SectorTrack, SecurityMeta, exchange_for_code,
             official_sw_industry_specs,
         },
     },
@@ -34,8 +32,6 @@ use std::{
 };
 use tokio::sync::watch;
 use uuid::Uuid;
-
-pub const DAILY_BRIEF_SOURCE: &str = "dx.daily_brief";
 
 async fn connect_readonly_fast(options: PgConnectOptions) -> Result<PgPool> {
     Ok(PgPoolOptions::new()
@@ -130,18 +126,115 @@ pub struct MainlineRotationResponse {
     pub boards: Vec<RotationBoardRow>,
 }
 
-#[derive(Deserialize)]
-struct StoredClsBoard {
-    board_code: String,
-    board_name: String,
-    #[serde(default)]
-    is_thematic_concept: Option<bool>,
-    members: Vec<ConceptMemberInfo>,
+/// Build compact multi-day rotation & stock-hit projection stored inline on `daily_brief`
+/// so list, rotation matrix, and stock X-Ray queries never decompress the full `brief_json`.
+pub fn build_rotation_summary(brief: &DailyLinkageBrief) -> serde_json::Value {
+    let items: Vec<serde_json::Value> = brief
+        .top_hot_concepts
+        .iter()
+        .map(|b| {
+            let mut sorted_stocks = b.top_stocks.clone();
+            sorted_stocks.sort_by(|a, c| {
+                c.ret_5d
+                    .unwrap_or(-99.0)
+                    .total_cmp(&a.ret_5d.unwrap_or(-99.0))
+                    .then_with(|| c.amount_billion_cny.total_cmp(&a.amount_billion_cny))
+            });
+            let leaders: Vec<serde_json::Value> = sorted_stocks
+                .into_iter()
+                .take(3)
+                .map(|s| {
+                    serde_json::json!({
+                        "security_id": s.security_id,
+                        "security_name": s.security_name,
+                        "daily_ret": s.daily_ret,
+                        "ret_5d": s.ret_5d,
+                        "amount_billion_cny": s.amount_billion_cny,
+                        "is_limit_up": s.is_limit_up_approx,
+                    })
+                })
+                .collect();
+            let compact_stocks: Vec<serde_json::Value> = b
+                .top_stocks
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "security_id": s.security_id,
+                        "daily_ret": s.daily_ret,
+                        "ret_5d": s.ret_5d,
+                        "amount_billion_cny": s.amount_billion_cny,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "board_code": b.board_code,
+                "board_name": b.board_name,
+                "rank": b.rank,
+                "heat_score": b.heat.as_ref().map(|h| h.composite_score).unwrap_or(0.0),
+                "weighted_excess_ret": b.heat.as_ref().and_then(|h| h.weighted_excess_ret),
+                "board_ret": b.board_ret,
+                "amount_billion_cny": b.board_amount_billion_cny,
+                "amount_ratio_20d": b.board_amount_ratio_20d,
+                "limit_up_count": b.limit_up_count,
+                "news_count": b.daytime_news_count + b.evening_news_count,
+                "top3_ret_5d": b.heat.as_ref().and_then(|h| h.top3_ret_5d),
+                "leaders": leaders,
+                "top_stocks": compact_stocks,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(items)
 }
 
 impl PgStore {
+    /// Persist an immutable sealed `DailyLinkageBrief` revision into `dx_v2.daily_brief`.
+    pub async fn persist_daily_brief(&self, brief: &DailyLinkageBrief) -> Result<()> {
+        let json_val = serde_json::to_value(brief).unwrap();
+        let rotation_summary = build_rotation_summary(brief);
+        let hash_prefix: String = brief.content_hash.chars().take(12).collect();
+        let rev_key = format!("asof-{}-{hash_prefix}", brief.as_of.format("%Y%m%dT%H%M%S"));
+        let top_concept = brief
+            .top_hot_concepts
+            .first()
+            .or_else(|| brief.top_strong_concepts.first())
+            .map(|c| c.board_name.as_str());
+
+        sqlx::query(
+            "INSERT INTO daily_brief(
+                id, report_date, market_session_date, is_trading_day, as_of, as_of_shanghai,
+                revision_key, brief_version, up_count, down_count, limit_up_approx_count,
+                total_amount_billion_cny, equal_weight_mean_ret, top_concept, evening_news_total,
+                rotation_summary, brief_json, content_hash, ingested_at
+             ) VALUES(
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp()
+             )
+             ON CONFLICT (report_date, revision_key, brief_version) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(brief.report_date)
+        .bind(brief.market_session_date)
+        .bind(brief.is_trading_day)
+        .bind(brief.as_of)
+        .bind(&brief.as_of_shanghai)
+        .bind(&rev_key)
+        .bind(DAILY_BRIEF_VERSION)
+        .bind(brief.market_pulse.up_count as i32)
+        .bind(brief.market_pulse.down_count as i32)
+        .bind(brief.market_pulse.limit_up_approx_count as i32)
+        .bind(brief.market_pulse.total_amount_billion_cny)
+        .bind(brief.market_pulse.equal_weight_mean_ret)
+        .bind(top_concept)
+        .bind(brief.evening_news_total as i32)
+        .bind(&rotation_summary)
+        .bind(&json_val)
+        .bind(&brief.content_hash)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Fetch latest ~30 trading days of K-lines + 48h CLS news (strictly read-only),
-    /// compute today's Stock-Sector-News linkage brief, persist into `dx_v2.fact_version`,
+    /// compute today's Stock-Sector-News linkage brief, persist into `dx_v2.daily_brief`,
     /// and optionally export Markdown to `out_dir`.
     pub async fn run_daily_linkage_brief(
         &self,
@@ -165,36 +258,32 @@ impl PgStore {
             now_utc
         };
 
-        // 1. Load CLS concepts stored in `dx_v2.fact_version`.
+        // 1. Load fine-grained CLS concepts stored in `dx_v2.cls_concept_board`.
         let cls_rows = sqlx::query(
-            "SELECT normalized_evidence FROM fact_version
-             WHERE source='cls.public.concept' AND fact_kind='security_relation'
-             ORDER BY logical_fact_id",
+            "SELECT board_code, board_name, members
+             FROM cls_concept_board
+             WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400
+             ORDER BY board_code",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut cls_boards = Vec::with_capacity(cls_rows.len());
         for row in cls_rows {
-            let parsed: StoredClsBoard =
-                serde_json::from_value(row.try_get("normalized_evidence")?).map_err(|_| {
-                    DomainError::new(
-                        "invariant_violation",
-                        "cls_concept",
-                        "invalid stored CLS concept JSON",
-                    )
-                })?;
-            let is_thematic = parsed
-                .is_thematic_concept
-                .unwrap_or(parsed.members.len() <= 400);
-            if is_thematic && parsed.members.len() >= 3 && parsed.members.len() <= 400 {
-                cls_boards.push(ConceptBoardDef {
-                    board_code: parsed.board_code,
-                    board_name: parsed.board_name,
-                    track: SectorTrack::ClsConcept,
-                    members: parsed.members,
-                    official_index_code: None,
-                });
-            }
+            let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
+                .map_err(|_| {
+                DomainError::new(
+                    "invariant_violation",
+                    "cls_concept_board",
+                    "invalid stored CLS concept members JSON",
+                )
+            })?;
+            cls_boards.push(ConceptBoardDef {
+                board_code: row.try_get("board_code")?,
+                board_name: row.try_get("board_name")?,
+                track: SectorTrack::ClsConcept,
+                members,
+                official_index_code: None,
+            });
         }
 
         let mkt_pool = connect_readonly_fast(market_options(env_file)?).await?;
@@ -458,7 +547,7 @@ impl PgStore {
             }
         }
 
-        // 4b. Load pre-computed async CDC RAG enrichments from local `dx_v2.fact_version` (0ms RAG call!).
+        // 4b. Load pre-computed async CDC RAG enrichments from local `dx_v2.news_enrichment` (0ms RAG call!).
         let enrichments = self
             .load_news_enrichments_in_window(news_from, as_of)
             .await
@@ -477,43 +566,8 @@ impl PgStore {
             &enrichments,
         )?;
 
-        // 5. Persist immutable revision into `dx_v2.fact_version`.
-        let json_val = serde_json::to_value(&brief).unwrap();
-        let raw_str = serde_json::to_string(&json_val).unwrap();
-        let rhash = raw_hash(raw_str.as_bytes());
-        let hash_prefix: String = brief.content_hash.chars().take(12).collect();
-        let rev_key = format!("asof-{}-{hash_prefix}", brief.as_of.format("%Y%m%dT%H%M%S"));
-        let ingested_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&self.pool)
-            .await?;
-
-        sqlx::query(
-            "INSERT INTO fact_version(
-                id, source_version_id, source, fact_kind, logical_fact_id, source_revision_key,
-                parser_version, provenance_kind, raw_media_type, raw_payload, raw_hash, content_hash,
-                source_order, source_order_evidence, operation, retraction_reason,
-                version_published_at, publication_trusted, version_first_seen_at, first_seen_trusted,
-                ingested_at, normalized_evidence
-             ) VALUES(
-                $1, $2, $3, 'calendar', $4, $5, $6, 'source', 'application/json', '{}', $7, $8,
-                0, 'daily_linkage_brief', 'upsert', NULL, $9, true, $9, true, $10, $11
-             )
-             ON CONFLICT (source, fact_kind, logical_fact_id, source_revision_key, parser_version)
-             DO NOTHING",
-        )
-        .bind(Uuid::new_v4())
-        .bind(Uuid::new_v4())
-        .bind(DAILY_BRIEF_SOURCE)
-        .bind(brief.report_date.to_string())
-        .bind(&rev_key)
-        .bind(DAILY_BRIEF_VERSION)
-        .bind(&rhash)
-        .bind(&brief.content_hash)
-        .bind(brief.as_of)
-        .bind(ingested_at)
-        .bind(&json_val)
-        .execute(&self.pool)
-        .await?;
+        // 5. Persist immutable revision into `dx_v2.daily_brief`.
+        self.persist_daily_brief(&brief).await?;
 
         // 6. Optional Markdown export for archiving / local reading.
         if let Some(dir) = out_dir {
@@ -544,42 +598,23 @@ impl PgStore {
 
     pub async fn list_daily_briefs(&self, limit: usize) -> Result<Vec<DailyBriefListItem>> {
         let cap = limit.clamp(1, 180) as i64;
-        // Pick latest row IDs first via index-only scan, then de-TOAST each 1.5MB JSONB ONCE via jsonb_to_record.
+        // Pure scalar scan on `daily_brief` — ZERO JSONB / TOAST decompression (< 2ms)!
         let rows = sqlx::query(
-            "WITH latest AS (
-                SELECT DISTINCT ON (logical_fact_id) id, ingested_at
-                FROM fact_version
-                WHERE source = 'dx.daily_brief' AND fact_kind = 'calendar'
-                ORDER BY logical_fact_id DESC, ingested_at DESC
-                LIMIT $1
-             )
-             SELECT x.report_date,
-                    x.market_session_date,
-                    coalesce(x.is_trading_day, true) AS is_trading_day,
-                    coalesce(x.as_of_shanghai, '') AS as_of_shanghai,
-                    coalesce((x.market_pulse->>'up_count')::bigint, 0) AS up_count,
-                    coalesce((x.market_pulse->>'down_count')::bigint, 0) AS down_count,
-                    coalesce((x.market_pulse->>'limit_up_approx_count')::bigint, 0) AS limit_up_approx_count,
-                    coalesce((x.market_pulse->>'total_amount_billion_cny')::float8, 0.0) AS total_amount_billion_cny,
-                    coalesce(
-                        x.top_hot_concepts->0->>'board_name',
-                        x.top_strong_concepts->0->>'board_name'
-                    ) AS top_concept,
-                    coalesce(x.evening_news_total, 0) AS evening_news_total,
-                    l.ingested_at
-             FROM latest l
-             JOIN fact_version f ON f.id = l.id
-             CROSS JOIN LATERAL jsonb_to_record(f.normalized_evidence) AS x(
-                 report_date date,
-                 market_session_date date,
-                 is_trading_day bool,
-                 as_of_shanghai text,
-                 market_pulse jsonb,
-                 top_hot_concepts jsonb,
-                 top_strong_concepts jsonb,
-                 evening_news_total bigint
-             )
-             ORDER BY x.report_date DESC",
+            "SELECT DISTINCT ON (report_date)
+                    report_date,
+                    market_session_date,
+                    is_trading_day,
+                    as_of_shanghai,
+                    up_count,
+                    down_count,
+                    limit_up_approx_count,
+                    total_amount_billion_cny,
+                    top_concept,
+                    evening_news_total,
+                    ingested_at
+             FROM daily_brief
+             ORDER BY report_date DESC, ingested_at DESC
+             LIMIT $1",
         )
         .bind(cap)
         .fetch_all(&self.pool)
@@ -592,84 +627,48 @@ impl PgStore {
                 market_session_date: row.try_get("market_session_date")?,
                 is_trading_day: row.try_get("is_trading_day")?,
                 as_of_shanghai: row.try_get("as_of_shanghai")?,
-                up_count: row.try_get::<i64, _>("up_count")?.max(0) as usize,
-                down_count: row.try_get::<i64, _>("down_count")?.max(0) as usize,
-                limit_up_approx_count: row.try_get::<i64, _>("limit_up_approx_count")?.max(0)
+                up_count: row.try_get::<i32, _>("up_count")?.max(0) as usize,
+                down_count: row.try_get::<i32, _>("down_count")?.max(0) as usize,
+                limit_up_approx_count: row.try_get::<i32, _>("limit_up_approx_count")?.max(0)
                     as usize,
                 total_amount_billion_cny: row.try_get("total_amount_billion_cny")?,
                 top_concept: row.try_get("top_concept")?,
-                evening_news_total: row.try_get::<i64, _>("evening_news_total")?.max(0) as usize,
+                evening_news_total: row.try_get::<i32, _>("evening_news_total")?.max(0) as usize,
                 generated_at: row.try_get("ingested_at")?,
             });
         }
         Ok(out)
     }
 
-    /// Build a compact multi-day Mainline Rotation matrix across recent sealed `dx.daily_brief` dates.
-    /// Projects only summary fields inside SQL so 25+ days load in milliseconds.
+    /// Build a compact multi-day Mainline Rotation matrix across recent sealed `daily_brief` dates.
+    /// Reads pre-projected `rotation_summary` without touching `brief_json` TOAST (< 5ms).
     pub async fn get_mainline_rotation(&self, days: usize) -> Result<MainlineRotationResponse> {
         let cap = days.clamp(5, 60) as i64;
         let rows = sqlx::query(
             "WITH latest AS (
-                SELECT DISTINCT ON (logical_fact_id) id
-                FROM fact_version
-                WHERE source = 'dx.daily_brief' AND fact_kind = 'calendar'
-                ORDER BY logical_fact_id DESC, ingested_at DESC
+                SELECT DISTINCT ON (report_date)
+                       report_date,
+                       up_count,
+                       down_count,
+                       limit_up_approx_count,
+                       equal_weight_mean_ret,
+                       total_amount_billion_cny,
+                       top_concept,
+                       rotation_summary
+                FROM daily_brief
+                ORDER BY report_date DESC, ingested_at DESC
                 LIMIT $1
-             ),
-             decoded AS (
-                SELECT x.report_date,
-                       x.market_pulse,
-                       coalesce(x.top_hot_concepts, '[]'::jsonb) AS hots
-                FROM latest l
-                JOIN fact_version f ON f.id = l.id
-                CROSS JOIN LATERAL jsonb_to_record(f.normalized_evidence) AS x(
-                    report_date date,
-                    market_pulse jsonb,
-                    top_hot_concepts jsonb
-                )
              )
-             SELECT d.report_date,
-                    coalesce((d.market_pulse->>'up_count')::bigint, 0) AS up_count,
-                    coalesce((d.market_pulse->>'down_count')::bigint, 0) AS down_count,
-                    coalesce((d.market_pulse->>'limit_up_approx_count')::bigint, 0) AS limit_up_count,
-                    (d.market_pulse->>'equal_weight_mean_ret')::float8 AS eq_ret,
-                    coalesce((d.market_pulse->>'total_amount_billion_cny')::float8, 0.0) AS total_amt,
-                    d.hots->0->>'board_name' AS top_concept,
-                    coalesce((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'board_code', b->>'board_code',
-                            'board_name', b->>'board_name',
-                            'rank', coalesce((b->>'rank')::int, 0),
-                            'heat_score', coalesce((b->'heat'->>'composite_score')::float8, 0.0),
-                            'weighted_excess_ret', (b->'heat'->>'weighted_excess_ret')::float8,
-                            'board_ret', (b->>'board_ret')::float8,
-                            'amount_billion_cny', coalesce((b->>'board_amount_billion_cny')::float8, 0.0),
-                            'amount_ratio_20d', (b->>'board_amount_ratio_20d')::float8,
-                            'limit_up_count', coalesce((b->>'limit_up_count')::int, 0),
-                            'news_count', coalesce((b->>'daytime_news_count')::int, 0) + coalesce((b->>'evening_news_count')::int, 0),
-                            'top3_ret_5d', (b->'heat'->>'top3_ret_5d')::float8,
-                            'leaders', coalesce((
-                                SELECT jsonb_agg(jsonb_build_object(
-                                    'security_id', s->>'security_id',
-                                    'security_name', s->>'security_name',
-                                    'daily_ret', (s->>'daily_ret')::float8,
-                                    'ret_5d', (s->>'ret_5d')::float8,
-                                    'amount_billion_cny', coalesce((s->>'amount_billion_cny')::float8, 0.0),
-                                    'is_limit_up', coalesce((s->>'is_limit_up_approx')::bool, false)
-                                ))
-                                FROM (
-                                    SELECT s FROM jsonb_array_elements(coalesce(b->'top_stocks', '[]'::jsonb)) AS s
-                                    ORDER BY coalesce((s->>'ret_5d')::float8, -99.0) DESC,
-                                             coalesce((s->>'amount_billion_cny')::float8, 0.0) DESC
-                                    LIMIT 3
-                                ) top3
-                            ), '[]'::jsonb)
-                        ))
-                        FROM jsonb_array_elements(d.hots) AS b
-                    ), '[]'::jsonb) AS compact_hots
-             FROM decoded d
-             ORDER BY d.report_date ASC",
+             SELECT report_date,
+                    up_count,
+                    down_count,
+                    limit_up_approx_count AS limit_up_count,
+                    equal_weight_mean_ret AS eq_ret,
+                    total_amount_billion_cny AS total_amt,
+                    top_concept,
+                    rotation_summary AS compact_hots
+             FROM latest
+             ORDER BY report_date ASC",
         )
         .bind(cap)
         .fetch_all(&self.pool)
@@ -694,16 +693,15 @@ impl PgStore {
 
         let n_days = rows.len();
         let mut dates = Vec::with_capacity(n_days);
-        // board_code -> (board_name, cells[n_days])
         let mut board_map: HashMap<String, (String, Vec<Option<RotationDayCell>>)> = HashMap::new();
 
         for (day_idx, row) in rows.into_iter().enumerate() {
             let date: NaiveDate = row.try_get("report_date")?;
             dates.push(RotationDayPulse {
                 date,
-                up_count: row.try_get::<i64, _>("up_count")?.max(0) as usize,
-                down_count: row.try_get::<i64, _>("down_count")?.max(0) as usize,
-                limit_up_count: row.try_get::<i64, _>("limit_up_count")?.max(0) as usize,
+                up_count: row.try_get::<i32, _>("up_count")?.max(0) as usize,
+                down_count: row.try_get::<i32, _>("down_count")?.max(0) as usize,
+                limit_up_count: row.try_get::<i32, _>("limit_up_count")?.max(0) as usize,
                 equal_weight_ret: row.try_get("eq_ret")?,
                 total_amount_billion_cny: row.try_get("total_amt")?,
                 top_concept: row.try_get("top_concept")?,
@@ -815,28 +813,25 @@ impl PgStore {
     pub async fn get_daily_brief(&self, date: Option<NaiveDate>) -> Result<DailyLinkageBrief> {
         let row = if let Some(d) = date {
             sqlx::query(
-                "SELECT normalized_evidence FROM fact_version
-                 WHERE source=$1 AND fact_kind='calendar' AND logical_fact_id=$2
+                "SELECT brief_json FROM daily_brief
+                 WHERE report_date = $1
                  ORDER BY ingested_at DESC LIMIT 1",
             )
-            .bind(DAILY_BRIEF_SOURCE)
-            .bind(d.to_string())
+            .bind(d)
             .fetch_optional(&self.pool)
             .await?
         } else {
             sqlx::query(
-                "SELECT normalized_evidence FROM fact_version
-                 WHERE source=$1 AND fact_kind='calendar'
-                 ORDER BY logical_fact_id DESC, ingested_at DESC LIMIT 1",
+                "SELECT brief_json FROM daily_brief
+                 ORDER BY report_date DESC, ingested_at DESC LIMIT 1",
             )
-            .bind(DAILY_BRIEF_SOURCE)
             .fetch_optional(&self.pool)
             .await?
         }
         .ok_or(AppError::NotFound)?;
 
-        let brief: DailyLinkageBrief = serde_json::from_value(row.try_get("normalized_evidence")?)
-            .map_err(|_| {
+        let brief: DailyLinkageBrief =
+            serde_json::from_value(row.try_get("brief_json")?).map_err(|_| {
                 DomainError::new("invariant_violation", "daily_brief", "invalid stored brief")
             })?;
         // Verify stored content hash on read (zero recomputation!)

@@ -1,5 +1,5 @@
 //! Pure domain model & anti-corruption contracts for Asynchronous News Enrichment
-//! (`news-feed-service` CDC -> `knowledge-platform` semantic gateway -> `dx_v2.fact_version`).
+//! (`news-feed-service` CDC -> `knowledge-platform` semantic gateway -> `dx_v2.news_enrichment`).
 //!
 //! Strictly separates deterministic rule links from semantic RAG retrieval links with explicit
 //! provenance (`match_method`, `relevance_score`, `semantic_provider`, `content_hash`) and

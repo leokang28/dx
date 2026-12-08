@@ -48,25 +48,6 @@ services:
     command: [migrate]
     environment:
       DATABASE_URL: postgres://${DX_DB_OWNER_USER:-dx_owner}:${DX_DB_OWNER_PASSWORD:?set DX_DB_OWNER_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
-  worker:
-    image: dx-v2:local
-    profiles: [worker]
-    network_mode: host
-    command: [m1-worker, --env-file, /run/dx/source.env]
-    environment:
-      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
-    volumes:
-      - type: bind
-        source: ${DX_SOURCE_ENV_FILE:-./.env}
-        target: /run/dx/source.env
-        read_only: true
-        bind:
-          create_host_path: false
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    stop_grace_period: 320s
-    restart: unless-stopped
   brief-scheduler:
     image: dx-v2:local
     network_mode: host

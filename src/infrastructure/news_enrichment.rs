@@ -1,49 +1,37 @@
-//! Asynchronous CDC News Enrichment Worker & `dx_v2.fact_version` Persistence.
+//! Asynchronous CDC News Enrichment Worker & `dx_v2.news_enrichment` Persistence.
 //!
 //! Strictly follows Event-Driven Service Boundaries (Option A):
 //!   1. Consumes authoritative CDC outbox from `news-feed-service` (`18040`) using a durable
 //!      consumer cursor (`dx-news-enrichment`).
 //!   2. Calls ONLY `knowledge-platform` (`18090`) public V2 search API over `cn_themes` and
 //!      `cn_theme_members` corpora (never touches private TEI/Qdrant ports).
-//!   3. Persists immutable, content-hashed `NewsEnrichmentRecord` facts into `dx_v2.fact_version`
-//!      (`source = 'dx.news_enrichment'`, `fact_kind = 'news_event'`), consumed at 0ms RAG latency
-//!      by `daily_brief`.
+//!   3. Persists content-hashed `NewsEnrichmentRecord` rows into `dx_v2.news_enrichment`,
+//!      consumed at 0ms RAG latency by `daily_brief`.
 use super::{
-    facts::PgStore,
     knowledge_gateway::{CdcNewsArticle, KnowledgeGateway, NewsFeedClient},
+    store::PgStore,
 };
 use crate::{
     application::error::Result,
     domain::{
         error::DomainError,
+        market_catalog::{BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, SectorTrack},
         news_enrichment::{
-            EnrichedStockLink, EnrichedThemeLink, MatchMethod, NEWS_ENRICHMENT_SOURCE,
-            NEWS_ENRICHMENT_VERSION, NewsEnrichmentRecord, compute_enrichment_hash,
-            should_run_semantic_enrichment, sigmoid_score,
+            EnrichedStockLink, EnrichedThemeLink, MatchMethod, NEWS_ENRICHMENT_VERSION,
+            NewsEnrichmentRecord, compute_enrichment_hash, should_run_semantic_enrichment,
+            sigmoid_score,
         },
-        policy::raw_hash,
-        sector_study::{BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, SectorTrack},
     },
 };
 use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 pub const DEFAULT_CDC_CONSUMER_ID: &str = "dx-news-enrichment";
 const THEME_RERANK_MIN_LOGIT: f64 = 0.60;
 const MEMBER_RERANK_MIN_LOGIT: f64 = 0.0;
-
-#[derive(Deserialize)]
-struct StoredClsBoard {
-    board_code: String,
-    board_name: String,
-    #[serde(default)]
-    is_thematic_concept: Option<bool>,
-    members: Vec<ConceptMemberInfo>,
-}
 
 struct EnrichmentCatalog {
     cls_index: BoardKeywordIndex,
@@ -66,9 +54,10 @@ pub struct EnrichmentRunStats {
 impl PgStore {
     async fn load_enrichment_catalog(&self) -> Result<EnrichmentCatalog> {
         let rows = sqlx::query(
-            "SELECT normalized_evidence FROM fact_version
-             WHERE source='cls.public.concept' AND fact_kind='security_relation'
-             ORDER BY logical_fact_id",
+            "SELECT board_code, board_name, members
+             FROM cls_concept_board
+             WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400
+             ORDER BY board_code",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -76,29 +65,25 @@ impl PgStore {
         let mut board_names = HashMap::with_capacity(rows.len());
         let mut member_names = HashMap::new();
         for row in rows {
-            let parsed: StoredClsBoard =
-                serde_json::from_value(row.try_get("normalized_evidence")?).map_err(|_| {
-                    DomainError::new(
-                        "invariant_violation",
-                        "cls.public.concept",
-                        "invalid concept board json",
-                    )
-                })?;
-            let is_thematic = parsed
-                .is_thematic_concept
-                .unwrap_or(parsed.members.len() <= 400);
-            if !is_thematic || parsed.members.len() < 3 || parsed.members.len() > 400 {
-                continue;
-            }
-            board_names.insert(parsed.board_code.clone(), parsed.board_name.clone());
-            for m in &parsed.members {
-                member_names.insert((parsed.board_code.clone(), m.code.clone()), m.name.clone());
+            let board_code: String = row.try_get("board_code")?;
+            let board_name: String = row.try_get("board_name")?;
+            let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
+                .map_err(|_| {
+                DomainError::new(
+                    "invariant_violation",
+                    "cls_concept_board",
+                    "invalid concept board members json",
+                )
+            })?;
+            board_names.insert(board_code.clone(), board_name.clone());
+            for m in &members {
+                member_names.insert((board_code.clone(), m.code.clone()), m.name.clone());
             }
             boards.push(ConceptBoardDef {
-                board_code: parsed.board_code,
-                board_name: parsed.board_name,
+                board_code,
+                board_name,
                 track: SectorTrack::ClsConcept,
-                members: parsed.members,
+                members,
                 official_index_code: None,
             });
         }
@@ -109,41 +94,36 @@ impl PgStore {
         })
     }
 
-    async fn persist_enrichment_record(&self, rec: &NewsEnrichmentRecord) -> Result<()> {
+    pub async fn persist_enrichment_record(&self, rec: &NewsEnrichmentRecord) -> Result<()> {
         let json_val = serde_json::to_value(rec).unwrap();
-        let raw_str = serde_json::to_string(&json_val).unwrap();
-        let rhash = raw_hash(raw_str.as_bytes());
-        let hash_prefix: String = rec.content_hash.chars().take(12).collect();
-        let rev_key = format!("v1-{hash_prefix}");
-        let ingested_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&self.pool)
-            .await?;
-
         sqlx::query(
-            "INSERT INTO fact_version(
-                id, source_version_id, source, fact_kind, logical_fact_id, source_revision_key,
-                parser_version, provenance_kind, raw_media_type, raw_payload, raw_hash, content_hash,
-                source_order, source_order_evidence, operation, retraction_reason,
-                version_published_at, publication_trusted, version_first_seen_at, first_seen_trusted,
-                ingested_at, normalized_evidence
-             ) VALUES(
-                $1, $2, $3, 'news', $4, $5, $6, 'source', 'application/json', '{}', $7, $8,
-                0, 'cdc_news_enrichment', 'upsert', NULL, $9, true, $9, true, $10, $11
-             )
-             ON CONFLICT (source, fact_kind, logical_fact_id, source_revision_key, parser_version)
-             DO NOTHING",
+            "INSERT INTO news_enrichment(
+                public_id, source, published_at, level, primary_topic, title,
+                rule_version, semantic_provider, enrichment_json, content_hash, enriched_at
+             ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (public_id) DO UPDATE SET
+                source = EXCLUDED.source,
+                published_at = EXCLUDED.published_at,
+                level = EXCLUDED.level,
+                primary_topic = EXCLUDED.primary_topic,
+                title = EXCLUDED.title,
+                rule_version = EXCLUDED.rule_version,
+                semantic_provider = EXCLUDED.semantic_provider,
+                enrichment_json = EXCLUDED.enrichment_json,
+                content_hash = EXCLUDED.content_hash,
+                enriched_at = EXCLUDED.enriched_at",
         )
-        .bind(Uuid::new_v4())
-        .bind(Uuid::new_v4())
-        .bind(NEWS_ENRICHMENT_SOURCE)
         .bind(&rec.public_id)
-        .bind(&rev_key)
-        .bind(NEWS_ENRICHMENT_VERSION)
-        .bind(&rhash)
-        .bind(&rec.content_hash)
+        .bind(&rec.source)
         .bind(rec.published_at)
-        .bind(ingested_at)
+        .bind(&rec.level)
+        .bind(&rec.primary_topic)
+        .bind(&rec.title)
+        .bind(&rec.rule_version)
+        .bind(&rec.semantic_provider)
         .bind(&json_val)
+        .bind(&rec.content_hash)
+        .bind(rec.enriched_at)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -157,13 +137,11 @@ impl PgStore {
         to: DateTime<Utc>,
     ) -> Result<HashMap<String, NewsEnrichmentRecord>> {
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (logical_fact_id) normalized_evidence
-             FROM fact_version
-             WHERE source=$1 AND fact_kind='news'
-               AND version_published_at >= $2 AND version_published_at <= $3
-             ORDER BY logical_fact_id, ingested_at DESC",
+            "SELECT enrichment_json
+             FROM news_enrichment
+             WHERE published_at >= $1 AND published_at <= $2
+             ORDER BY published_at, public_id",
         )
-        .bind(NEWS_ENRICHMENT_SOURCE)
         .bind(from)
         .bind(to)
         .fetch_all(&self.pool)
@@ -172,7 +150,7 @@ impl PgStore {
         let mut out = HashMap::with_capacity(rows.len());
         for row in rows {
             if let Ok(rec) =
-                serde_json::from_value::<NewsEnrichmentRecord>(row.try_get("normalized_evidence")?)
+                serde_json::from_value::<NewsEnrichmentRecord>(row.try_get("enrichment_json")?)
             {
                 out.insert(rec.public_id.clone(), rec);
             }
@@ -182,7 +160,7 @@ impl PgStore {
 
     /// Drain available CDC outbox batches from `news-feed-service`, enrich articles via
     /// deterministic rules + `knowledge-platform` (`18090`), persist immutable facts into
-    /// `dx_v2.fact_version`, and advance the durable remote consumer cursor.
+    /// `dx_v2.news_enrichment`, and advance the durable remote consumer cursor.
     #[allow(clippy::too_many_arguments)]
     pub async fn sync_news_enrichment_once(
         &self,

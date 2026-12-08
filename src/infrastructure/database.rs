@@ -3,7 +3,7 @@ use std::time::Duration;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-impl super::facts::PgStore {
+impl super::store::PgStore {
     pub async fn ready(&self) -> crate::application::error::Result<()> {
         use sqlx::Row;
         let rows =

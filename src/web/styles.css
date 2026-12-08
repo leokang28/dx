@@ -454,26 +454,6 @@ html, body {
   overflow: hidden;
 }
 
-.cockpit-2-history {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 47% 53%;
-  gap: 1px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.cockpit-2-tools {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 34% 66%;
-  gap: 1px;
-  background: var(--line);
-  overflow: hidden;
-}
-
 .pane {
   display: flex;
   flex-direction: column;
@@ -692,11 +672,6 @@ html, body {
 .dot-ivory { background: var(--ivory); }
 .dot-amber { background: var(--amber); }
 .dot-down { background: var(--down); }
-
-.sq-1 { background: #e4e4e7; }
-.sq-3 { background: #a1a1aa; }
-.sq-5 { background: #ef4444; }
-.sq-10 { background: #e5a93c; }
 
 .rank-list {
   padding: 4px 6px;
@@ -1126,9 +1101,7 @@ html, body {
   padding: 4px 8px;
 }
 
-/* ================= Tab 2: History Split Cockpit ================= */
-.history-ribbon { gap: 14px; }
-
+/* ================= Shared Ribbon Metrics, Curve Animation & Hot Chips ================= */
 .ribbon-metrics {
   display: flex;
   align-items: center;
@@ -1137,70 +1110,10 @@ html, body {
   overflow: hidden;
 }
 
-.history-left {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  background: var(--line);
-  min-height: 0;
-  overflow: hidden;
-}
-
-.pane-half {
-  flex: 1;
-  min-height: 0;
-}
-
-.pane-chart-fill {
-  flex: 1;
-  min-height: 0;
-  padding: 8px 10px;
-  background: #0b0b0e;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  overflow: hidden;
-}
-
-.pane-chart-fill svg {
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-  display: block;
-}
-
-.curve-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-bottom: 4px;
-  flex-shrink: 0;
-}
-
 .curve-path {
   stroke-dasharray: 900;
   animation: lineDraw 0.72s var(--ease-expo) both;
 }
-
-.filter-inline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hot-chips-bar {
-  height: 34px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  background: var(--bg-void);
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.hot-chips-bar::-webkit-scrollbar { display: none; }
 
 .hot-chip {
   display: inline-flex;
@@ -1218,201 +1131,12 @@ html, body {
   transition: all 0.2s var(--ease-spring);
 }
 
-.hot-chip:hover {
+.hot-chip:hover,
+.hot-chip.active {
   color: var(--ink);
   border-color: var(--line-focus);
   background: var(--bg-hover);
   transform: translateY(-1px);
-}
-
-.replay-cockpit {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 37% 63%;
-  gap: 1px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.replay-list {
-  background: var(--bg-panel);
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.list-item {
-  position: relative;
-  padding: 8px 10px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  background: var(--bg-elev);
-  cursor: pointer;
-  transition: background 0.18s var(--ease-smooth), border-color 0.18s var(--ease-smooth), transform 0.22s var(--ease-spring);
-}
-
-.list-item:hover {
-  background: var(--bg-hover);
-  border-color: var(--line-strong);
-}
-
-.list-item.active {
-  background: var(--bg-active);
-  border-color: var(--line-focus);
-}
-
-.list-item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.list-item-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.list-item-title {
-  margin-top: 3px;
-  font-size: 11.5px;
-  color: var(--ink-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.list-item-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-
-.replay-detail {
-  background: var(--bg-panel);
-  padding: 12px 14px;
-}
-
-.detail-animate {
-  animation: viewEnter 0.28s var(--ease-expo) both;
-}
-
-.detail-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.detail-quote {
-  margin: 8px 0 10px;
-  padding: 8px 11px;
-  border-radius: 5px;
-  background: var(--bg-void);
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--ivory);
-}
-
-.detail-quote-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.detail-quote-sub {
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-
-.kline-wrap {
-  background: #0b0b0e;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 6px 8px;
-}
-
-.kline-wrap svg {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.peers-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.peer-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 5px;
-  border: 1px solid var(--line-strong);
-  background: var(--bg-elev);
-  color: var(--ink);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: all 0.2s var(--ease-spring);
-}
-
-.peer-btn:hover {
-  border-color: var(--line-focus);
-  background: var(--bg-hover);
-  transform: translateY(-1px);
-}
-
-/* ================= Tab 3: Hypotheses Workspace ================= */
-.hyp-workspace {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-panel);
-  overflow: hidden;
-}
-
-.hyp-drawer {
-  padding: 12px 16px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--line);
-  animation: viewEnter 0.26s var(--ease-expo) both;
-}
-
-.hyp-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr 2fr;
-  gap: 8px;
-}
-
-.hyp-grid .ctrl-input,
-.hyp-grid .ctrl-select {
-  width: 100%;
-}
-
-.hyp-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.hyp-table-host {
-  padding: 0 12px;
 }
 
 /* ================= Modal & Floating Tooltip ================= */
@@ -1789,7 +1513,7 @@ html, body {
 @media (max-width: 960px) {
   html, body { height: auto; overflow: auto; }
   .workspace, .view-pane { overflow: visible; }
-  .cockpit-3, .cockpit-2-rotation, .cockpit-2-xray, .cockpit-2-history, .cockpit-2-tools, .replay-cockpit {
+  .cockpit-3, .cockpit-2-rotation, .cockpit-2-xray {
     grid-template-columns: 1fr;
     overflow: visible;
   }

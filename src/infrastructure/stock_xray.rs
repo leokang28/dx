@@ -2,19 +2,17 @@
 //! Recent Authoritative CLS News Timeline, and Mainline Brief Appearances).
 //!
 //! Strictly read-only on upstream `EXTERNAL_DB` (`ifind_db`) and `news-feed-service (18040)`.
-use super::{
-    facts::PgStore, knowledge_gateway::NewsFeedClient, security_source::exchange_for_code,
-    source_database::market_options,
-};
+use super::{knowledge_gateway::NewsFeedClient, source_database::market_options, store::PgStore};
 use crate::{
     application::error::{AppError, Result},
     domain::{
-        error::DomainError, news_enrichment::is_recap_or_digest_title,
-        sector_study::ConceptMemberInfo,
+        error::DomainError,
+        market_catalog::{ConceptMemberInfo, exchange_for_code},
+        news_enrichment::is_recap_or_digest_title,
     },
 };
 use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::{
     PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -75,12 +73,9 @@ async fn connect_readonly_xray(options: PgConnectOptions) -> Result<PgPool> {
         .await?)
 }
 
-#[derive(Deserialize)]
 struct StoredClsBoard {
     board_code: String,
     board_name: String,
-    #[serde(default)]
-    is_thematic_concept: Option<bool>,
     members: Vec<ConceptMemberInfo>,
 }
 
@@ -194,24 +189,28 @@ fn finite_median(vals: &[f64]) -> Option<f64> {
 
 async fn load_fine_grained_boards(pool: &PgPool) -> Result<Vec<StoredClsBoard>> {
     let rows = sqlx::query(
-        "SELECT normalized_evidence FROM fact_version
-         WHERE source='cls.public.concept' AND fact_kind='security_relation'
-         ORDER BY logical_fact_id",
+        "SELECT board_code, board_name, members
+         FROM cls_concept_board
+         WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400
+         ORDER BY board_code",
     )
     .fetch_all(pool)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let parsed: StoredClsBoard = serde_json::from_value(row.try_get("normalized_evidence")?)
+        let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
             .map_err(|_| {
-                DomainError::new("invariant_violation", "cls_concept", "invalid CLS JSON")
+                DomainError::new(
+                    "invariant_violation",
+                    "cls_concept_board",
+                    "invalid CLS members JSON",
+                )
             })?;
-        let is_thematic = parsed
-            .is_thematic_concept
-            .unwrap_or(parsed.members.len() <= 400);
-        if is_thematic && parsed.members.len() >= 3 && parsed.members.len() <= 400 {
-            out.push(parsed);
-        }
+        out.push(StoredClsBoard {
+            board_code: row.try_get("board_code")?,
+            board_name: row.try_get("board_name")?,
+            members,
+        });
     }
     Ok(out)
 }
@@ -540,35 +539,24 @@ impl PgStore {
         let hits_fut = async {
             sqlx::query(
                 "WITH latest AS (
-                    SELECT DISTINCT ON (logical_fact_id) id
-                    FROM fact_version
-                    WHERE source = 'dx.daily_brief' AND fact_kind = 'calendar'
-                    ORDER BY logical_fact_id DESC, ingested_at DESC
+                    SELECT DISTINCT ON (report_date) report_date, rotation_summary
+                    FROM daily_brief
+                    ORDER BY report_date DESC, ingested_at DESC
                     LIMIT 30
-                 ),
-                 decoded AS (
-                    SELECT x.report_date,
-                           coalesce(x.top_hot_concepts, '[]'::jsonb) AS hots
-                    FROM latest l
-                    JOIN fact_version f ON f.id = l.id
-                    CROSS JOIN LATERAL jsonb_to_record(f.normalized_evidence) AS x(
-                        report_date date,
-                        top_hot_concepts jsonb
-                    )
                  )
-                 SELECT d.report_date,
+                 SELECT l.report_date,
                         b->>'board_code' AS board_code,
                         b->>'board_name' AS board_name,
                         coalesce((b->>'rank')::int, 0) AS board_rank,
-                        (b->'heat'->>'composite_score')::float8 AS heat_score,
+                        (b->>'heat_score')::float8 AS heat_score,
                         (s->>'daily_ret')::float8 AS daily_ret,
                         (s->>'ret_5d')::float8 AS ret_5d,
                         coalesce((s->>'amount_billion_cny')::float8, 0.0) AS amount_billion_cny
-                 FROM decoded d,
-                      jsonb_array_elements(d.hots) AS b,
+                 FROM latest l,
+                      jsonb_array_elements(l.rotation_summary) AS b,
                       jsonb_array_elements(coalesce(b->'top_stocks', '[]'::jsonb)) AS s
                  WHERE s->>'security_id' = $1
-                 ORDER BY d.report_date DESC, board_rank ASC
+                 ORDER BY l.report_date DESC, board_rank ASC
                  LIMIT 24",
             )
             .bind(&security_id)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Polite, rate-limited fetcher for public Cailianpress (CLS) concept plates and constituents.
 Saves normalized concept -> A-share constituent mappings (including `is_core`, `weight`, `assoc_desc`)
-into `.local/cls_concepts.json` and `dx_v2.fact_version` (`fact_kind = 'security_relation'`).
+into `.local/cls_concepts.json` and `dx_v2.cls_concept_board`.
 Strictly respects server responses and stops immediately on any rate-limit or access block.
 """
 import hashlib
@@ -12,7 +12,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import uuid
 from datetime import datetime, timezone
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -170,30 +169,39 @@ def main() -> None:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     print(f"[cls-concepts] 2/3 已保存至 {out_path}（总板块 {len(results)}，有效主题概念 {thematic_cnt}，映射 {total_links} 条）。", flush=True)
 
-    print("[cls-concepts] 3/3 写入 dx_v2.fact_version (fact_kind='security_relation')...", flush=True)
+    print("[cls-concepts] 3/3 写入 dx_v2.cls_concept_board...", flush=True)
     sql_lines = ["BEGIN;"]
     for b in results:
         if not b["members"]:
             continue
-        ev_str = json.dumps(b, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        rhash = hashlib.sha256(ev_str.encode("utf-8")).hexdigest()
-        fid = str(uuid.uuid4())
-        svid = str(uuid.uuid4())
-        lid = b["board_code"].replace("'", "''")
-        ev_sql = ev_str.replace("'", "''")
+        members_str = json.dumps(b["members"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        hash_payload = json.dumps({
+            "board_code": b["board_code"],
+            "board_name": b["board_name"],
+            "is_thematic_concept": b["is_thematic_concept"],
+            "members": b["members"],
+        }, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        rhash = hashlib.sha256(hash_payload.encode("utf-8")).hexdigest()
+        bcode = b["board_code"].replace("'", "''")
+        bname = b["board_name"].replace("'", "''")
+        thematic_sql = "true" if b["is_thematic_concept"] else "false"
+        members_sql = members_str.replace("'", "''")
         sql_lines.append(
-            f"INSERT INTO fact_version("
-            f"id,source_version_id,source,fact_kind,logical_fact_id,source_revision_key,"
-            f"parser_version,provenance_kind,raw_media_type,raw_payload,raw_hash,content_hash,"
-            f"source_order,source_order_evidence,operation,retraction_reason,"
-            f"version_published_at,publication_trusted,version_first_seen_at,first_seen_trusted,"
-            f"ingested_at,normalized_evidence"
+            f"INSERT INTO cls_concept_board("
+            f"board_code, board_name, is_thematic_concept, member_count, core_count, "
+            f"members, content_hash, captured_at, updated_at"
             f") VALUES ("
-            f"'{fid}','{svid}','cls.public.concept','security_relation','{lid}','snapshot-2026-12-07',"
-            f"'cls-concept-v1','source','application/json','{{}}','{rhash}','{rhash}',"
-            f"0,'public_cls_concept_snapshot','upsert',NULL,"
-            f"'{captured_at}',false,'{captured_at}',true,'{captured_at}','{ev_sql}'::jsonb"
-            f") ON CONFLICT (source, fact_kind, logical_fact_id, source_revision_key, parser_version) DO NOTHING;"
+            f"'{bcode}', '{bname}', {thematic_sql}, {b['member_count']}, {b['core_count']}, "
+            f"'{members_sql}'::jsonb, '{rhash}', '{captured_at}', clock_timestamp()"
+            f") ON CONFLICT (board_code) DO UPDATE SET "
+            f"board_name = EXCLUDED.board_name, "
+            f"is_thematic_concept = EXCLUDED.is_thematic_concept, "
+            f"member_count = EXCLUDED.member_count, "
+            f"core_count = EXCLUDED.core_count, "
+            f"members = EXCLUDED.members, "
+            f"content_hash = EXCLUDED.content_hash, "
+            f"captured_at = EXCLUDED.captured_at, "
+            f"updated_at = clock_timestamp();"
         )
     sql_lines.append("COMMIT;")
     pg_container = os.environ.get("DX_PG_CONTAINER", "touyan-postgres-1")

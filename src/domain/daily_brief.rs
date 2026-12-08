@@ -5,13 +5,13 @@
 //! classifies 4 linkage quadrants, flags front-run risk (`pre_ret_3d >= +6%`), and renders Markdown.
 use super::{
     error::{DomainError, Result},
-    event_study::{CompactDailyBar, EntityIndex, SecurityMeta},
+    market_catalog::{
+        BoardKeywordIndex, CompactDailyBar, ConceptBoardDef, ConceptMemberInfo,
+        EnrichedNewsArticle, EntityIndex, IndexDailyBar, SectorTrack, SecurityMeta,
+        official_sw_industry_specs,
+    },
     news_enrichment::{MatchMethod, NewsEnrichmentRecord, is_recap_or_digest_title},
     policy::content_hash,
-    sector_study::{
-        BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle, IndexDailyBar,
-        SectorTrack, official_sw_industry_specs,
-    },
 };
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};

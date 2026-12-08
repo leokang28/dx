@@ -3,8 +3,7 @@
 (() => {
   // ==================== Global State ====================
   const state = {
-    activeTab: "daily", // daily | rotation | xray | archive
-    prevMainTab: "daily",
+    activeTab: "daily", // daily | rotation | xray
     briefDates: [],
     selectedBriefDate: "",
     brief: null,
@@ -13,29 +12,18 @@
     newsPhase: "all", // all | evening | daytime
     stockSort: "ret", // ret | ret5d | amt | rel | low
 
-    // Tab 2: Multi-Day Mainline Rotation (Live 2026)
+    // Tab 2: Multi-Day Mainline Rotation
     rotationLoaded: false,
     rotationDays: 25,
     rotationData: null,
     selectedRotationCode: "",
 
-    // Tab 3: Live 2026 Stock X-Ray
+    // Tab 3: Live Stock X-Ray
     xrayLoaded: false,
     xrayDays: 60,
     xraySymbol: "",
     xrayData: null,
     xrayNewsFilter: "direct", // direct | all
-
-    // Secondary 2025 Empirical Archive
-    sectorStudiesLoaded: false,
-    sectorStudyKey: "2025-two-stage-ew",
-    sectorOverview: null,
-    historyTrack: "cls_concept", // cls_concept | sw_industry
-    curveDim: "by_pre_runup",
-    tierViewTable: false,
-    sliceViewTable: false,
-    sectorEvents: [],
-    selectedSectorEventKey: "",
   };
 
   // ==================== Helpers ====================
@@ -116,85 +104,6 @@
       case "news_without_price_lift": return "#71717a";
       default: return "#52525b";
     }
-  }
-
-  function outcomeBadge(tag) {
-    const map = {
-      sustained_theme: ["延续", "tag-up"],
-      sustained_rally: ["延续", "tag-up"],
-      one_day_fade_trap: ["一日游", "tag-amber"],
-      fade_trap: ["一日游", "tag-amber"],
-      silent_board: ["哑火", "tag-muted"],
-      silent_no_reaction: ["无响应", "tag-muted"],
-      negative_drop: ["下跌", "tag-down"],
-      clarification_drop: ["下跌", "tag-down"],
-      mild_or_mixed: ["温和", "tag-ivory"],
-      mixed_or_mild: ["温和", "tag-ivory"],
-    };
-    const [label, cls] = map[tag] || ["温和", "tag-muted"];
-    return `<span class="tag ${cls}">${label}</span>`;
-  }
-
-  function timingShort(t) {
-    const map = {
-      pre_open: "盘前",
-      intraday: "盘中",
-      after_close_next_day: "盘后",
-      weekend_holiday: "休市",
-    };
-    return map[t] || "盘后";
-  }
-
-  function hypStatusBadge(st) {
-    const map = {
-      active: ["活跃", "tag-ivory"],
-      supported: ["成立", "tag-up"],
-      weakened: ["减弱", "tag-amber"],
-      invalidated: ["证伪", "tag-down"],
-      unresolved: ["未知", "tag-muted"],
-      expired: ["过期", "tag-muted"],
-      archived: ["归档", "tag-muted"],
-    };
-    const [label, cls] = map[st] || [st || "未知", "tag-muted"];
-    return `<span class="tag ${cls}">${esc(label)}</span>`;
-  }
-
-  function tierShortLabel(key) {
-    const map = {
-      sector_equal_weight: "板块等权",
-      cls_core_stocks: "核心成分",
-      t0_leaders_top3: "首日龙头",
-      t0_midcap_core_top3: "大额中军",
-      low_pos_catchup_top3: "低位补涨",
-      direct_news_stocks: "新闻直提",
-    };
-    return map[key] || key;
-  }
-
-  function shortSliceLabel(row) {
-    const k = row.bucket_key || "";
-    const map = {
-      pre_down: "前3日下跌(<-2%)",
-      pre_flat: "前3日横盘",
-      pre_mild_up: "前3日温和(+2~6%)",
-      pre_front_run: "前3日抢跑(>=6%)",
-      pre_open: "盘前消息",
-      intraday: "盘中消息",
-      after_close_next_day: "盘后消息",
-      weekend_holiday: "休市/周末",
-      level_b_catalyst: "B级加红",
-      level_c_regular: "C级常规",
-      t0_surge_pos: "首日大涨",
-      t0_mild_pos: "首日微涨",
-      t0_flat_silent: "首日无动静",
-      t0_negative: "首日利好跌",
-      heat_1: "单条消息",
-      heat_2_3: "2-3条发酵",
-      heat_4_plus: "4条+刷屏",
-    };
-    if (map[k]) return map[k];
-    const lbl = row.label || k;
-    return lbl.length > 12 ? `${lbl.slice(0, 11)}…` : lbl;
   }
 
   // ==================== API ====================
@@ -306,19 +215,13 @@
 
   // ==================== Tab Switching ====================
   function switchTab(tab) {
-    if (tab !== "archive") state.prevMainTab = tab;
     state.activeTab = tab;
     $$("#main-tabs .nav-tab").forEach((btn) => {
       const on = btn.dataset.tab === tab;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
     });
-    const slider = $("#nav-slider");
-    if (slider) slider.style.opacity = tab === "archive" ? "0" : "1";
-    if (tab !== "archive") updateNavSlider(false);
-
-    const archBtn = $("#btn-open-archive");
-    if (archBtn) archBtn.classList.toggle("ctrl-accent", tab === "archive");
+    updateNavSlider(false);
 
     $$(".view-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     $("#daily-topbar-ctrls").classList.toggle("hidden", tab !== "daily");
@@ -328,8 +231,6 @@
     } else if (tab === "xray") {
       renderXrayQuickChips();
       if (!state.xrayLoaded) loadXrayTab();
-    } else if (tab === "archive" && !state.sectorStudiesLoaded) {
-      loadHistoryTab();
     }
   }
 
@@ -1212,529 +1113,6 @@
     selectBoard(boardKey(list[nextIdx]));
   });
 
-  // ==================== TAB 2: 2025 EMPIRICAL SPLIT WORKBENCH ====================
-  async function loadHistoryTab() {
-    state.sectorStudiesLoaded = true;
-    try {
-      const list = await apiJson("/api/v2/sector-study/list");
-      const items = list.items || [];
-      if (items.length) {
-        const preferred = items.find((x) => x.study_key === "2025-two-stage-ew") || items[0];
-        state.sectorStudyKey = preferred.study_key;
-      }
-      state.sectorOverview = await apiJson(
-        `/api/v2/sector-study/overview?study_key=${encodeURIComponent(state.sectorStudyKey)}`
-      );
-      renderHistoryOverview();
-      await searchSectorEvents();
-    } catch (err) {
-      $("#history-kpis").innerHTML = `<span class="c-muted">加载失败: ${esc(err.message)}</span>`;
-    }
-  }
-
-  function currentTrackBlock() {
-    if (!state.sectorOverview || !state.sectorOverview.summary) return null;
-    return state.historyTrack === "sw_industry"
-      ? state.sectorOverview.summary.sw_industry_track
-      : state.sectorOverview.summary.cls_concept_track;
-  }
-
-  function renderHistoryOverview() {
-    const tb = currentTrackBlock();
-    if (!tb) return;
-
-    const overall = tb.overall || {};
-    const tiers = tb.tier_comparison || [];
-    const leader = tiers.find((t) => t.tier_key === "t0_leaders_top3");
-    const lowPos = tiers.find((t) => t.tier_key === "low_pos_catchup_top3");
-
-    $("#history-kpis").innerHTML = `
-      <div class="stat-pair"><span>样本事件</span><strong class="num">${tb.total_events.toLocaleString()}</strong></div>
-      <div class="stat-pair"><span>板块5日超额</span><strong class="num ${clsPct(overall.fwd_5d_mean_excess)}">${fmtPct(overall.fwd_5d_mean_excess)}</strong></div>
-      <div class="stat-pair"><span>龙头 T+1→T+5</span><strong class="num"><span class="${clsPct(leader && leader.fwd_1d_mean_excess)}">${fmtPct(leader && leader.fwd_1d_mean_excess)}</span>→<span class="${clsPct(leader && leader.fwd_5d_mean_excess)}">${fmtPct(leader && leader.fwd_5d_mean_excess)}</span></strong></div>
-      <div class="stat-pair"><span>低位补涨5日</span><strong class="num ${clsPct(lowPos && lowPos.fwd_5d_mean_excess)}">${fmtPct(lowPos && lowPos.fwd_5d_mean_excess)}</strong></div>
-      <div class="stat-pair"><span>持续/一日游</span><strong class="num">${fmtPlainPct(overall.sustained_rate, 0)} / ${fmtPlainPct(overall.fade_trap_rate, 0)}</strong></div>
-    `;
-
-    renderTierGroupedBars(tiers);
-    renderSliceCurves(tb);
-    renderTopBoardsChips(tb.top_boards || []);
-  }
-
-  function renderTierGroupedBars(tiers) {
-    const host = $("#chart-tier-bars");
-    const tblHost = $("#table-tier-detail");
-    if (!tiers.length) {
-      host.innerHTML = `<div class="empty-hint">暂无选股分层数据</div>`;
-      return;
-    }
-
-    const keys = [
-      { field: "fwd_1d_mean_excess", label: "T+1", color: "#e4e4e7" },
-      { field: "fwd_3d_mean_excess", label: "T+3", color: "#a1a1aa" },
-      { field: "fwd_5d_mean_excess", label: "T+5", color: "#ef4444" },
-      { field: "fwd_10d_mean_excess", label: "T+10", color: "#e5a93c" },
-    ];
-    const allVals = [];
-    tiers.forEach((t) => keys.forEach((k) => { if (isNum(t[k.field])) allVals.push(t[k.field]); }));
-    const maxV = Math.max(0.008, ...allVals) * 1.24;
-    const minV = Math.min(-0.008, ...allVals) * 1.24;
-    const span = Math.max(0.01, maxV - minV);
-
-    const W = 560;
-    const H = 215;
-    const m = { l: 42, r: 10, t: 14, b: 28 };
-    const pw = W - m.l - m.r;
-    const ph = H - m.t - m.b;
-    const sy = (v) => m.t + ((maxV - v) / span) * ph;
-    const y0 = sy(0);
-
-    let svg = "";
-    [maxV, maxV / 2, 0, minV / 2, minV].forEach((yv) => {
-      const py = sy(yv);
-      const isZ = Math.abs(yv) < 1e-6;
-      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="${isZ ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"}" />`;
-      svg += `<text x="${m.l - 5}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#63636e" font-size="9.5" font-family="ui-monospace,monospace">${(yv * 100).toFixed(1)}%</text>`;
-    });
-
-    const grpW = pw / tiers.length;
-    const bw = Math.min(15, (grpW - 14) / 4);
-    tiers.forEach((t, gi) => {
-      const gx = m.l + gi * grpW + grpW / 2;
-      const startX = gx - (bw * 4 + 6) / 2;
-      const tip = esc(
-        `<b>${tierShortLabel(t.tier_key)}</b> (n=${t.event_count})<br/>` +
-          `T+1 ${fmtPct(t.fwd_1d_mean_excess)} · T+3 ${fmtPct(t.fwd_3d_mean_excess)}<br/>` +
-          `T+5 ${fmtPct(t.fwd_5d_mean_excess)} · T+10 ${fmtPct(t.fwd_10d_mean_excess)}<br/>` +
-          `5日胜率 ${fmtPlainPct(t.fwd_5d_hit_rate)}`
-      );
-      keys.forEach((k, ki) => {
-        const v = isNum(t[k.field]) ? t[k.field] : 0;
-        const x = startX + ki * (bw + 2);
-        const yv = sy(v);
-        const by = v >= 0 ? yv : y0;
-        const bh = Math.max(2, Math.abs(yv - y0));
-        svg += `<rect class="echelon-bar ${v < 0 ? "neg" : ""}" style="animation-delay:${gi * 32 + ki * 14}ms;" x="${x.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5" fill="${k.color}" fill-opacity="0.9" data-tip="${tip}" />`;
-        if (k.label === "T+5") {
-          const ly = v >= 0 ? by - 4 : by + bh + 9;
-          svg += `<text x="${(x + bw / 2).toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="#fca5a5" font-size="9" font-weight="600" font-family="ui-monospace,monospace">${(v * 100).toFixed(2)}%</text>`;
-        }
-      });
-      svg += `<text x="${gx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#a1a1aa" font-size="10.5" font-weight="600">${esc(tierShortLabel(t.tier_key))}</text>`;
-    });
-
-    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
-
-    tblHost.innerHTML = `
-      <table class="data-table">
-        <thead>
-          <tr><th>分层</th><th class="tr">样本</th><th class="tr">T+1</th><th class="tr">T+3</th><th class="tr">T+5</th><th class="tr">T+10</th><th class="tr">胜率</th></tr>
-        </thead>
-        <tbody>
-          ${tiers
-            .map(
-              (t) => `
-            <tr>
-              <td><b>${esc(tierShortLabel(t.tier_key))}</b></td>
-              <td class="tr num c-muted">${t.event_count}</td>
-              <td class="tr num ${clsPct(t.fwd_1d_mean_excess)}">${fmtPct(t.fwd_1d_mean_excess)}</td>
-              <td class="tr num ${clsPct(t.fwd_3d_mean_excess)}">${fmtPct(t.fwd_3d_mean_excess)}</td>
-              <td class="tr num ${clsPct(t.fwd_5d_mean_excess)}" style="font-weight:700;">${fmtPct(t.fwd_5d_mean_excess)}</td>
-              <td class="tr num ${clsPct(t.fwd_10d_mean_excess)}">${fmtPct(t.fwd_10d_mean_excess)}</td>
-              <td class="tr num">${fmtPlainPct(t.fwd_5d_hit_rate)}</td>
-            </tr>
-          `
-            )
-            .join("")}
-        </tbody>
-      </table>
-    `;
-  }
-
-  function renderSliceCurves(tb) {
-    const host = $("#chart-slice-curves");
-    const tblHost = $("#table-slice-detail");
-    const rows = (tb && tb[state.curveDim]) || [];
-    if (!rows.length) {
-      host.innerHTML = `<div class="empty-hint">暂无路径曲线数据</div>`;
-      return;
-    }
-
-    const palette = ["#f4f4f5", "#ef4444", "#e5a93c", "#10b981", "#94a3b8", "#f87171"];
-    const shown = rows.slice(0, 6);
-    const allY = [];
-    shown.forEach((r) => (r.curve || []).forEach((pt) => { if (isNum(pt.mean_cum_excess)) allY.push(pt.mean_cum_excess); }));
-    const maxY = Math.max(0.012, ...allY) * 1.15;
-    const minY = Math.min(-0.012, ...allY) * 1.15;
-    const spanY = Math.max(0.01, maxY - minY);
-
-    const W = 560;
-    const H = 195;
-    const m = { l: 42, r: 12, t: 12, b: 22 };
-    const pw = W - m.l - m.r;
-    const ph = H - m.t - m.b;
-    const sx = (d) => m.l + ((d - -5) / 15) * pw;
-    const sy = (v) => m.t + ((maxY - v) / spanY) * ph;
-
-    let svg = "";
-    [maxY, maxY / 2, 0, minY / 2, minY].forEach((yv) => {
-      const py = sy(yv);
-      const isZ = Math.abs(yv) < 1e-6;
-      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="${isZ ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"}" />`;
-      svg += `<text x="${m.l - 5}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#63636e" font-size="9" font-family="ui-monospace,monospace">${(yv * 100).toFixed(1)}%</text>`;
-    });
-
-    const xT0 = sx(0);
-    svg += `<line x1="${xT0.toFixed(1)}" y1="${m.t}" x2="${xT0.toFixed(1)}" y2="${m.t + ph}" stroke="rgba(244,244,245,0.28)" stroke-dasharray="3 3" />`;
-    svg += `<text x="${xT0.toFixed(1)}" y="${m.t + 10}" text-anchor="middle" fill="#e4e4e7" font-size="9" font-weight="600">T0</text>`;
-
-    [-5, -3, -1, 0, 1, 3, 5, 10].forEach((d) => {
-      const lbl = d === 0 ? "T0" : d > 0 ? `T+${d}` : `T${d}`;
-      svg += `<text x="${sx(d).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#63636e" font-size="9" font-family="ui-monospace,monospace">${lbl}</text>`;
-    });
-
-    let legendHtml = "";
-    shown.forEach((row, idx) => {
-      const color = palette[idx % palette.length];
-      const pts = (row.curve || []).filter((p) => isNum(p.mean_cum_excess));
-      const label = shortSliceLabel(row);
-      legendHtml += `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:#a1a1aa;"><i style="width:10px;height:2px;background:${color};display:inline-block;"></i>${esc(label)} <small class="c-muted num">(${row.count})</small></span>`;
-
-      if (pts.length >= 2) {
-        const dPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.rel_day).toFixed(1)},${sy(p.mean_cum_excess).toFixed(1)}`).join(" ");
-        svg += `<path class="curve-path" style="animation-delay:${idx * 55}ms;" d="${dPath}" fill="none" stroke="${color}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" />`;
-      }
-      pts.forEach((p) => {
-        const dl = p.rel_day === 0 ? "T0" : p.rel_day > 0 ? `T+${p.rel_day}` : `T${p.rel_day}`;
-        const tip = esc(`<b>${label}</b> · ${dl}<br/>累计超额 ${fmtPct(p.mean_cum_excess)}（中位 ${fmtPct(p.median_cum_excess)}）`);
-        svg += `<circle cx="${sx(p.rel_day).toFixed(1)}" cy="${sy(p.mean_cum_excess).toFixed(1)}" r="2.8" fill="${color}" stroke="#0b0b0e" stroke-width="0.8" data-tip="${tip}" />`;
-      });
-    });
-
-    host.innerHTML = `<div class="curve-legend">${legendHtml}</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
-
-    tblHost.innerHTML = `
-      <table class="data-table">
-        <thead><tr><th>分组</th><th class="tr">样本</th><th class="tr">T0</th><th class="tr">T+1</th><th class="tr">T+5</th><th class="tr">持续率</th><th class="tr">一日游</th></tr></thead>
-        <tbody>
-          ${rows
-            .map(
-              (r) => `
-            <tr>
-              <td><b>${esc(shortSliceLabel(r))}</b></td>
-              <td class="tr num c-muted">${r.count}</td>
-              <td class="tr num ${clsPct(r.t0_mean_excess)}">${fmtPct(r.t0_mean_excess)}</td>
-              <td class="tr num ${clsPct(r.fwd_1d_mean_excess)}">${fmtPct(r.fwd_1d_mean_excess)}</td>
-              <td class="tr num ${clsPct(r.fwd_5d_mean_excess)}" style="font-weight:700;">${fmtPct(r.fwd_5d_mean_excess)}</td>
-              <td class="tr num">${fmtPlainPct(r.sustained_rate, 0)}</td>
-              <td class="tr num">${fmtPlainPct(r.fade_trap_rate, 0)}</td>
-            </tr>
-          `
-            )
-            .join("")}
-        </tbody>
-      </table>
-    `;
-  }
-
-  function renderTopBoardsChips(boards) {
-    const host = $("#chart-top-boards");
-    const top10 = boards.slice(0, 10);
-    if (!top10.length) {
-      host.innerHTML = "";
-      return;
-    }
-    host.innerHTML = top10
-      .map(
-        (b) => `
-      <button class="hot-chip" data-board-q="${esc(b.board_name)}" data-tip="${esc(`点击检索 2025 年「${b.board_name}」全部 ${b.event_count} 次催化事件`)}">
-        <span>${esc(b.board_name)}</span>
-        <span class="num ${clsPct(b.fwd_5d_mean_excess)}">${fmtPct(b.fwd_5d_mean_excess, 1)}</span>
-      </button>
-    `
-      )
-      .join("");
-
-    host.querySelectorAll(".hot-chip").forEach((el) => {
-      el.addEventListener("click", () => {
-        $("#sec-event-q").value = el.dataset.boardQ;
-        searchSectorEvents();
-      });
-    });
-  }
-
-  async function searchSectorEvents() {
-    const q = ($("#sec-event-q").value || "").trim();
-    const outcome = $("#sec-event-outcome").value;
-    const params = new URLSearchParams({
-      study_key: state.sectorStudyKey,
-      track: state.historyTrack,
-      limit: "40",
-    });
-    if (q) params.set("q", q);
-    if (outcome) params.set("outcome", outcome);
-
-    try {
-      const page = await apiJson(`/api/v2/sector-study/events?${params.toString()}`);
-      state.sectorEvents = page.items || [];
-      $("#sec-events-meta").textContent = `${page.total.toLocaleString()} 条`;
-      renderSectorEventsList();
-      if (state.sectorEvents.length) {
-        loadSectorEventDetail(state.sectorEvents[0].event_key);
-      } else {
-        $("#sec-event-detail").innerHTML = `<div class="empty-hint">未匹配到历史概念事件</div>`;
-      }
-    } catch (err) {
-      $("#sec-events-meta").textContent = `错误: ${err.message}`;
-    }
-  }
-
-  function renderSectorEventsList() {
-    const host = $("#sec-events-list");
-    host.innerHTML = state.sectorEvents
-      .map((e) => {
-        const active = e.event_key === state.selectedSectorEventKey ? "active" : "";
-        return `
-          <div class="list-item ${active}" data-event-key="${esc(e.event_key)}">
-            <div class="list-item-top">
-              <span class="list-item-name">${esc(e.board_name)} <small class="c-muted num">${esc(e.effective_session.slice(5))}</small></span>
-              ${outcomeBadge(e.outcome_tag)}
-            </div>
-            <div class="list-item-title">${esc(e.title)}</div>
-            <div class="list-item-foot num">
-              <span>T0 <b class="${clsPct(e.t0_excess_ret)}">${fmtPct(e.t0_excess_ret, 1)}</b></span>
-              <span>5日 <b class="${clsPct(e.fwd_5d_excess)}">${fmtPct(e.fwd_5d_excess, 1)}</b></span>
-              <span>低位 <b class="${clsPct(e.low_pos_5d_excess)}">${fmtPct(e.low_pos_5d_excess, 1)}</b></span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    host.querySelectorAll(".list-item").forEach((el) => {
-      el.addEventListener("click", () => loadSectorEventDetail(el.dataset.eventKey));
-    });
-  }
-
-  async function loadSectorEventDetail(eventKey) {
-    state.selectedSectorEventKey = eventKey;
-    $$("#sec-events-list .list-item").forEach((el) => el.classList.toggle("active", el.dataset.eventKey === eventKey));
-    const host = $("#sec-event-detail");
-
-    try {
-      const detail = await apiJson(
-        `/api/v2/sector-study/events/${encodeURIComponent(eventKey)}?study_key=${encodeURIComponent(state.sectorStudyKey)}`
-      );
-      const ev = detail.event;
-      const peers = detail.contrasting_peers || [];
-      const tierEntries = Object.entries(ev.tier_outcomes || {});
-      const picks = (ev.screened_picks || []).slice(0, 8);
-
-      const picksHtml = picks.length
-        ? `
-          <div style="margin-top:10px;">
-            <table class="data-table">
-              <thead><tr><th>分层</th><th>标的</th><th class="tr">T0</th><th class="tr">T+1</th><th class="tr">T+5</th></tr></thead>
-              <tbody>
-                ${picks
-                  .map(
-                    (p) => `
-                  <tr>
-                    <td><span class="tag tag-muted">${esc(tierShortLabel(p.tier))}</span></td>
-                    <td>
-                      <div class="stock-cell">
-                        ${p.is_core ? `<span class="core-star">★</span>` : ""}
-                        <span class="stock-name">${esc(p.security_name)}</span>
-                        ${p.assoc_desc ? `<span class="logic-tip" data-tip="${esc(p.assoc_desc)}">逻辑</span>` : ""}
-                      </div>
-                    </td>
-                    <td class="tr num ${clsPct(p.t0_excess_ret)}">${fmtPct(p.t0_excess_ret, 1)}</td>
-                    <td class="tr num ${clsPct(p.fwd_1d_excess)}">${fmtPct(p.fwd_1d_excess, 1)}</td>
-                    <td class="tr num ${clsPct(p.fwd_5d_excess)}" style="font-weight:700;">${fmtPct(p.fwd_5d_excess, 1)}</td>
-                  </tr>
-                `
-                  )
-                  .join("")}
-              </tbody>
-            </table>
-          </div>
-        `
-        : "";
-
-      const peersHtml = peers.length
-        ? `
-          <div style="margin-top:10px;">
-            <span class="pane-meta">同类反例/正例对照</span>
-            <div class="peers-row">
-              ${peers
-                .slice(0, 4)
-                .map(
-                  (p) => `
-                <button class="peer-btn" data-peer-key="${esc(p.event_key)}">
-                  ${outcomeBadge(p.outcome_tag)}
-                  <span>${esc(p.board_name)} ${esc(p.effective_session.slice(5))}</span>
-                  <b class="num ${clsPct(p.fwd_5d_excess)}">${fmtPct(p.fwd_5d_excess, 1)}</b>
-                </button>
-              `
-                )
-                .join("")}
-            </div>
-          </div>
-        `
-        : "";
-
-      host.innerHTML = `
-        <div class="detail-animate">
-          <div class="detail-head-row">
-            <div class="head-title-wrap">
-              <span class="pane-title" style="font-size:14.5px;">${esc(ev.board_name)}</span>
-              <span class="pane-meta num">${esc(ev.effective_session)}</span>
-              ${outcomeBadge(ev.outcome_tag)}
-              <span class="tag tag-ivory">${timingShort(ev.timing_bucket)}</span>
-              ${ev.news_level === "B" ? `<span class="tag tag-up">B级</span>` : ""}
-            </div>
-            <div class="num" style="font-size:11.5px;color:#a1a1aa;">
-              前3日 <b class="${clsPct(ev.pre_ret_3d)}">${fmtPct(ev.pre_ret_3d, 1)}</b> ·
-              T0 <b class="${clsPct(ev.t0_excess_ret)}">${fmtPct(ev.t0_excess_ret, 1)}</b> ·
-              5日 <b class="${clsPct(ev.fwd_5d_excess)}">${fmtPct(ev.fwd_5d_excess, 1)}</b>
-            </div>
-          </div>
-          <div class="detail-quote">
-            <div class="detail-quote-title">${esc(ev.title)}</div>
-            <div class="detail-quote-sub num">${esc(ev.published_at_shanghai)} · 同概念 ${ev.article_count} 讯</div>
-          </div>
-          <div class="kline-wrap">${renderKlineSvg(ev.kline_window || [], `${ev.board_name} T-5~T+10 K线与累计超额`)}</div>
-          ${renderEventTierMiniBars(tierEntries)}
-          ${picksHtml}
-          ${peersHtml}
-        </div>
-      `;
-
-      host.querySelectorAll("[data-peer-key]").forEach((btn) => {
-        btn.addEventListener("click", () => loadSectorEventDetail(btn.dataset.peerKey));
-      });
-    } catch (err) {
-      host.innerHTML = `<div class="empty-hint">加载失败: ${esc(err.message)}</div>`;
-    }
-  }
-
-  function renderEventTierMiniBars(entries) {
-    if (!entries.length) return "";
-    const vals = entries.map(([, m]) => (isNum(m.fwd_5d_excess) ? m.fwd_5d_excess : 0));
-    const maxAbs = Math.max(0.02, ...vals.map((x) => Math.abs(x)));
-    const rows = entries
-      .map(([k, m], idx) => {
-        const v = isNum(m.fwd_5d_excess) ? m.fwd_5d_excess : 0;
-        const w = Math.max(4, Math.min(100, (Math.abs(v) / maxAbs) * 100));
-        const fill = v >= 0 ? "#ef4444" : "#10b981";
-        return `
-          <div style="display:grid;grid-template-columns:62px 1fr 56px;align-items:center;gap:8px;font-size:11.5px;">
-            <span class="c-muted">${esc(tierShortLabel(k))}</span>
-            <div style="height:6px;background:rgba(255,255,255,0.05);border-radius:2px;overflow:hidden;">
-              <div class="mini-bar-fill" style="width:${w.toFixed(0)}%;background:${fill};animation-delay:${idx * 28}ms;"></div>
-            </div>
-            <span class="num tr ${clsPct(m.fwd_5d_excess)}" style="font-weight:600;">${fmtPct(m.fwd_5d_excess, 1)}</span>
-          </div>
-        `;
-      })
-      .join("");
-    return `<div style="margin-top:9px;display:flex;flex-direction:column;gap:4px;">${rows}</div>`;
-  }
-
-  // ---- Reusable Candlestick + Volume + Cum Excess SVG ----
-  function renderKlineSvg(bars, titleText) {
-    const valid = (bars || []).filter((b) => isNum(b.close));
-    if (!valid.length) return `<div class="empty-hint">暂无 K 线窗口</div>`;
-
-    const W = 560;
-    const H = 205;
-    const m = { l: 42, r: 42, t: 18, b: 20 };
-    const pw = W - m.l - m.r;
-    const priceH = 118;
-    const volTop = m.t + priceH + 10;
-    const volH = H - volTop - m.b;
-
-    const highs = valid.map((b) => (isNum(b.high) ? b.high : b.close));
-    const lows = valid.map((b) => (isNum(b.low) ? b.low : b.close));
-    const pMax = Math.max(...highs);
-    const pMin = Math.min(...lows);
-    const pPad = Math.max((pMax - pMin) * 0.1, pMax * 0.01);
-    const yHi = pMax + pPad;
-    const yLo = Math.max(0, pMin - pPad);
-
-    const cumVals = bars.map((b) => (isNum(b.cum_excess_from_t_minus_1) ? b.cum_excess_from_t_minus_1 : 0));
-    const cMax = Math.max(0.03, ...cumVals) * 1.15;
-    const cMin = Math.min(-0.03, ...cumVals) * 1.15;
-    const maxAmt = Math.max(1, ...bars.map((b) => (isNum(b.amount) ? b.amount : b.volume || 0)));
-
-    const step = pw / bars.length;
-    const cw = Math.max(4.5, Math.min(15, step * 0.56));
-    const syP = (v) => m.t + ((yHi - v) / Math.max(1e-6, yHi - yLo)) * priceH;
-    const syC = (v) => m.t + ((cMax - v) / Math.max(1e-6, cMax - cMin)) * priceH;
-
-    let svg = `
-      <text x="${m.l}" y="11" fill="#a1a1aa" font-size="10" font-weight="600">${esc(titleText)}</text>
-      <text x="${W - m.r}" y="11" text-anchor="end" fill="#e5a93c" font-size="9.5">--- 累计超额</text>
-    `;
-
-    [yHi, (yHi + yLo) / 2, yLo].forEach((pv) => {
-      const py = syP(pv);
-      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="rgba(255,255,255,0.05)" />`;
-      svg += `<text x="${m.l - 4}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#52525b" font-size="8.5" font-family="ui-monospace,monospace">${pv.toFixed(2)}</text>`;
-    });
-
-    [cMax, 0, cMin].forEach((cv) => {
-      svg += `<text x="${W - m.r + 4}" y="${(syC(cv) + 3).toFixed(1)}" fill="#e5a93c" fill-opacity="0.8" font-size="8.5" font-family="ui-monospace,monospace">${(cv * 100).toFixed(0)}%</text>`;
-    });
-
-    let excessPath = "";
-    bars.forEach((b, i) => {
-      const cx = m.l + i * step + step / 2;
-      const dl = b.rel_day === 0 ? "T0" : b.rel_day > 0 ? `T+${b.rel_day}` : `T${b.rel_day}`;
-      if (b.rel_day === 0) {
-        svg += `<rect x="${(cx - step / 2).toFixed(1)}" y="${m.t}" width="${step.toFixed(1)}" height="${H - m.t - m.b}" fill="rgba(244,244,245,0.06)" />`;
-      }
-
-      const tip = esc(
-        `<b>${dl}</b> (${b.session_date})<br/>` +
-          `开 ${fmtNum(b.open)} 高 ${fmtNum(b.high)} 低 ${fmtNum(b.low)} 收 ${fmtNum(b.close)}<br/>` +
-          `日涨跌 ${fmtPct(b.daily_ret)} · 超额 ${fmtPct(b.excess_ret)} · 累计 ${fmtPct(b.cum_excess_from_t_minus_1)}`
-      );
-
-      if (isNum(b.close)) {
-        const open = isNum(b.open) ? b.open : b.close;
-        const high = isNum(b.high) ? b.high : Math.max(open, b.close);
-        const low = isNum(b.low) ? b.low : Math.min(open, b.close);
-        const up = b.close >= open;
-        const color = up ? "#ef4444" : "#10b981";
-        const yTop = syP(Math.max(open, b.close));
-        const yBot = syP(Math.min(open, b.close));
-        const bodyH = Math.max(1.5, yBot - yTop);
-
-        svg += `<g data-tip="${tip}">`;
-        svg += `<line x1="${cx.toFixed(1)}" y1="${syP(high).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${syP(low).toFixed(1)}" stroke="${color}" stroke-width="1.1" />`;
-        svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${cw.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}" fill-opacity="0.9" rx="1" />`;
-        const amtVal = isNum(b.amount) ? b.amount : b.volume || 0;
-        const vh = Math.max(1.5, (amtVal / maxAmt) * (volH - 2));
-        svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${(volTop + volH - vh).toFixed(1)}" width="${cw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${color}" fill-opacity="0.45" rx="1" />`;
-        svg += `</g>`;
-      }
-
-      if (isNum(b.cum_excess_from_t_minus_1)) {
-        excessPath += `${excessPath ? " L" : "M"}${cx.toFixed(1)},${syC(b.cum_excess_from_t_minus_1).toFixed(1)}`;
-      }
-      if (b.rel_day === -5 || b.rel_day === -2 || b.rel_day === 0 || b.rel_day === 3 || b.rel_day === 5 || b.rel_day === 10) {
-        svg += `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="${b.rel_day === 0 ? "#f4f4f5" : "#52525b"}" font-size="9" font-weight="${b.rel_day === 0 ? "700" : "400"}" font-family="ui-monospace,monospace">${dl}</text>`;
-      }
-    });
-
-    if (excessPath) {
-      svg += `<path class="curve-path" d="${excessPath}" fill="none" stroke="#e5a93c" stroke-width="1.6" stroke-dasharray="4 2.5" pointer-events="none" />`;
-    }
-
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
-  }
-
   // ==================== TAB 2: 主线轮动 (Live Multi-Day Heat Matrix & Lifecycle) ====================
   async function loadRotationTab() {
     state.rotationLoaded = true;
@@ -2270,13 +1648,13 @@
         return `
           <article class="news-item" style="animation-delay:${Math.min(i * 18, 220)}ms;">
             <div class="news-top">
-              <div class="news-tags">
+              <div class="news-top-left">
                 ${recapTag}
                 <span class="tag ${lvlCls}">${esc(n.level)}级</span>
                 ${n.primary_topic ? `<span class="tag tag-muted">${esc(n.primary_topic)}</span>` : ""}
-                <button class="news-sim-btn" data-sim-title="${esc(n.title)}" data-sim-id="${esc(n.public_id)}" data-sim-before="${esc(n.published_at)}">历史类似</button>
+                <span class="news-time num">${esc(n.published_at_shanghai.slice(5, 16))}</span>
               </div>
-              <span class="news-time num">${esc(n.published_at_shanghai.slice(5, 16))}</span>
+              <button class="similar-btn" data-xray-sim-idx="${i}" title="在历史财联社新闻库中检索类似催化">历史类似</button>
             </div>
             <div class="news-title">${esc(n.title)}</div>
             ${n.content_excerpt && n.content_excerpt !== n.title ? `<div class="news-excerpt">${esc(n.content_excerpt)}</div>` : ""}
@@ -2285,14 +1663,11 @@
       })
       .join("");
 
-    host.querySelectorAll(".news-sim-btn").forEach((btn) => {
+    host.querySelectorAll("[data-xray-sim-idx]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        openSimilarNewsModal(
-          btn.getAttribute("data-sim-title"),
-          btn.getAttribute("data-sim-before"),
-          btn.getAttribute("data-sim-id")
-        );
+        const item = shown[Number(btn.dataset.xraySimIdx)];
+        if (item) openSimilarNewsModal(item);
       });
     });
   }
@@ -2303,17 +1678,10 @@
     loadDailyTab(e.target.value);
   });
 
-  $("#btn-open-archive").addEventListener("click", () => {
-    if (state.activeTab === "archive") switchTab(state.prevMainTab || "daily");
-    else switchTab("archive");
-  });
-  $("#btn-close-archive").addEventListener("click", () => switchTab(state.prevMainTab || "daily"));
-
   $("#btn-refresh").addEventListener("click", () => {
     if (state.activeTab === "daily") loadDailyTab(state.selectedBriefDate);
     else if (state.activeTab === "rotation") loadRotationTab();
     else if (state.activeTab === "xray") loadStockXray(state.xraySymbol);
-    else if (state.activeTab === "archive") loadHistoryTab();
   });
 
   $$("#rotation-days-tabs .seg").forEach((btn) => {
@@ -2403,51 +1771,6 @@
       if (board) renderBoardStockTable(board);
     });
   });
-
-  $$("#history-track-tabs .seg").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.historyTrack = btn.dataset.track;
-      $$("#history-track-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
-      renderHistoryOverview();
-      searchSectorEvents();
-    });
-  });
-
-  $$("#curve-dim-tabs .seg").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.curveDim = btn.dataset.dim;
-      $$("#curve-dim-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
-      renderSliceCurves(currentTrackBlock());
-    });
-  });
-
-  $("#btn-toggle-tier-view").addEventListener("click", () => {
-    state.tierViewTable = !state.tierViewTable;
-    $("#chart-tier-bars").classList.toggle("hidden", state.tierViewTable);
-    $("#table-tier-detail").classList.toggle("hidden", !state.tierViewTable);
-    $("#btn-toggle-tier-view").textContent = state.tierViewTable ? "图表" : "明细";
-  });
-
-  $("#btn-toggle-slice-view").addEventListener("click", () => {
-    state.sliceViewTable = !state.sliceViewTable;
-    $("#chart-slice-curves").classList.toggle("hidden", state.sliceViewTable);
-    $("#table-slice-detail").classList.toggle("hidden", !state.sliceViewTable);
-    $("#btn-toggle-slice-view").textContent = state.sliceViewTable ? "图表" : "明细";
-  });
-
-  $("#btn-m4-report").addEventListener("click", async () => {
-    const expId = state.sectorOverview && state.sectorOverview.summary && state.sectorOverview.summary.experiment_id;
-    if (!expId) return openModal("M4 检验报告", "暂无关联实验 ID");
-    try {
-      openModal("M4 样本外检验报告", await apiText(`/api/v2/experiments/${encodeURIComponent(expId)}/report`));
-    } catch (err) {
-      openModal("加载失败", err.message);
-    }
-  });
-
-  $("#btn-sec-search").addEventListener("click", searchSectorEvents);
-  $("#sec-event-q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchSectorEvents(); });
-  $("#sec-event-outcome").addEventListener("change", searchSectorEvents);
 
   // ==================== Boot ====================
   requestAnimationFrame(() => updateNavSlider(true));

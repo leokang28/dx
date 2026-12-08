@@ -1,20 +1,126 @@
-use dx::infrastructure::database::MIGRATOR;
+use chrono::Utc;
+use dx::{
+    domain::market_catalog::ConceptMemberInfo,
+    infrastructure::{database::MIGRATOR, store::PgStore},
+};
 use sqlx::PgPool;
 
-#[sqlx::test]
-async fn migrations_are_repeatable(pool: PgPool) -> sqlx::Result<()> {
+#[sqlx::test(migrations = "./migrations")]
+async fn lean_schema_has_exact_four_native_tables_and_repeatable_migrations(pool: PgPool) {
+    // Re-running migrations must be a clean no-op.
     MIGRATOR.run(&pool).await.unwrap();
-    MIGRATOR.run(&pool).await.unwrap();
-    let family: String = sqlx::query_scalar("SELECT schema_family FROM schema_identity")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(family, "dx-v2");
-    let name: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await?;
-    assert!(
-        name.starts_with("_sqlx_test_"),
-        "test must use an isolated database"
+
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename FROM pg_tables
+         WHERE schemaname = 'public' AND tablename <> '_sqlx_migrations'
+         ORDER BY tablename",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tables,
+        vec![
+            "cls_concept_board",
+            "daily_brief",
+            "news_enrichment",
+            "schema_identity",
+        ]
     );
-    Ok(())
+
+    let (family, version): (String, String) =
+        sqlx::query_as("SELECT schema_family, schema_version FROM schema_identity WHERE singleton")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(family, "dx-v2");
+    assert_eq!(version, "3.0.0");
+
+    PgStore::new(pool).ready().await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn daily_brief_forbids_update_and_delete(pool: PgPool) {
+    let id = uuid::Uuid::new_v4();
+    let hash = "a".repeat(64);
+    sqlx::query(
+        "INSERT INTO daily_brief (
+            id, report_date, market_session_date, is_trading_day, as_of, as_of_shanghai,
+            revision_key, brief_version, brief_json, content_hash
+         ) VALUES (
+            $1, '2026-12-08', '2026-12-08', true, now(), '2026-12-08 21:00:00',
+            'rev-1', 'dx-daily-brief-v1', '{}'::jsonb, $2
+         )",
+    )
+    .bind(id)
+    .bind(&hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let upd = sqlx::query("UPDATE daily_brief SET top_concept = 'mutated' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        upd.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+
+    let del = sqlx::query("DELETE FROM daily_brief WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        del.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cls_concept_board_upsert_is_idempotent(pool: PgPool) {
+    let store = PgStore::new(pool.clone());
+    let members = vec![
+        ConceptMemberInfo {
+            code: "000158.SZ".into(),
+            name: "常山北明".into(),
+            is_core: true,
+            weight: 100,
+            assoc_desc: "华为昇腾生态核心合作伙伴".into(),
+        },
+        ConceptMemberInfo {
+            code: "002261.SZ".into(),
+            name: "拓维信息".into(),
+            is_core: true,
+            weight: 95,
+            assoc_desc: "昇腾服务器整机与鸿蒙生态".into(),
+        },
+        ConceptMemberInfo {
+            code: "600410.SH".into(),
+            name: "华胜天成".into(),
+            is_core: false,
+            weight: 60,
+            assoc_desc: "智算中心算力集成".into(),
+        },
+    ];
+    let now = Utc::now();
+    store
+        .upsert_cls_concept_board("cls82534", "华为昇腾", true, &members, now)
+        .await
+        .unwrap();
+    store
+        .upsert_cls_concept_board("cls82534", "华为昇腾", true, &members, now)
+        .await
+        .unwrap();
+
+    let (cnt, core_cnt): (i64, i32) = sqlx::query_as(
+        "SELECT count(*), max(core_count) FROM cls_concept_board WHERE board_code = 'cls82534'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cnt, 1);
+    assert_eq!(core_cnt, 2);
 }

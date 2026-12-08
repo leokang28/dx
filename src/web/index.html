@@ -31,7 +31,6 @@
         <select id="brief-date-select" class="ctrl-select" aria-label="复盘日期"></select>
         <button id="btn-open-md" class="ctrl-btn" title="查看或复制今日 Markdown 复盘简报">简报</button>
       </div>
-      <button id="btn-open-archive" class="ctrl-btn" title="查看 2025 全年离线事件研究与 M4 实证统计库">2025实证</button>
       <button id="btn-refresh" class="ctrl-btn" title="刷新当前数据">刷新</button>
     </div>
   </header>
@@ -224,91 +223,9 @@
         </section>
       </div>
     </section>
-
-    <!-- ==================== SECONDARY VIEW: 2025 实证库 (Preserved Offline Event Study) ==================== -->
-    <section id="tab-archive" class="view-pane">
-      <div class="ribbon history-ribbon">
-        <div class="ctrl-group">
-          <span class="tag tag-ivory">2025 离线实证库</span>
-          <div class="seg-track seg-compact" id="history-track-tabs">
-            <button class="seg active" data-track="cls_concept">财联社 398 概念</button>
-            <button class="seg" data-track="sw_industry">申万 31 行业对照</button>
-          </div>
-        </div>
-        <div class="ribbon-metrics" id="history-kpis"></div>
-        <div class="ctrl-group">
-          <button id="btn-m4-report" class="ctrl-btn">M4 检验报告</button>
-          <button id="btn-close-archive" class="ctrl-btn ctrl-accent">返回复盘</button>
-        </div>
-      </div>
-
-      <div class="cockpit-2-history">
-        <div class="history-left">
-          <div class="pane pane-half">
-            <div class="pane-head">
-              <div class="head-title-wrap">
-                <span class="pane-title">2025 概念催化后 6 类选股分层超额（T+1 / T+3 / T+5 / T+10）</span>
-              </div>
-              <div class="head-actions">
-                <span class="subbar-legend">
-                  <span><i class="sq sq-1"></i>T+1</span>
-                  <span><i class="sq sq-3"></i>T+3</span>
-                  <span><i class="sq sq-5"></i>T+5</span>
-                  <span><i class="sq sq-10"></i>T+10</span>
-                </span>
-                <button class="ctrl-btn ctrl-xs" id="btn-toggle-tier-view">明细</button>
-              </div>
-            </div>
-            <div class="pane-chart-fill" id="chart-tier-bars"></div>
-            <div class="pane-scroll hidden" id="table-tier-detail"></div>
-          </div>
-
-          <div class="pane pane-half">
-            <div class="pane-head">
-              <div class="seg-track seg-compact" id="curve-dim-tabs">
-                <button class="seg active" data-dim="by_pre_runup">前3日抢跑</button>
-                <button class="seg" data-dim="by_timing">发布时点</button>
-                <button class="seg" data-dim="by_level_and_topic">电报级别</button>
-                <button class="seg" data-dim="by_t0_reaction">首日形态</button>
-                <button class="seg" data-dim="by_news_heat">消息密度</button>
-              </div>
-              <button class="ctrl-btn ctrl-xs" id="btn-toggle-slice-view">明细</button>
-            </div>
-            <div class="pane-chart-fill" id="chart-slice-curves"></div>
-            <div class="pane-scroll hidden" id="table-slice-detail"></div>
-          </div>
-        </div>
-
-        <div class="pane history-right">
-          <div class="pane-head">
-            <div class="filter-inline">
-              <input id="sec-event-q" class="ctrl-input" type="search" placeholder="搜2025概念/关键词，如 人形机器人、CPO" />
-              <select id="sec-event-outcome" class="ctrl-select">
-                <option value="">全部结果</option>
-                <option value="sustained_theme">持续发酵</option>
-                <option value="one_day_fade_trap">一日游</option>
-                <option value="silent_board">哑火</option>
-                <option value="negative_drop">下跌</option>
-              </select>
-              <button id="btn-sec-search" class="ctrl-btn ctrl-accent">检索</button>
-            </div>
-            <span class="pane-meta num" id="sec-events-meta"></span>
-          </div>
-
-          <div class="hot-chips-bar" id="chart-top-boards"></div>
-
-          <div class="replay-cockpit">
-            <div class="pane-scroll replay-list" id="sec-events-list"></div>
-            <div class="pane-scroll replay-detail" id="sec-event-detail">
-              <div class="empty-hint">选择左侧事件查看 T-5 ~ T+10 K 线与分层收益</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
   </main>
 
-  <!-- Modal for Markdown Brief / M4 Report -->
+  <!-- Modal for Markdown Brief / Similar Historical News -->
   <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet">
       <div class="modal-head">

@@ -1,24 +1,14 @@
-//! HTTP transport and response mapping. This local-only M0 service has no user accounts.
-mod candidates;
-mod episodes;
+//! HTTP transport for DX post-close review terminal.
 mod error;
-mod explanations;
-mod history;
-mod jobs;
-mod members;
-mod outcomes;
-mod roles;
-mod states;
-mod themes;
 mod v2;
-use crate::infrastructure::facts::PgStore;
+use crate::infrastructure::store::PgStore;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::get,
 };
 use error::ApiError;
 use serde::Serialize;
@@ -29,12 +19,14 @@ struct Health {
     status: &'static str,
     build_fingerprint: &'static str,
 }
+
 async fn live() -> Json<Health> {
     Json(Health {
         status: "live",
         build_fingerprint: crate::BUILD_FINGERPRINT,
     })
 }
+
 async fn ready(State(store): State<PgStore>) -> Result<Json<Health>, ApiError> {
     store.ready().await?;
     Ok(Json(Health {
@@ -42,132 +34,36 @@ async fn ready(State(store): State<PgStore>) -> Result<Json<Health>, ApiError> {
         build_fingerprint: crate::BUILD_FINGERPRINT,
     }))
 }
+
 async fn observe(request: Request, next: Next) -> Response {
     let request_id = uuid::Uuid::new_v4().to_string();
     let start = Instant::now();
-    let seconds = if matches!(request.uri().path(), "/explanations/query" | "/roles/query") {
-        25
-    } else {
-        15
+    let mut response = match tokio::time::timeout(Duration::from_secs(15), next.run(request)).await
+    {
+        Ok(response) => response,
+        Err(_) => error::response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "request_timeout",
+            true,
+            None,
+        ),
     };
-    let mut response =
-        match tokio::time::timeout(Duration::from_secs(seconds), next.run(request)).await {
-            Ok(response) => response,
-            Err(_) => error::response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "request_timeout",
-                true,
-                None,
-            ),
-        };
     response.headers_mut().insert(
         "x-request-id",
         HeaderValue::from_str(&request_id).expect("UUID header"),
     );
-    tracing::info!(%request_id,status=response.status().as_u16(),elapsed_ms=start.elapsed().as_millis() as u64,"http request completed");
+    tracing::info!(
+        %request_id,
+        status = response.status().as_u16(),
+        elapsed_ms = start.elapsed().as_millis() as u64,
+        "http request completed"
+    );
     response
 }
+
 pub fn router(store: PgStore) -> Router {
     Router::new()
         .merge(v2::routes())
-        .route("/history/rules", get(history::rules))
-        .route(
-            "/history/jobs",
-            post(history::create).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
-        )
-        .route("/history/jobs/{id}", get(history::status))
-        .route("/history/jobs/{id}/cancel", post(history::cancel))
-        .route("/history/runs/{id}", get(history::result))
-        .route(
-            "/history/runs/{id}/pages",
-            post(history::pages).layer(DefaultBodyLimit::max(8192)),
-        )
-        .route(
-            "/history/runs/{id}/days/{day}",
-            post(history::day).layer(DefaultBodyLimit::max(8192)),
-        )
-        .route("/outcomes/rules", get(outcomes::rules))
-        .route(
-            "/outcomes/jobs",
-            post(outcomes::create).layer(DefaultBodyLimit::max(65536)),
-        )
-        .route("/outcomes/jobs/{id}", get(outcomes::status))
-        .route("/outcomes/jobs/{id}/cancel", post(outcomes::cancel))
-        .route("/outcomes/runs/{id}", get(outcomes::result))
-        .route("/outcomes/runs/{id}/detail", get(outcomes::detail))
-        .route("/outcomes/runs/{id}/windows", get(outcomes::windows))
-        .route("/states/rules", get(states::rules))
-        .route(
-            "/states/jobs",
-            post(states::create).layer(DefaultBodyLimit::max(65536)),
-        )
-        .route("/states/jobs/{id}", get(states::status))
-        .route("/states/jobs/{id}/cancel", post(states::cancel))
-        .route("/states/runs/{id}", get(states::result))
-        .route("/states/runs/{id}/snapshots", get(states::snapshots))
-        .route("/episodes/rules", get(episodes::rules))
-        .route(
-            "/episodes/jobs",
-            post(episodes::create).layer(DefaultBodyLimit::max(32768)),
-        )
-        .route("/episodes/jobs/{id}", get(episodes::status))
-        .route("/episodes/jobs/{id}/cancel", post(episodes::cancel))
-        .route("/episodes/runs/{id}", get(episodes::result))
-        .route("/episodes/runs/{id}/snapshots", get(episodes::snapshots))
-        .route("/episodes/runs/{id}/relations", get(episodes::relations))
-        .route("/episodes/runs/{id}/absences", get(episodes::absences))
-        .route("/episodes/runs/{id}/timeline", get(episodes::timeline))
-        .route("/roles/rules", get(roles::rules))
-        .route(
-            "/roles/query",
-            post(roles::query).layer(DefaultBodyLimit::max(8192)),
-        )
-        .route("/explanations/rules", get(explanations::rules))
-        .route(
-            "/explanations/query",
-            post(explanations::query).layer(DefaultBodyLimit::max(32768)),
-        )
-        .route("/members/rules", get(members::rules))
-        .route(
-            "/members/jobs",
-            post(members::create).layer(DefaultBodyLimit::max(32768)),
-        )
-        .route("/members/jobs/{id}", get(members::status))
-        .route("/members/jobs/{id}/cancel", post(members::cancel))
-        .route("/members/runs/{id}", get(members::result))
-        .route("/members/runs/{id}/securities", get(members::securities))
-        .route("/members/runs/{id}/pool", get(members::pool))
-        .route(
-            "/themes/jobs",
-            post(themes::create).layer(DefaultBodyLimit::max(32768)),
-        )
-        .route("/themes/jobs/{id}", get(themes::status))
-        .route("/themes/jobs/{id}/cancel", post(themes::cancel))
-        .route("/themes/runs/{id}", get(themes::result))
-        .route("/themes/runs/{id}/observations", get(themes::observations))
-        .route("/themes/runs/{id}/links", get(themes::links))
-        .route(
-            "/candidate/jobs",
-            post(candidates::create).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
-        )
-        .route("/candidate/jobs/{id}", get(candidates::status))
-        .route("/candidate/jobs/{id}/cancel", post(candidates::cancel))
-        .route("/candidate/reports/{id}", get(candidates::report))
-        .route("/candidate/reports/{id}/news", get(candidates::news))
-        .route(
-            "/candidate/reports/{id}/securities",
-            get(candidates::securities),
-        )
-        .route("/candidate/reports/{id}/groups", get(candidates::groups))
-        .route("/candidate/reports/{id}/edges", get(candidates::edges))
-        .route(
-            "/candidate/reports/{id}/news/{ordinal}/evidence",
-            get(candidates::evidence),
-        )
-        .route("/data-quality", get(history::quality))
-        .route("/replay/jobs", post(jobs::create))
-        .route("/replay/jobs/{id}", get(jobs::status))
-        .route("/replay/jobs/{id}/snapshots", get(history::snapshots))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .fallback(|| async { error::response(StatusCode::NOT_FOUND, "not_found", false, None) })
