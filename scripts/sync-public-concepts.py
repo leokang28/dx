@@ -196,8 +196,9 @@ def main() -> None:
             f") ON CONFLICT (source, fact_kind, logical_fact_id, source_revision_key, parser_version) DO NOTHING;"
         )
     sql_lines.append("COMMIT;")
+    pg_container = os.environ.get("DX_PG_CONTAINER", "touyan-postgres-1")
     proc = subprocess.run(
-        ["docker", "exec", "-i", "dx-v2-postgres-1", "psql", "-U", "postgres", "-d", "dx_v2", "-v", "ON_ERROR_STOP=1", "-q"],
+        ["docker", "exec", "-i", pg_container, "psql", "-U", "postgres", "-d", "dx_v2", "-v", "ON_ERROR_STOP=1", "-q"],
         input="\n".join(sql_lines),
         text=True,
         capture_output=True,
