@@ -33,13 +33,15 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 pub const DEFAULT_CDC_CONSUMER_ID: &str = "dx-news-enrichment";
-const THEME_RERANK_MIN_LOGIT: f64 = -0.50;
-const MEMBER_RERANK_MIN_LOGIT: f64 = -0.50;
+const THEME_RERANK_MIN_LOGIT: f64 = 0.60;
+const MEMBER_RERANK_MIN_LOGIT: f64 = 0.0;
 
 #[derive(Deserialize)]
 struct StoredClsBoard {
     board_code: String,
     board_name: String,
+    #[serde(default)]
+    is_thematic_concept: Option<bool>,
     members: Vec<ConceptMemberInfo>,
 }
 
@@ -82,6 +84,12 @@ impl PgStore {
                         "invalid concept board json",
                     )
                 })?;
+            let is_thematic = parsed
+                .is_thematic_concept
+                .unwrap_or(parsed.members.len() <= 400);
+            if !is_thematic || parsed.members.len() < 3 || parsed.members.len() > 400 {
+                continue;
+            }
             board_names.insert(parsed.board_code.clone(), parsed.board_name.clone());
             for m in &parsed.members {
                 member_names.insert((parsed.board_code.clone(), m.code.clone()), m.name.clone());

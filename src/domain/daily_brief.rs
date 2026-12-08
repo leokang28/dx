@@ -198,7 +198,8 @@ fn round6(v: f64) -> f64 {
     if !v.is_finite() {
         0.0
     } else {
-        (v * 1_000_000.0).round() / 1_000_000.0
+        let r = (v * 1_000_000.0).round() / 1_000_000.0;
+        if r == 0.0 { 0.0 } else { r }
     }
 }
 
@@ -862,31 +863,65 @@ pub fn build_daily_linkage_brief(
                     matched_news_title: rel.map(|(_, t)| t.clone()),
                 }
             };
-            let mut top_stocks: Vec<BoardStockRankRow> = active_mems
-                .iter()
-                .take(15)
-                .enumerate()
-                .map(|(i, (m, st))| to_rank_row(i + 1, m, st))
-                .collect();
-            // Guarantee up to 3 top semantically business-relevant core stocks are visible even if
-            // their intraday gain ranked beyond #15 (critical for evening post-close catalysts!).
-            if active_mems.len() > 15 {
-                let mut extra_rel: Vec<(usize, f64, &ConceptMemberInfo, &StockSnapshot)> =
-                    active_mems
-                        .iter()
-                        .enumerate()
-                        .skip(15)
-                        .filter_map(|(i, (m, st))| {
-                            stock_relevance_map
-                                .get(&(b.board_code.clone(), st.code.clone()))
-                                .map(|(sc, _)| (i + 1, *sc, *m, *st))
-                        })
-                        .collect();
-                extra_rel.sort_by(|a, c| c.1.total_cmp(&a.1));
-                for (rk, _, m, st) in extra_rel.into_iter().take(3) {
-                    top_stocks.push(to_rank_row(rk, m, st));
+            // 4-way union candidate pool per board (prevents oversized intraday spikes from
+            // hiding 5-day trend leaders, high-turnover institutional cores, or RAG-matched stocks):
+            //   1) Intraday gain Top 12
+            //   2) 5-day trend leaders Top 6 (`ret_5d`)
+            //   3) High-turnover institutional cores Top 6 (`amount_cny`)
+            //   4) Semantically business-relevant stocks Top 4 (`news_relevance_score`)
+            let mut picked_indices: Vec<usize> = Vec::with_capacity(28);
+            let mut seen_idx: BTreeSet<usize> = BTreeSet::new();
+            let mut push_idx = |idx: usize| {
+                if seen_idx.insert(idx) {
+                    picked_indices.push(idx);
                 }
+            };
+            for i in 0..active_mems.len().min(12) {
+                push_idx(i);
             }
+            // 2) 5-day trend leaders Top 6
+            let mut by_5d: Vec<(usize, f64)> = active_mems
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, st))| st.ret_5d.map(|r| (i, r)))
+                .collect();
+            by_5d.sort_by(|a, c| c.1.total_cmp(&a.1));
+            for (i, _) in by_5d.into_iter().take(6) {
+                push_idx(i);
+            }
+            // 3) High-turnover institutional cores Top 6
+            let mut by_amt: Vec<(usize, f64)> = active_mems
+                .iter()
+                .enumerate()
+                .map(|(i, (_, st))| (i, st.amount_cny))
+                .collect();
+            by_amt.sort_by(|a, c| c.1.total_cmp(&a.1));
+            for (i, _) in by_amt.into_iter().take(6) {
+                push_idx(i);
+            }
+            // 4) Semantically business-relevant stocks Top 4
+            let mut by_rel: Vec<(usize, f64)> = active_mems
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, st))| {
+                    stock_relevance_map
+                        .get(&(b.board_code.clone(), st.code.clone()))
+                        .map(|(sc, _)| (i, *sc))
+                })
+                .collect();
+            by_rel.sort_by(|a, c| c.1.total_cmp(&a.1));
+            for (i, _) in by_rel.into_iter().take(4) {
+                push_idx(i);
+            }
+            // Keep canonical intraday rank order in JSON; frontend supports instant 5-mode sorting.
+            picked_indices.sort_unstable();
+            let top_stocks: Vec<BoardStockRankRow> = picked_indices
+                .into_iter()
+                .map(|i| {
+                    let (m, st) = active_mems[i];
+                    to_rank_row(i + 1, m, st)
+                })
+                .collect();
             let weak_stocks: Vec<BoardStockRankRow> = if active_mems.len() > 15 {
                 let total_m = active_mems.len();
                 active_mems
@@ -1601,5 +1636,13 @@ mod tests {
         // At 21:05 -> next day 21:00
         let t2 = next_shanghai_trigger(mk_sh(2026, 12, 8, 21, 5), 21, 0);
         assert_eq!(t2, mk_sh(2026, 12, 9, 21, 0));
+    }
+
+    #[test]
+    fn round6_canonicalizes_negative_zero_for_pg_jsonb_hash_stability() {
+        let z = round6(-1e-8);
+        assert_eq!(z, 0.0);
+        assert!(z.is_sign_positive());
+        assert_eq!(z.to_bits(), 0.0_f64.to_bits());
     }
 }

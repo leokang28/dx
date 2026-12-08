@@ -78,6 +78,8 @@ pub struct DailyBriefListItem {
 struct StoredClsBoard {
     board_code: String,
     board_name: String,
+    #[serde(default)]
+    is_thematic_concept: Option<bool>,
     members: Vec<ConceptMemberInfo>,
 }
 
@@ -125,7 +127,10 @@ impl PgStore {
                         "invalid stored CLS concept JSON",
                     )
                 })?;
-            if parsed.members.len() >= 3 {
+            let is_thematic = parsed
+                .is_thematic_concept
+                .unwrap_or(parsed.members.len() <= 400);
+            if is_thematic && parsed.members.len() >= 3 && parsed.members.len() <= 400 {
                 cls_boards.push(ConceptBoardDef {
                     board_code: parsed.board_code,
                     board_name: parsed.board_name,

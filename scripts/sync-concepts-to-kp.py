@@ -22,8 +22,12 @@ EXTRA_ALIASES = {
     "商业航天": ["商业火箭", "星链", "千帆星座", "卫星互联网", "可回收火箭"],
     "人形机器人": ["具身智能", "宇树", "Optimus", "灵巧手", "行星滚柱丝杠", "减速器"],
     "固态电池": ["半固态电池", "全固态电池", "硫化物电解质", "固态电解质"],
-    "算力芯片": ["AI芯片", "国产算力", "GPU", "昇腾", "ASIC", "算力基础设施"],
-    "华为昇腾": ["昇腾", "Ascend", "鲲鹏"],
+    "算力芯片": ["AI芯片", "国产算力", "GPU", "ASIC", "算力基础设施"],
+    "华为昇腾": ["昇腾", "Ascend", "鲲鹏", "昇腾AI", "华为算力"],
+    "华为鸿蒙": ["鸿蒙", "HarmonyOS", "纯血鸿蒙", "开源鸿蒙"],
+    "华为海思": ["海思", "麒麟芯片", "海思芯片"],
+    "华为云": ["盘古大模型", "华为云生态"],
+    "存储器": ["存储芯片", "HBM", "DRAM", "NAND", "闪存", "存储模组"],
     "AI眼镜": ["智能眼镜", "AR眼镜"],
     "脑机接口": ["脑机", "BCI"],
     "量子科技": ["量子计算", "量子通信", "量子芯片"],
@@ -73,9 +77,31 @@ def upsert_document(base_url: str, corpus: str, doc_id: str, doc: dict) -> str:
     raise RuntimeError(f"put {corpus}/{doc_id} failed HTTP {code}: {body}")
 
 
+def is_fine_grained_board(b: dict) -> bool:
+    members = b.get("members") or []
+    flag = b.get("is_thematic_concept")
+    if flag is False:
+        return False
+    return 3 <= len(members) <= 400
+
+
+def delete_document_if_present(base_url: str, corpus: str, doc_id: str) -> bool:
+    url = f"{base_url}/v1/corpora/{corpus}/documents/{doc_id}"
+    gcode, gbody = http_json("GET", url)
+    if gcode != 200:
+        return False
+    ver = gbody.get("version") or (gbody.get("head") or {}).get("version") or 1
+    dcode, dbody = http_json("DELETE", url, {"expected_version": int(ver)})
+    if dcode not in (200, 202, 404, 410):
+        raise RuntimeError(f"delete {corpus}/{doc_id} HTTP {dcode}: {dbody}")
+    return True
+
+
 def build_theme_docs(boards: list[dict]) -> list[tuple[str, dict]]:
     out = []
     for b in boards:
+        if not is_fine_grained_board(b):
+            continue
         code = b["board_code"]
         name = b["board_name"]
         aliases = EXTRA_ALIASES.get(name, [])
@@ -112,27 +138,29 @@ def build_theme_docs(boards: list[dict]) -> list[tuple[str, dict]]:
     return out
 
 
-def build_member_docs(boards: list[dict], max_per_board: int = 20) -> list[tuple[str, dict]]:
+def build_member_docs(boards: list[dict]) -> list[tuple[str, dict]]:
     out = []
     for b in boards:
+        if not is_fine_grained_board(b):
+            continue
         code = b["board_code"]
         name = b["board_name"]
         members = b.get("members") or []
         picked = []
         seen = set()
-        # All core members first
+        # Include ALL `is_core` core members without truncating at 20!
         for m in members:
             if m.get("is_core") and m["code"] not in seen:
                 picked.append(m)
                 seen.add(m["code"])
-        # Fill up to min(max_per_board, 10) with members that have assoc_desc
+        # For smaller boards with < 10 core members, backfill up to 10 with assoc_desc.
         for m in members:
-            if len(picked) >= min(max_per_board, 10):
+            if len(picked) >= 10:
                 break
             if m["code"] not in seen and (m.get("assoc_desc") or "").strip():
                 picked.append(m)
                 seen.add(m["code"])
-        for m in picked[:max_per_board]:
+        for m in picked:
             sec = m["code"]
             doc_id = f"{code}__{sec.replace('.', '_')}"
             desc = (m.get("assoc_desc") or "").strip()
@@ -254,10 +282,17 @@ def main() -> None:
     with open(args.concepts_file, encoding="utf-8") as f:
         boards = json.load(f)["boards"]
 
+    base = args.kp_url.rstrip("/")
+    excluded = [b for b in boards if not is_fine_grained_board(b)]
     if args.only in ("all", "themes"):
-        sync_corpus(args.kp_url.rstrip("/"), "cn_themes", build_theme_docs(boards), args.workers)
+        deleted = 0
+        for b in excluded:
+            if delete_document_if_present(base, "cn_themes", b["board_code"]):
+                deleted += 1
+        print(f"[kp-sync] deleted {deleted} oversized mega-bucket boards from cn_themes", flush=True)
+        sync_corpus(base, "cn_themes", build_theme_docs(boards), args.workers)
     if args.only in ("all", "members"):
-        sync_corpus(args.kp_url.rstrip("/"), "cn_theme_members", build_member_docs(boards), args.workers)
+        sync_corpus(base, "cn_theme_members", build_member_docs(boards), args.workers)
 
 
 if __name__ == "__main__":

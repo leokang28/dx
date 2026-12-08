@@ -921,7 +921,13 @@
     const el = $("#drill-stocks-table");
     const rawTops = board.top_stocks || [];
     const tops = [...rawTops];
-    if (state.stockSort === "rel") {
+    if (state.stockSort === "ret5d") {
+      tops.sort(
+        (a, c) =>
+          (isNum(c.ret_5d) ? c.ret_5d : -99) - (isNum(a.ret_5d) ? a.ret_5d : -99) ||
+          (c.amount_billion_cny || 0) - (a.amount_billion_cny || 0)
+      );
+    } else if (state.stockSort === "rel") {
       tops.sort(
         (a, c) =>
           (isNum(c.news_relevance_score) ? c.news_relevance_score : -1) -
@@ -955,6 +961,7 @@
       const tipBtn = s.assoc_desc ? `<span class="logic-tip" data-tip="${esc(s.assoc_desc)}">逻辑</span>` : "";
       const volStr = `${fmtYi(s.amount_billion_cny)}${isNum(s.amount_ratio_20d) ? `·${s.amount_ratio_20d.toFixed(1)}x` : ""}`;
 
+      const trendVal = state.stockSort === "ret5d" ? s.ret_5d : s.ret_3d;
       return `
         <tr data-stock-name="${esc(s.security_name)}" style="animation-delay:${Math.min(animIdx * 16, 180)}ms;">
           <td class="num c-muted">${idxLabel}</td>
@@ -972,7 +979,7 @@
               <span class="num ${clsPct(s.daily_ret)}" style="min-width:52px;font-weight:600;">${fmtPct(s.daily_ret)}</span>
             </div>
           </td>
-          <td class="tr num ${clsPct(s.ret_3d)}">${fmtPct(s.ret_3d, 1)}</td>
+          <td class="tr num ${clsPct(trendVal)}">${fmtPct(trendVal, 1)}</td>
           <td class="tr num c-muted">${volStr}</td>
         </tr>
       `;
@@ -984,6 +991,7 @@
       rowsHtml += weaks.map((s, i) => renderRow(s, "弱", tops.length + i)).join("");
     }
 
+    const trendHdr = state.stockSort === "ret5d" ? "5日" : "3日";
     el.innerHTML = `
       <table class="data-table">
         <thead>
@@ -991,7 +999,7 @@
             <th style="width:24px;">#</th>
             <th>标的</th>
             <th class="tr">今日涨跌</th>
-            <th class="tr">3日</th>
+            <th class="tr">${trendHdr}</th>
             <th class="tr">成交·量比</th>
           </tr>
         </thead>
