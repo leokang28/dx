@@ -9,6 +9,8 @@ services:
     volumes:
       - postgres-v2-data:/var/lib/postgresql/data
       - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/10-dx.sh:ro
+    ports:
+      - "127.0.0.1:${DX_PG_PORT:-15432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d dx_v2"]
       interval: 2s
@@ -18,10 +20,11 @@ services:
   app:
     build: .
     image: dx-v2:local
+    network_mode: host
+    command: ["serve", "--bind", "127.0.0.1:${DX_HTTP_PORT:-18080}"]
     environment:
-      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx_v2
-    ports:
-      - "127.0.0.1:${DX_HTTP_PORT:-18080}:8080"
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@127.0.0.1:${DX_PG_PORT:-15432}/dx_v2
+      DX_KNOWLEDGE_URL: ${DX_KNOWLEDGE_URL:-http://127.0.0.1:18090}
     depends_on:
       postgres:
         condition: service_healthy
@@ -65,6 +68,7 @@ services:
     restart: unless-stopped
   brief-scheduler:
     image: dx-v2:local
+    network_mode: host
     command:
       - daily-brief-daemon
       - --env-file
@@ -77,10 +81,8 @@ services:
       - --out-dir
       - /var/lib/dx/briefs
     environment:
-      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@postgres:5432/dx_v2
-      DX_SOURCE_LOOPBACK_HOST: host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@127.0.0.1:${DX_PG_PORT:-15432}/dx_v2
+      DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
     volumes:
       - type: bind
         source: ${DX_SOURCE_ENV_FILE:-./.env}
@@ -97,6 +99,27 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     stop_grace_period: 30s
+    restart: unless-stopped
+  news-enricher:
+    image: dx-v2:local
+    network_mode: host
+    command:
+      - news-enrichment-daemon
+      - --poll-interval-secs
+      - "15"
+      - --semantic-lookback-hours
+      - "48"
+    environment:
+      DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@127.0.0.1:${DX_PG_PORT:-15432}/dx_v2
+      DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
+      DX_KNOWLEDGE_URL: ${DX_KNOWLEDGE_URL:-http://127.0.0.1:18090}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 20s
     restart: unless-stopped
 volumes:
   postgres-v2-data:

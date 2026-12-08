@@ -10,6 +10,7 @@
     rankMode: "strong", // strong | evening | weak | silent | sw
     selectedBoardKey: "", // `${track}:${board_code}`
     newsPhase: "all", // all | evening | daytime
+    stockSort: "ret", // ret | rel | amt | low
 
     // Tab 2: 2025 Empirical Validation
     sectorStudiesLoaded: false,
@@ -765,6 +766,10 @@
         const isEve = n.session_phase === "evening_after_close";
         const phaseTag = isEve ? `<span class="tag tag-amber">晚间</span>` : `<span class="tag tag-ivory">盘中</span>`;
         const lvlTag = n.level === "A" || n.level === "B" ? `<span class="tag tag-up">${esc(n.level)}级</span>` : "";
+        const isRag = n.match_method === "rag_hybrid_rerank";
+        const srcTag = isRag
+          ? `<span class="tag tag-amber" data-tip="${esc(`经 knowledge-platform 语义重排匹配 (${n.matched_keyword || ""}${isNum(n.match_score) ? ` · ${(n.match_score * 100).toFixed(0)}%` : ""})`)}">语义</span>`
+          : `<span class="tag tag-muted" data-tip="${esc(`确定性词典直配：${n.matched_keyword || ""}`)}">直配</span>`;
         const mentions = (n.mentioned_stocks || []).slice(0, 4);
         const mentionHtml = mentions.length
           ? `<div class="news-mentions">${mentions
@@ -778,8 +783,11 @@
         return `
           <article class="news-item ${isEve ? "evening" : ""}" style="animation-delay:${Math.min(idx * 24, 160)}ms;">
             <div class="news-top">
-              ${phaseTag}${lvlTag}
-              <span class="news-time num">${esc(shortTime(n.published_at_shanghai))}</span>
+              <div class="news-top-left">
+                ${phaseTag}${lvlTag}${srcTag}
+                <span class="news-time num">${esc(shortTime(n.published_at_shanghai))}</span>
+              </div>
+              <button class="similar-btn" data-sim-idx="${idx}" title="在 87 万条历史财联社新闻库中检索类似催化">历史类似</button>
             </div>
             <div class="news-title">${esc(n.title)}</div>
             ${n.content_excerpt ? `<div class="news-excerpt">${esc(n.content_excerpt)}</div>` : ""}
@@ -793,6 +801,53 @@
     newsEl.querySelectorAll("[data-flash-stock]").forEach((chip) => {
       chip.addEventListener("click", () => highlightStockRow(chip.dataset.flashStock));
     });
+    newsEl.querySelectorAll("[data-sim-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const n = filtered[Number(btn.dataset.simIdx)];
+        if (n) openSimilarNewsModal(n);
+      });
+    });
+  }
+
+  async function openSimilarNewsModal(newsItem) {
+    openModal(`历史类似催化检索 · ${newsItem.title.slice(0, 26)}…`, "正在向 knowledge-platform (87万新闻库) 检索历史相似催化...");
+    try {
+      const res = await apiJson("/api/v2/rag/similar-news", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: `${newsItem.title}\n${(newsItem.content_excerpt || "").slice(0, 180)}`,
+          before: newsItem.published_at,
+          exclude_public_id: newsItem.public_id,
+          limit: 8,
+        }),
+      });
+      if (!res.available) {
+        $("#modal-body").textContent = `历史检索服务暂不可用：${res.note || "knowledge-platform 未连接"}`;
+        return;
+      }
+      const items = res.items || [];
+      if (!items.length) {
+        $("#modal-body").textContent = "在严格早于该新闻时间的历史库中未检索到高度相似催化。";
+        return;
+      }
+      const lines = [
+        `参考新闻：${newsItem.title}`,
+        `时点边界：严格早于 ${newsItem.published_at_shanghai}（防未来函数）`,
+        "────────────────────────────────────────────────────────",
+        "",
+      ];
+      items.forEach((it, i) => {
+        const dt = it.published_at ? it.published_at.slice(0, 16).replace("T", " ") + " UTC" : "未知时间";
+        const sim = isNum(it.vector_similarity) ? `相似度 ${(it.vector_similarity * 100).toFixed(1)}%` : "";
+        lines.push(`${i + 1}. [${dt}] ${sim ? `(${sim}) ` : ""}${it.title}`);
+        if (it.snippet) lines.push(`   ${it.snippet.replace(/\n+/g, " ").slice(0, 140)}`);
+        lines.push("");
+      });
+      $("#modal-body").textContent = lines.join("\n");
+    } catch (err) {
+      $("#modal-body").textContent = `检索失败：${err.message}`;
+    }
   }
 
   function highlightStockRow(stockName) {
@@ -864,7 +919,21 @@
   // ---- Pane C Bottom: Compact Stock Echelon Table ----
   function renderBoardStockTable(board) {
     const el = $("#drill-stocks-table");
-    const tops = board.top_stocks || [];
+    const rawTops = board.top_stocks || [];
+    const tops = [...rawTops];
+    if (state.stockSort === "rel") {
+      tops.sort(
+        (a, c) =>
+          (isNum(c.news_relevance_score) ? c.news_relevance_score : -1) -
+            (isNum(a.news_relevance_score) ? a.news_relevance_score : -1) ||
+          (c.is_core ? 1 : 0) - (a.is_core ? 1 : 0) ||
+          (c.daily_ret || -99) - (a.daily_ret || -99)
+      );
+    } else if (state.stockSort === "amt") {
+      tops.sort((a, c) => (c.amount_billion_cny || 0) - (a.amount_billion_cny || 0));
+    } else if (state.stockSort === "low") {
+      tops.sort((a, c) => (isNum(a.ret_3d) ? a.ret_3d : 99) - (isNum(c.ret_3d) ? c.ret_3d : 99));
+    }
     const weaks = board.weak_stocks || [];
     if (!tops.length && !weaks.length) {
       el.innerHTML = `<div class="empty-hint">暂无成分股行情</div>`;
@@ -879,6 +948,9 @@
       const fill = r >= 0 ? "#ef4444" : "#10b981";
       const star = s.is_core ? `<span class="core-star" data-tip="财联社核心关联标的">★</span>` : "";
       const lim = s.is_limit_up_approx ? `<span class="tag tag-up">涨停</span>` : "";
+      const relTag = isNum(s.news_relevance_score)
+        ? `<span class="tag tag-amber" data-tip="${esc(`业务逻辑契合度 ${(s.news_relevance_score * 100).toFixed(0)}%${s.matched_news_title ? `<br/>匹配消息：${s.matched_news_title}` : ""}`)}">契合</span>`
+        : "";
       const hit = s.news_mentioned_today ? `<span class="tag tag-ivory">提及</span>` : "";
       const tipBtn = s.assoc_desc ? `<span class="logic-tip" data-tip="${esc(s.assoc_desc)}">逻辑</span>` : "";
       const volStr = `${fmtYi(s.amount_billion_cny)}${isNum(s.amount_ratio_20d) ? `·${s.amount_ratio_20d.toFixed(1)}x` : ""}`;
@@ -891,7 +963,7 @@
               ${star}
               <span class="stock-name">${esc(s.security_name)}</span>
               <span class="stock-code num">${esc(s.security_id.slice(0, 6))}</span>
-              ${lim}${hit}${tipBtn}
+              ${lim}${relTag}${hit}${tipBtn}
             </div>
           </td>
           <td class="tr">
@@ -1688,6 +1760,15 @@
       $$("#news-phase-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
       const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
       if (board) renderDrillNews(board);
+    });
+  });
+
+  $$("#stock-sort-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.stockSort = btn.dataset.sort;
+      $$("#stock-sort-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
+      if (board) renderBoardStockTable(board);
     });
   });
 

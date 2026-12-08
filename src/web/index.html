@@ -98,7 +98,12 @@
               <span class="pane-title">概念内个股强度</span>
               <span class="pane-meta num" id="drill-stocks-meta"></span>
             </div>
-            <span class="pane-meta">★核心 · 悬停逻辑看关联</span>
+            <div class="seg-track seg-compact" id="stock-sort-tabs">
+              <button class="seg active" data-sort="ret">涨幅</button>
+              <button class="seg" data-sort="rel" title="优先展示与今日催化消息业务逻辑最契合的核心标的">契合</button>
+              <button class="seg" data-sort="amt">成交</button>
+              <button class="seg" data-sort="low" title="按近3日涨幅从低到高，筛选低位未抢跑标的">低位</button>
+            </div>
           </div>
 
           <div class="pane-echelon" id="chart-board-stocks"></div>

@@ -15,8 +15,8 @@ use crate::{
         time::Mode,
     },
     infrastructure::{
-        event_study::EventStudyCaseQuery, facts::PgStore, m4_execution::M4ExecutionRepository,
-        sector_study::SectorEventQuery,
+        event_study::EventStudyCaseQuery, facts::PgStore, knowledge_gateway::KnowledgeGateway,
+        m4_execution::M4ExecutionRepository, sector_study::SectorEventQuery,
     },
 };
 use axum::{
@@ -550,6 +550,55 @@ async fn get_daily_brief_markdown(
     Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], md))
 }
 
+#[derive(Deserialize)]
+struct SimilarNewsRequest {
+    query: String,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+    exclude_public_id: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn search_similar_news(
+    body: Result<Json<SimilarNewsRequest>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Json(req) = body.map_err(json_rejection)?;
+    if req.query.trim().is_empty() {
+        return Err(ApiError(
+            DomainError::invalid("query", "query cannot be empty").into(),
+        ));
+    }
+    let before = req.before.unwrap_or_else(chrono::Utc::now);
+    let Some(gw) = KnowledgeGateway::from_env() else {
+        return Ok(Json(serde_json::json!({
+            "available": false,
+            "before": before,
+            "items": [],
+            "note": "knowledge-platform gateway not configured"
+        })));
+    };
+    match gw
+        .search_similar_news(
+            &req.query,
+            before,
+            req.limit.unwrap_or(8),
+            req.exclude_public_id.as_deref(),
+        )
+        .await
+    {
+        Ok(items) => Ok(Json(serde_json::json!({
+            "available": true,
+            "before": before,
+            "items": items,
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "available": false,
+            "before": before,
+            "items": [],
+            "note": format!("knowledge-platform unavailable: {e}")
+        }))),
+    }
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
@@ -609,4 +658,5 @@ pub(super) fn routes() -> Router<PgStore> {
             "/api/v2/daily-brief/markdown",
             get(get_daily_brief_markdown),
         )
+        .route("/api/v2/rag/similar-news", post(search_similar_news))
 }

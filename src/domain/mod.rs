@@ -40,6 +40,7 @@ pub mod member_result;
 pub mod member_rules;
 pub mod member_state;
 pub mod member_window;
+pub mod news_enrichment;
 pub mod news_entities;
 pub mod news_events;
 pub mod news_input;

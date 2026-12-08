@@ -6,6 +6,7 @@
 use super::{
     error::{DomainError, Result},
     event_study::{CompactDailyBar, EntityIndex, SecurityMeta},
+    news_enrichment::{MatchMethod, NewsEnrichmentRecord},
     policy::content_hash,
     sector_study::{
         BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle, IndexDailyBar,
@@ -59,6 +60,10 @@ pub struct BoardStockRankRow {
     pub is_limit_up_approx: bool,
     pub news_mentioned_today: bool,
     pub assoc_desc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news_relevance_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_news_title: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,6 +79,10 @@ pub struct BoardNewsItem {
     pub title: String,
     pub content_excerpt: String,
     pub mentioned_stocks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_score: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,6 +242,7 @@ pub fn build_daily_linkage_brief(
     index_bars: &HashMap<String, HashMap<NaiveDate, IndexDailyBar>>,
     cls_boards: Vec<ConceptBoardDef>,
     articles: &[EnrichedNewsArticle],
+    enrichments: &HashMap<String, NewsEnrichmentRecord>,
 ) -> Result<DailyLinkageBrief> {
     let Some(t0_pos) = open_days.iter().position(|&d| d == market_session_date) else {
         return Err(DomainError::invalid(
@@ -481,12 +491,20 @@ pub fn build_daily_linkage_brief(
     }
 
     let cls_index = BoardKeywordIndex::build(cls_boards, None);
+    let cls_code_to_idx: HashMap<String, usize> = cls_index
+        .boards
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.board_code.clone(), i))
+        .collect();
     let sw_index = BoardKeywordIndex::build(sw_boards, Some(&sw_kw_map));
     let entity_index = EntityIndex::build(securities);
 
     // 3. Scan strictly PIT news (`prev_close_start <= published_at <= as_of`), split daytime vs evening!
     let mut cls_news_map: HashMap<usize, Vec<BoardNewsItem>> = HashMap::new();
     let mut sw_news_map: HashMap<usize, Vec<BoardNewsItem>> = HashMap::new();
+    // (board_code, security_id) -> (best_relevance_score, matched_news_title)
+    let mut stock_relevance_map: HashMap<(String, String), (f64, String)> = HashMap::new();
     let mut mentioned_stocks_today: BTreeSet<String> = BTreeSet::new();
     let mut daytime_news_total = 0usize;
     let mut evening_news_total = 0usize;
@@ -544,8 +562,10 @@ pub fn build_daily_linkage_brief(
         let content_trim: String = art.content.trim().chars().take(320).collect();
 
         let cls_hits = cls_index.match_text(&scan_text);
+        let mut exact_cls_boards = BTreeSet::new();
         if !cls_hits.is_empty() && cls_hits.len() <= 6 {
             for (b_idx, kw) in cls_hits {
+                exact_cls_boards.insert(b_idx);
                 cls_news_map.entry(b_idx).or_default().push(BoardNewsItem {
                     public_id: art.public_id.clone(),
                     published_at: art.published_at,
@@ -557,7 +577,46 @@ pub fn build_daily_linkage_brief(
                     title: title_trim.clone(),
                     content_excerpt: content_trim.clone(),
                     mentioned_stocks: sec_hits.clone(),
+                    match_method: Some("exact_rule".into()),
+                    match_score: None,
                 });
+            }
+        }
+        // Merge pre-computed async CDC RAG semantic enrichments (0ms sync RAG overhead!).
+        if let Some(enr) = enrichments.get(&art.public_id) {
+            for tl in &enr.theme_links {
+                if tl.match_method != MatchMethod::RagHybridRerank {
+                    continue;
+                }
+                if let Some(&b_idx) = cls_code_to_idx.get(&tl.board_code)
+                    && !exact_cls_boards.contains(&b_idx)
+                {
+                    cls_news_map.entry(b_idx).or_default().push(BoardNewsItem {
+                        public_id: art.public_id.clone(),
+                        published_at: art.published_at,
+                        published_at_shanghai: pub_sh.clone(),
+                        session_phase: phase.into(),
+                        level: level_norm.into(),
+                        primary_topic: art.primary_topic.clone(),
+                        matched_keyword: tl.matched_evidence.clone(),
+                        title: title_trim.clone(),
+                        content_excerpt: content_trim.clone(),
+                        mentioned_stocks: sec_hits.clone(),
+                        match_method: Some("rag_hybrid_rerank".into()),
+                        match_score: round_opt(tl.relevance_score),
+                    });
+                }
+            }
+            for sl in &enr.stock_links {
+                if let Some(score) = sl.relevance_score.filter(|s| s.is_finite()) {
+                    let key = (sl.board_code.clone(), sl.security_id.clone());
+                    let replace = stock_relevance_map
+                        .get(&key)
+                        .is_none_or(|(prev, _)| score > *prev);
+                    if replace {
+                        stock_relevance_map.insert(key, (round6(score), title_trim.clone()));
+                    }
+                }
             }
         }
         let sw_hits = sw_index.match_text(&scan_text);
@@ -574,6 +633,8 @@ pub fn build_daily_linkage_brief(
                     title: title_trim.clone(),
                     content_excerpt: content_trim.clone(),
                     mentioned_stocks: sec_hits.clone(),
+                    match_method: Some("exact_rule".into()),
+                    match_score: None,
                 });
             }
         }
@@ -780,8 +841,9 @@ pub fn build_daily_linkage_brief(
                     .total_cmp(&a.1.daily_ret.unwrap_or(-99.0))
                     .then_with(|| b.1.amount_cny.total_cmp(&a.1.amount_cny))
             });
-            let to_rank_row =
-                |rank: usize, m: &ConceptMemberInfo, st: &StockSnapshot| BoardStockRankRow {
+            let to_rank_row = |rank: usize, m: &ConceptMemberInfo, st: &StockSnapshot| {
+                let rel = stock_relevance_map.get(&(b.board_code.clone(), st.code.clone()));
+                BoardStockRankRow {
                     rank,
                     security_id: st.code.clone(),
                     security_name: st.name.clone(),
@@ -796,13 +858,35 @@ pub fn build_daily_linkage_brief(
                     is_limit_up_approx: st.is_limit_up,
                     news_mentioned_today: mentioned_stocks_today.contains(&st.code),
                     assoc_desc: m.assoc_desc.clone(),
-                };
-            let top_stocks: Vec<BoardStockRankRow> = active_mems
+                    news_relevance_score: rel.map(|(s, _)| *s),
+                    matched_news_title: rel.map(|(_, t)| t.clone()),
+                }
+            };
+            let mut top_stocks: Vec<BoardStockRankRow> = active_mems
                 .iter()
                 .take(15)
                 .enumerate()
                 .map(|(i, (m, st))| to_rank_row(i + 1, m, st))
                 .collect();
+            // Guarantee up to 3 top semantically business-relevant core stocks are visible even if
+            // their intraday gain ranked beyond #15 (critical for evening post-close catalysts!).
+            if active_mems.len() > 15 {
+                let mut extra_rel: Vec<(usize, f64, &ConceptMemberInfo, &StockSnapshot)> =
+                    active_mems
+                        .iter()
+                        .enumerate()
+                        .skip(15)
+                        .filter_map(|(i, (m, st))| {
+                            stock_relevance_map
+                                .get(&(b.board_code.clone(), st.code.clone()))
+                                .map(|(sc, _)| (i + 1, *sc, *m, *st))
+                        })
+                        .collect();
+                extra_rel.sort_by(|a, c| c.1.total_cmp(&a.1));
+                for (rk, _, m, st) in extra_rel.into_iter().take(3) {
+                    top_stocks.push(to_rank_row(rk, m, st));
+                }
+            }
             let weak_stocks: Vec<BoardStockRankRow> = if active_mems.len() > 15 {
                 let total_m = active_mems.len();
                 active_mems
@@ -1474,6 +1558,7 @@ mod tests {
             &HashMap::new(),
             boards,
             &articles,
+            &HashMap::new(),
         )
         .unwrap();
 

@@ -2,6 +2,7 @@
 //! and 21:00 Asia/Shanghai scheduled daemon for Daily Post-Close Linkage Briefs.
 use super::{
     facts::PgStore,
+    knowledge_gateway::{DEFAULT_NEWS_FEED_URL, NewsFeedClient},
     security_source::exchange_for_code,
     source_database::{market_options, news_options},
 };
@@ -21,7 +22,7 @@ use crate::{
         },
     },
 };
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, Row,
@@ -135,7 +136,6 @@ impl PgStore {
             }
         }
 
-        let news_pool = connect_readonly_fast(news_options(env_file)?).await?;
         let mkt_pool = connect_readonly_fast(market_options(env_file)?).await?;
 
         // 2. Find latest completed market session <= report_date that actually has stock_daily bars.
@@ -317,32 +317,91 @@ impl PgStore {
             .single()
             .expect("shanghai")
             .with_timezone(&Utc);
-        let news_rows = sqlx::query(
-            "SELECT public_id, source, published_at,
-                    coalesce(title,'') AS title,
-                    coalesce(content,'') AS content,
-                    coalesce(level,'C') AS level,
-                    coalesce(primary_topic,'其他') AS primary_topic
-             FROM public.news_article
-             WHERE published_at >= $1 AND published_at <= $2
-             ORDER BY published_at, public_id",
-        )
-        .bind(news_from)
-        .bind(as_of)
-        .fetch_all(&news_pool)
-        .await?;
-        let mut articles = Vec::with_capacity(news_rows.len());
-        for row in news_rows {
-            articles.push(EnrichedNewsArticle {
-                public_id: row.try_get("public_id")?,
-                source: row.try_get("source")?,
-                published_at: row.try_get("published_at")?,
-                title: row.try_get("title")?,
-                content: row.try_get("content")?,
-                level: row.try_get("level")?,
-                primary_topic: row.try_get("primary_topic")?,
-            });
+        let feed_url = std::env::var("DX_NEWS_FEED_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_NEWS_FEED_URL.into());
+        let mut articles = Vec::new();
+        let mut loaded_from_feed = false;
+        if let Ok(feed_client) = NewsFeedClient::from_url(&feed_url) {
+            match feed_client.fetch_articles_in_window(news_from, as_of).await {
+                Ok(rows) if !rows.is_empty() => {
+                    for row in rows {
+                        if let Ok(pub_dt) = row.published_at.parse::<DateTime<Utc>>() {
+                            articles.push(EnrichedNewsArticle {
+                                public_id: row.public_id,
+                                source: row.source,
+                                published_at: pub_dt,
+                                title: row.title,
+                                content: row.content,
+                                level: if row.level.is_empty() {
+                                    "C".into()
+                                } else {
+                                    row.level
+                                },
+                                primary_topic: if row.primary_topic.is_empty() {
+                                    "其他".into()
+                                } else {
+                                    row.primary_topic
+                                },
+                            });
+                        }
+                    }
+                    articles.sort_by(|a, b| {
+                        a.published_at
+                            .cmp(&b.published_at)
+                            .then_with(|| a.public_id.cmp(&b.public_id))
+                    });
+                    loaded_from_feed = true;
+                    tracing::info!(
+                        feed_url = %feed_url,
+                        count = articles.len(),
+                        "loaded authoritative daily news from news-feed-service"
+                    );
+                }
+                Ok(_) => {
+                    tracing::warn!(feed_url = %feed_url, "news-feed-service returned 0 articles in window; falling back to NEWS_DB");
+                }
+                Err(e) => {
+                    tracing::warn!(feed_url = %feed_url, error = %e, "news-feed-service unavailable; falling back to NEWS_DB");
+                }
+            }
         }
+        if !loaded_from_feed {
+            let news_pool = connect_readonly_fast(news_options(env_file)?).await?;
+            let news_rows = sqlx::query(
+                "SELECT public_id, source, published_at,
+                        coalesce(title,'') AS title,
+                        coalesce(content,'') AS content,
+                        coalesce(level,'C') AS level,
+                        coalesce(primary_topic,'其他') AS primary_topic
+                 FROM public.news_article
+                 WHERE published_at >= $1 AND published_at <= $2
+                 ORDER BY published_at, public_id",
+            )
+            .bind(news_from)
+            .bind(as_of)
+            .fetch_all(&news_pool)
+            .await?;
+            articles.reserve(news_rows.len());
+            for row in news_rows {
+                articles.push(EnrichedNewsArticle {
+                    public_id: row.try_get("public_id")?,
+                    source: row.try_get("source")?,
+                    published_at: row.try_get("published_at")?,
+                    title: row.try_get("title")?,
+                    content: row.try_get("content")?,
+                    level: row.try_get("level")?,
+                    primary_topic: row.try_get("primary_topic")?,
+                });
+            }
+        }
+
+        // 4b. Load pre-computed async CDC RAG enrichments from local `dx_v2.fact_version` (0ms RAG call!).
+        let enrichments = self
+            .load_news_enrichments_in_window(news_from, as_of)
+            .await
+            .unwrap_or_default();
 
         let brief = build_daily_linkage_brief(
             report_date,
@@ -354,6 +413,7 @@ impl PgStore {
             &index_bars,
             cls_boards,
             &articles,
+            &enrichments,
         )?;
 
         // 5. Persist immutable revision into `dx_v2.fact_version`.
@@ -561,12 +621,13 @@ impl PgStore {
                 }
             }
 
-            // Triggered at scheduled 21:00 Asia/Shanghai! Try up to 3 attempts (5 min apart)
-            // in case upstream RDS daily bars take a few extra minutes to arrive.
+            // Triggered at scheduled 21:00 Asia/Shanghai! Try up to 4 attempts (10 min apart)
+            // in case upstream RDS daily bars haven't finished landing yet on a trading weekday.
             let target_day = Utc::now()
                 .with_timezone(&chrono_tz::Asia::Shanghai)
                 .date_naive();
-            for attempt in 1..=3u8 {
+            let is_weekday = target_day.weekday().num_days_from_monday() < 5;
+            for attempt in 1..=4u8 {
                 if *stop.borrow() {
                     return Ok(());
                 }
@@ -584,11 +645,23 @@ impl PgStore {
                             evening_news = b.evening_news_total,
                             "scheduled 21:00 daily linkage brief persisted"
                         );
-                        break;
+                        if b.is_trading_day || !is_weekday || attempt >= 4 {
+                            break;
+                        }
+                        tracing::info!(
+                            attempt,
+                            target_day = %target_day,
+                            market_session = %b.market_session_date,
+                            "weekday daily bars not yet landed in upstream RDS; retrying in 10 minutes"
+                        );
+                        tokio::select! {
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {}
+                            _ = stop.changed() => { if *stop.borrow() { return Ok(()); } }
+                        }
                     }
                     Err(e) => {
                         tracing::error!(attempt, error = %e, "scheduled daily brief attempt failed");
-                        if attempt < 3 {
+                        if attempt < 4 {
                             tokio::select! {
                                 _ = tokio::time::sleep(std::time::Duration::from_secs(300)) => {}
                                 _ = stop.changed() => { if *stop.borrow() { return Ok(()); } }
