@@ -1492,11 +1492,304 @@ html, body {
   font-size: 12px;
 }
 
+/* ================= Tab 2: Mainline Rotation Matrix & Lifecycle ================= */
+.cockpit-2-rotation {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 58% 42%;
+  gap: 1px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.matrix-host {
+  padding: 6px 8px;
+  overflow-x: auto;
+}
+
+.rot-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: 11px;
+}
+
+.rot-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-panel);
+  color: var(--ink-3);
+  font-weight: 500;
+  padding: 4px 2px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.rot-table th.rot-th-name {
+  text-align: left;
+  padding-left: 6px;
+  min-width: 118px;
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.rot-row {
+  cursor: pointer;
+}
+
+.rot-row td.rot-td-name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-panel);
+  padding: 4px 6px;
+  white-space: nowrap;
+  border-radius: 4px;
+  transition: background 0.15s;
+}
+
+.rot-row:hover td.rot-td-name {
+  background: var(--bg-hover);
+}
+
+.rot-row.active td.rot-td-name {
+  background: var(--bg-active);
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
+.rot-bname {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.rot-bstat {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.rot-cell {
+  height: 24px;
+  min-width: 26px;
+  text-align: center;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.025);
+  transition: transform 0.14s var(--ease-spring), box-shadow 0.14s;
+  user-select: none;
+}
+
+.rot-cell.filled:hover {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+  z-index: 2;
+  position: relative;
+}
+
+.rot-cell.lvl-4 { background: #dc2626; color: #ffffff; }
+.rot-cell.lvl-3 { background: rgba(239, 68, 68, 0.68); color: #ffffff; }
+.rot-cell.lvl-2 { background: rgba(229, 169, 60, 0.52); color: #fef3c7; }
+.rot-cell.lvl-1 { background: rgba(161, 161, 170, 0.24); color: #d4d4d8; }
+
+.rot-chart-wrap {
+  flex: 0 0 42%;
+  min-height: 190px;
+  max-height: 260px;
+  padding: 6px 10px;
+  background: #0b0b0e;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rot-chart-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.leader-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-2);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  cursor: pointer;
+  margin-right: 4px;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.leader-chip-btn:hover {
+  color: var(--ink);
+  border-color: var(--line-focus);
+  background: var(--bg-hover);
+}
+
+/* ================= Tab 3: Stock X-Ray (Live 2026) ================= */
+.cockpit-2-xray {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 56% 44%;
+  gap: 1px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.xray-ribbon {
+  overflow: visible !important;
+  z-index: 20;
+}
+
+.xray-search-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.xray-input {
+  width: 260px;
+}
+
+.search-dropdown {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  width: 340px;
+  max-height: 300px;
+  overflow-y: auto;
+  background: var(--bg-elev);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  z-index: 60;
+  padding: 4px;
+}
+
+.search-drop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.search-drop-item:hover {
+  background: var(--bg-hover);
+}
+
+.hot-chips-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.hot-chips-inline::-webkit-scrollbar { display: none; }
+
+.xray-kpi-bar {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.xray-kline-host {
+  flex: 0 0 46%;
+  min-height: 210px;
+  max-height: 295px;
+  padding: 6px 10px;
+  background: #0b0b0e;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.xray-kline-host svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.xray-concepts-host {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xray-concept-card {
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.xray-concept-card:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-hover);
+}
+
+.xray-concept-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.xray-concept-desc {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.xray-mainline-strip {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-void);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.xray-mainline-strip.hidden {
+  display: none;
+}
+
+.stock-xray-link {
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.stock-xray-link:hover {
+  color: var(--amber-text);
+  text-decoration: underline;
+}
+
 /* Graceful fallback ONLY on narrow/mobile screens */
 @media (max-width: 960px) {
   html, body { height: auto; overflow: auto; }
   .workspace, .view-pane { overflow: visible; }
-  .cockpit-3, .cockpit-2-history, .cockpit-2-tools, .replay-cockpit {
+  .cockpit-3, .cockpit-2-rotation, .cockpit-2-xray, .cockpit-2-history, .cockpit-2-tools, .replay-cockpit {
     grid-template-columns: 1fr;
     overflow: visible;
   }

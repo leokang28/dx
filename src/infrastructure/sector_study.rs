@@ -29,7 +29,7 @@ use crate::{
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{
-    PgPool, Row,
+    PgPool, Postgres, QueryBuilder, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{
@@ -727,58 +727,78 @@ impl PgStore {
             _ => "date_desc",
         };
 
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*)::bigint FROM fact_version
-             WHERE source=$1 AND fact_kind='news'
-               AND ($2::text IS NULL OR normalized_evidence->>'track' = $2)
-               AND ($3::text IS NULL OR normalized_evidence->>'board_name' ILIKE $3
-                    OR normalized_evidence->>'matched_keyword' ILIKE $3
-                    OR normalized_evidence->>'title' ILIKE $3)
-               AND ($4::text IS NULL OR normalized_evidence->>'news_level' = $4)
-               AND ($5::text IS NULL OR normalized_evidence->>'timing_bucket' = $5)
-               AND ($6::text IS NULL OR normalized_evidence->>'outcome_tag' = $6)",
-        )
-        .bind(&src)
-        .bind(track)
-        .bind(&q_like)
-        .bind(level)
-        .bind(timing)
-        .bind(outcome)
-        .fetch_one(&self.pool)
-        .await?;
+        let push_filters = |qb: &mut QueryBuilder<Postgres>| {
+            qb.push(" WHERE fact_kind = 'news' AND (normalized_evidence ? 'track') AND source = ")
+                .push_bind(src.clone());
+            if let Some(t) = track {
+                qb.push(" AND (normalized_evidence->>'track') = ")
+                    .push_bind(t.to_owned());
+            }
+            if let Some(o) = outcome {
+                qb.push(" AND (normalized_evidence->>'outcome_tag') = ")
+                    .push_bind(o.to_owned());
+            }
+            if let Some(lv) = level {
+                qb.push(" AND (normalized_evidence->>'news_level') = ")
+                    .push_bind(lv.to_owned());
+            }
+            if let Some(tm) = timing {
+                qb.push(" AND (normalized_evidence->>'timing_bucket') = ")
+                    .push_bind(tm.to_owned());
+            }
+            if let Some(ref like) = q_like {
+                qb.push(" AND ((normalized_evidence->>'board_name') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(" OR (normalized_evidence->>'matched_keyword') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(" OR (normalized_evidence->>'title') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(")");
+            }
+        };
 
-        let rows = sqlx::query(
-            "SELECT normalized_evidence FROM fact_version
-             WHERE source=$1 AND fact_kind='news'
-               AND ($2::text IS NULL OR normalized_evidence->>'track' = $2)
-               AND ($3::text IS NULL OR normalized_evidence->>'board_name' ILIKE $3
-                    OR normalized_evidence->>'matched_keyword' ILIKE $3
-                    OR normalized_evidence->>'title' ILIKE $3)
-               AND ($4::text IS NULL OR normalized_evidence->>'news_level' = $4)
-               AND ($5::text IS NULL OR normalized_evidence->>'timing_bucket' = $5)
-               AND ($6::text IS NULL OR normalized_evidence->>'outcome_tag' = $6)
-             ORDER BY
-               CASE WHEN $7 = 't0_desc' THEN -coalesce((normalized_evidence->>'t0_excess_ret')::float8, -999)
-                    WHEN $7 = 'fwd5_desc' THEN -coalesce((normalized_evidence->>'fwd_5d_excess')::float8, -999)
-                    WHEN $7 = 'fwd5_asc' THEN coalesce((normalized_evidence->>'fwd_5d_excess')::float8, 999)
-                    WHEN $7 = 'heat_desc' THEN -coalesce((normalized_evidence->>'article_count')::float8, 0)
-                    ELSE 0 END ASC,
-               normalized_evidence->>'effective_session' DESC,
-               coalesce((normalized_evidence->>'article_count')::int, 0) DESC,
-               logical_fact_id DESC
-             LIMIT $8 OFFSET $9",
-        )
-        .bind(&src)
-        .bind(track)
-        .bind(&q_like)
-        .bind(level)
-        .bind(timing)
-        .bind(outcome)
-        .bind(sort_key)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut count_qb =
+            QueryBuilder::<Postgres>::new("SELECT count(*)::bigint FROM fact_version");
+        push_filters(&mut count_qb);
+        let total: i64 = count_qb.build_query_scalar().fetch_one(&self.pool).await?;
+
+        let mut data_qb =
+            QueryBuilder::<Postgres>::new("SELECT normalized_evidence FROM fact_version");
+        push_filters(&mut data_qb);
+        match sort_key {
+            "t0_desc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'t0_excess_ret')::float8, -999) DESC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "fwd5_desc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'fwd_5d_excess')::float8, -999) DESC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "fwd5_asc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'fwd_5d_excess')::float8, 999) ASC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "heat_desc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'article_count')::int, 0) DESC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            _ => {
+                data_qb.push(
+                    " ORDER BY (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+        }
+        data_qb.push(" LIMIT ").push_bind(limit);
+        data_qb.push(" OFFSET ").push_bind(offset);
+        let rows = data_qb.build().fetch_all(&self.pool).await?;
 
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {

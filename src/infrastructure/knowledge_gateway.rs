@@ -662,6 +662,49 @@ impl NewsFeedClient {
         Ok(all)
     }
 
+    pub fn from_env() -> Option<Self> {
+        let raw = std::env::var("DX_NEWS_FEED_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_NEWS_FEED_URL.into());
+        Self::from_url(&raw).ok()
+    }
+
+    pub async fn search_by_keyword(
+        &self,
+        keyword: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<CdcNewsArticle>> {
+        let kw = keyword.trim();
+        if kw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lim = limit.clamp(1, 100);
+        let kw_enc = percent_encode_utf8(kw);
+        let from_enc = percent_encode_rfc3339(&from.to_rfc3339());
+        let to_enc = percent_encode_rfc3339(&to.to_rfc3339());
+        let path = format!(
+            "/v1/news/page?page=1&pageSize={lim}&keyword={kw_enc}&from={from_enc}&to={to_enc}"
+        );
+        let (status, bytes) = http_request(&self.base, "GET", &path, None, self.timeout).await?;
+        if status != 200 {
+            tracing::warn!(status, keyword = %kw, "news-feed-service search_by_keyword non-200");
+            return Err(DomainError::new(
+                "upstream_error",
+                "news_feed_service",
+                "search_by_keyword returned non-200 status",
+            )
+            .into());
+        }
+        let parsed: NewsPageResp = serde_json::from_slice(&bytes).map_err(|e| {
+            tracing::debug!(error = %e, "invalid search page json");
+            DomainError::new("upstream_decode", "news_feed_service", "invalid page json")
+        })?;
+        Ok(parsed.list)
+    }
+
     pub async fn fetch_recent_page(&self, limit: usize) -> Result<Vec<CdcNewsArticle>> {
         let lim = limit.clamp(1, 200);
         let path = format!("/v1/news/page?limit={lim}");
@@ -681,6 +724,18 @@ impl NewsFeedClient {
         })?;
         Ok(parsed.list)
     }
+}
+
+fn percent_encode_utf8(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 3);
+    for b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

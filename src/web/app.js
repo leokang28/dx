@@ -3,16 +3,30 @@
 (() => {
   // ==================== Global State ====================
   const state = {
-    activeTab: "daily",
+    activeTab: "daily", // daily | rotation | xray | archive
+    prevMainTab: "daily",
     briefDates: [],
     selectedBriefDate: "",
     brief: null,
     rankMode: "hot", // hot | strong | evening | weak | silent | sw
     selectedBoardKey: "", // `${track}:${board_code}`
     newsPhase: "all", // all | evening | daytime
-    stockSort: "ret", // ret | rel | amt | low
+    stockSort: "ret", // ret | ret5d | amt | rel | low
 
-    // Tab 2: 2025 Empirical Validation
+    // Tab 2: Multi-Day Mainline Rotation (Live 2026)
+    rotationLoaded: false,
+    rotationDays: 25,
+    rotationData: null,
+    selectedRotationCode: "",
+
+    // Tab 3: Live 2026 Stock X-Ray
+    xrayLoaded: false,
+    xrayDays: 60,
+    xraySymbol: "",
+    xrayData: null,
+    xrayNewsFilter: "direct", // direct | all
+
+    // Secondary 2025 Empirical Archive
     sectorStudiesLoaded: false,
     sectorStudyKey: "2025-two-stage-ew",
     sectorOverview: null,
@@ -22,14 +36,6 @@
     sliceViewTable: false,
     sectorEvents: [],
     selectedSectorEventKey: "",
-
-    // Tab 3: Single Stock & Hypotheses
-    toolsLoaded: false,
-    toolsSub: "stocks", // stocks | hypotheses
-    eventStudyKey: "2025-denoised",
-    stockCases: [],
-    selectedStockCaseKey: "",
-    hypotheses: [],
   };
 
   // ==================== Helpers ====================
@@ -300,21 +306,59 @@
 
   // ==================== Tab Switching ====================
   function switchTab(tab) {
+    if (tab !== "archive") state.prevMainTab = tab;
     state.activeTab = tab;
     $$("#main-tabs .nav-tab").forEach((btn) => {
       const on = btn.dataset.tab === tab;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
     });
-    updateNavSlider(false);
+    const slider = $("#nav-slider");
+    if (slider) slider.style.opacity = tab === "archive" ? "0" : "1";
+    if (tab !== "archive") updateNavSlider(false);
+
+    const archBtn = $("#btn-open-archive");
+    if (archBtn) archBtn.classList.toggle("ctrl-accent", tab === "archive");
 
     $$(".view-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     $("#daily-topbar-ctrls").classList.toggle("hidden", tab !== "daily");
 
-    if (tab === "history" && !state.sectorStudiesLoaded) {
+    if (tab === "rotation" && !state.rotationLoaded) {
+      loadRotationTab();
+    } else if (tab === "xray") {
+      renderXrayQuickChips();
+      if (!state.xrayLoaded) loadXrayTab();
+    } else if (tab === "archive" && !state.sectorStudiesLoaded) {
       loadHistoryTab();
-    } else if (tab === "tools" && !state.toolsLoaded) {
-      loadToolsTab();
+    }
+  }
+
+  function jumpToDailyBoard(reportDate, boardCode) {
+    state.rankMode = "hot";
+    $$("#rank-mode-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === "hot"));
+    state.selectedBoardKey = boardCode ? `cls_concept:${boardCode}` : "";
+    switchTab("daily");
+    if (reportDate && reportDate !== state.selectedBriefDate) {
+      loadDailyTab(reportDate);
+    } else if (state.brief) {
+      renderDailyBrief();
+    }
+  }
+
+  function openMainlineRotation(boardCode) {
+    if (boardCode) state.selectedRotationCode = boardCode;
+    switchTab("rotation");
+    if (state.rotationLoaded && state.rotationData) {
+      renderRotationMatrix();
+      renderRotationDetail();
+    }
+  }
+
+  function openStockXray(symbol) {
+    if (symbol) state.xraySymbol = symbol;
+    switchTab("xray");
+    if (symbol) {
+      loadStockXray(symbol);
     }
   }
 
@@ -769,11 +813,19 @@
     const riskTag = board.front_run_risk
       ? `<span class="tag tag-amber" data-tip="近3日累计涨幅≥6%，2025实证显示追高一日游套人率偏高">防抢跑</span>`
       : "";
+    const rotBtn = board.track !== "sw_industry"
+      ? `<button class="ctrl-btn ctrl-xs" id="btn-drill-to-rot" title="查看该概念近一个月主线热度轮动与龙头接力">轮动</button>`
+      : "";
     titleEl.innerHTML = `
       <span class="pane-title">${esc(board.board_name)}</span>
       ${linkageBadge(board.linkage_type)}
       ${riskTag}
+      ${rotBtn}
     `;
+    const drillRot = $("#btn-drill-to-rot");
+    if (drillRot) {
+      drillRot.addEventListener("click", () => openMainlineRotation(board.board_code));
+    }
 
     const h = board.heat;
     if (h && isNum(h.composite_score)) {
@@ -1096,8 +1148,8 @@
           <td>
             <div class="stock-cell">
               ${star}
-              <span class="stock-name">${esc(s.security_name)}</span>
-              <span class="stock-code num">${esc(s.security_id.slice(0, 6))}</span>
+              <span class="stock-name stock-xray-link" data-xray-symbol="${esc(s.security_id)}" title="点击进入「个股透视」查看60日K线、概念逻辑与近期新闻">${esc(s.security_name)}</span>
+              <span class="stock-code num stock-xray-link" data-xray-symbol="${esc(s.security_id)}">${esc(s.security_id.slice(0, 6))}</span>
               ${lim}${relTag}${hit}${tipBtn}
             </div>
           </td>
@@ -1134,6 +1186,12 @@
         <tbody>${rowsHtml}</tbody>
       </table>
     `;
+    el.querySelectorAll("[data-xray-symbol]").forEach((node) => {
+      node.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openStockXray(node.getAttribute("data-xray-symbol"));
+      });
+    });
   }
 
   // ==================== Keyboard Navigation (↑ / ↓ in Pane A!) ====================
@@ -1677,183 +1735,566 @@
     return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
   }
 
-  // ==================== TAB 3: SINGLE STOCK & HYPOTHESES ====================
-  async function loadToolsTab() {
-    state.toolsLoaded = true;
+  // ==================== TAB 2: 主线轮动 (Live Multi-Day Heat Matrix & Lifecycle) ====================
+  async function loadRotationTab() {
+    state.rotationLoaded = true;
+    const host = $("#rotation-matrix-host");
+    host.innerHTML = `<div class="empty-hint">加载近 ${state.rotationDays} 日主线轮动矩阵...</div>`;
     try {
-      const list = await apiJson("/api/v2/event-study/list");
-      const items = list.items || [];
-      if (items.length) {
-        const preferred = items.find((x) => x.study_key === "2025-denoised") || items[0];
-        state.eventStudyKey = preferred.study_key;
+      const data = await apiJson(`/api/v2/daily-brief/rotation?days=${state.rotationDays}`);
+      state.rotationData = data;
+      const dates = data.dates || [];
+      const boards = data.boards || [];
+      if (!dates.length || !boards.length) {
+        host.innerHTML = `<div class="empty-hint">暂无多日复盘数据</div>`;
+        return;
       }
-    } catch (_) {
-      // keep default
-    }
-    await Promise.all([searchStockCases(), loadHypotheses()]);
-  }
+      $("#rotation-range-meta").textContent = `${dates[0].date} ~ ${dates[dates.length - 1].date}（${dates.length} 交易日）`;
+      const topPersist = boards.slice(0, 3).map((b) => `${b.board_name}(${b.active_days}天)`).join(" · ");
+      const latestDay = dates[dates.length - 1];
+      $("#rotation-kpis").innerHTML = `
+        <div class="stat-pair"><span>持续霸榜主线</span><strong>${esc(topPersist)}</strong></div>
+        <div class="stat-pair"><span>最新最强 (${esc(latestDay.date.slice(5))})</span><strong class="c-up">${esc(latestDay.top_concept || "—")}</strong></div>
+      `;
 
-  async function searchStockCases() {
-    const q = ($("#stock-case-q").value || "").trim();
-    const outcome = $("#stock-case-outcome").value;
-    const params = new URLSearchParams({ study_key: state.eventStudyKey, limit: "40" });
-    if (q) params.set("q", q);
-    if (outcome) params.set("outcome", outcome);
-
-    try {
-      const page = await apiJson(`/api/v2/event-study/cases?${params.toString()}`);
-      state.stockCases = page.items || [];
-      $("#stock-cases-meta").textContent = `${page.total.toLocaleString()} 条`;
-      renderStockCasesList();
-      if (state.stockCases.length) {
-        loadStockCaseDetail(state.stockCases[0].case_key);
-      } else {
-        $("#stock-case-detail").innerHTML = `<div class="empty-hint">未找到匹配的个股案例</div>`;
+      if (!state.selectedRotationCode || !boards.some((b) => b.board_code === state.selectedRotationCode)) {
+        state.selectedRotationCode = boards[0].board_code;
       }
+      renderRotationMatrix();
+      renderRotationDetail();
     } catch (err) {
-      $("#stock-cases-meta").textContent = `错误: ${err.message}`;
+      host.innerHTML = `<div class="empty-hint">加载主线轮动失败: ${esc(err.message)}</div>`;
     }
   }
 
-  function renderStockCasesList() {
-    const host = $("#stock-cases-list");
-    host.innerHTML = state.stockCases
-      .map((c) => {
-        const active = c.case_key === state.selectedStockCaseKey ? "active" : "";
+  function heatCellClass(score) {
+    if (!isNum(score)) return "";
+    if (score >= 85) return "filled lvl-4";
+    if (score >= 75) return "filled lvl-3";
+    if (score >= 60) return "filled lvl-2";
+    return "filled lvl-1";
+  }
+
+  function renderRotationMatrix() {
+    const data = state.rotationData;
+    const host = $("#rotation-matrix-host");
+    if (!data || !data.dates || !data.boards) return;
+
+    const dates = data.dates;
+    const boards = data.boards;
+    const thCols = dates
+      .map((d) => {
+        const tip = esc(
+          `<b>${d.date}</b><br/>涨 ${d.up_count} / 跌 ${d.down_count} · 涨停 ${d.limit_up_count}<br/>` +
+            `全A等权 ${fmtPct(d.equal_weight_ret)} · 成交 ${fmtYi(d.total_amount_billion_cny)}<br/>主线#1: ${d.top_concept || "—"}`
+        );
+        const cls = isNum(d.equal_weight_ret) ? (d.equal_weight_ret >= 0.01 ? "c-up" : d.equal_weight_ret <= -0.01 ? "c-down" : "") : "";
+        return `<th class="num ${cls}" data-tip="${tip}">${esc(d.date.slice(5))}</th>`;
+      })
+      .join("");
+
+    const bodyRows = boards
+      .map((b) => {
+        const active = b.board_code === state.selectedRotationCode ? "active" : "";
+        const tds = b.cells
+          .map((cell, di) => {
+            const dt = dates[di].date;
+            if (!cell) {
+              return `<td class="rot-cell" data-rot-code="${esc(b.board_code)}" data-rot-date="${esc(dt)}"></td>`;
+            }
+            const ldr = (cell.leaders || []).map((l) => `${l.security_name}(${fmtPct(l.daily_ret, 1)})`).join(" / ");
+            const tip = esc(
+              `<b>${b.board_name}</b> · ${dt} (#${cell.rank})<br/>` +
+                `主线热度 <b>${cell.heat_score.toFixed(1)}</b> · 资金偏离 ${fmtPct(cell.weighted_excess_ret)}<br/>` +
+                `等权 ${fmtPct(cell.board_ret)} · 成交 ${fmtYi(cell.amount_billion_cny)}${isNum(cell.amount_ratio_20d) ? ` (${cell.amount_ratio_20d.toFixed(1)}x)` : ""} · 停${cell.limit_up_count}<br/>` +
+                (ldr ? `核心: ${ldr}<br/>` : "") +
+                `<span style="color:#a1a1aa;">双击或点击右侧跳转该日复盘</span>`
+            );
+            return `<td class="rot-cell num ${heatCellClass(cell.heat_score)}" data-rot-code="${esc(b.board_code)}" data-rot-date="${esc(dt)}" data-tip="${tip}">${Math.round(cell.heat_score)}</td>`;
+          })
+          .join("");
         return `
-          <div class="list-item ${active}" data-case-key="${esc(c.case_key)}">
-            <div class="list-item-top">
-              <span class="list-item-name">${esc(c.security_name)} <small class="c-muted num">${esc(c.security_id.slice(0, 6))} · ${esc(c.effective_session.slice(5))}</small></span>
-              ${outcomeBadge(c.outcome_tag)}
-            </div>
-            <div class="list-item-title">${esc(c.title)}</div>
-            <div class="list-item-foot num">
-              <span>T0 <b class="${clsPct(c.t0_excess_ret)}">${fmtPct(c.t0_excess_ret, 1)}</b></span>
-              <span>T+1 <b class="${clsPct(c.fwd_1d_excess)}">${fmtPct(c.fwd_1d_excess, 1)}</b></span>
-              <span>T+5 <b class="${clsPct(c.fwd_5d_excess)}">${fmtPct(c.fwd_5d_excess, 1)}</b></span>
-            </div>
-          </div>
+          <tr class="rot-row ${active}" data-rot-row="${esc(b.board_code)}">
+            <td class="rot-td-name">
+              <span class="rot-bname">${esc(b.board_name)}</span>
+              <span class="rot-bstat num">${b.active_days}天</span>
+            </td>
+            ${tds}
+          </tr>
         `;
       })
       .join("");
 
-    host.querySelectorAll(".list-item").forEach((el) => {
-      el.addEventListener("click", () => loadStockCaseDetail(el.dataset.caseKey));
+    host.innerHTML = `
+      <table class="rot-table">
+        <thead>
+          <tr>
+            <th class="rot-th-name">主线概念 / 上榜天数</th>
+            ${thCols}
+          </tr>
+        </thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
+    `;
+
+    host.querySelectorAll(".rot-row").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        state.selectedRotationCode = tr.dataset.rotRow;
+        host.querySelectorAll(".rot-row").forEach((r) => r.classList.toggle("active", r === tr));
+        renderRotationDetail();
+      });
+    });
+    host.querySelectorAll(".rot-cell.filled").forEach((td) => {
+      td.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        jumpToDailyBoard(td.dataset.rotDate, td.dataset.rotCode);
+      });
     });
   }
 
-  async function loadStockCaseDetail(caseKey) {
-    state.selectedStockCaseKey = caseKey;
-    $$("#stock-cases-list .list-item").forEach((el) => el.classList.toggle("active", el.dataset.caseKey === caseKey));
-    const host = $("#stock-case-detail");
+  function renderRotationDetail() {
+    const data = state.rotationData;
+    if (!data) return;
+    const board = (data.boards || []).find((b) => b.board_code === state.selectedRotationCode) || (data.boards || [])[0];
+    if (!board) return;
+    const dates = data.dates || [];
 
-    try {
-      const detail = await apiJson(
-        `/api/v2/event-study/cases/${encodeURIComponent(caseKey)}?study_key=${encodeURIComponent(state.eventStudyKey)}`
+    $("#rot-detail-head").innerHTML = `
+      <span class="pane-title">${esc(board.board_name)}</span>
+      <span class="tag tag-up">上榜 ${board.active_days}/${dates.length} 天</span>
+      <span class="tag tag-amber">前十 ${board.top10_days} 天 · 峰值 ${board.peak_heat.toFixed(1)}</span>
+    `;
+    const latestActiveIdx = board.cells.reduce((acc, c, i) => (c ? i : acc), -1);
+    const jumpDate = latestActiveIdx >= 0 ? dates[latestActiveIdx].date : (dates[dates.length - 1] && dates[dates.length - 1].date) || "";
+    const jumpBtn = $("#btn-rot-jump-daily");
+    if (jumpBtn) {
+      jumpBtn.textContent = jumpDate ? `去 ${jumpDate.slice(5)} 复盘 →` : "去复盘 →";
+      jumpBtn.onclick = () => jumpToDailyBoard(jumpDate, board.board_code);
+    }
+
+    $("#rot-detail-meta").textContent = `均热 ${board.avg_heat.toFixed(1)} · 前三 ${board.top3_days} 天`;
+    renderRotationLifecycleSvg(dates, board);
+
+    // Daily leader relay table (newest first)
+    const rows = [];
+    for (let i = dates.length - 1; i >= 0; i--) {
+      const c = board.cells[i];
+      if (!c) continue;
+      const dt = dates[i].date;
+      const chips = (c.leaders || [])
+        .map((l) => {
+          const lim = l.is_limit_up ? "★" : "";
+          return `<button class="leader-chip-btn" data-xray-sym="${esc(l.security_id)}" title="透视 ${esc(l.security_name)}：当日${fmtPct(l.daily_ret, 1)} / 5日${fmtPct(l.ret_5d, 1)} / 额${fmtYi(l.amount_billion_cny)}">${lim}${esc(l.security_name)} <span class="num ${clsPct(l.ret_5d)}">${fmtPct(l.ret_5d, 0)}</span></button>`;
+        })
+        .join("");
+      rows.push(`
+        <tr>
+          <td class="num"><span class="stock-xray-link" data-jump-date="${esc(dt)}" data-jump-code="${esc(board.board_code)}" title="跳转到该日复盘">${esc(dt.slice(5))}</span></td>
+          <td class="tr num"><b class="${c.heat_score >= 80 ? "c-up" : "c-amber"}">${c.heat_score.toFixed(1)}</b> <small class="c-muted">#${c.rank}</small></td>
+          <td class="tr num ${clsPct(c.weighted_excess_ret)}">${fmtPct(c.weighted_excess_ret, 1)}</td>
+          <td class="tr num c-muted">${isNum(c.amount_ratio_20d) ? `${c.amount_ratio_20d.toFixed(1)}x` : "—"}</td>
+          <td class="tr num ${c.limit_up_count > 0 ? "c-up" : "c-muted"}">${c.limit_up_count}</td>
+          <td>${chips || "—"}</td>
+        </tr>
+      `);
+    }
+
+    const tbl = $("#rot-relay-table");
+    tbl.innerHTML = rows.length
+      ? `
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>日期</th>
+              <th class="tr">热度·名次</th>
+              <th class="tr">资金偏离</th>
+              <th class="tr">量比</th>
+              <th class="tr">停</th>
+              <th>核心龙头接力 (5日涨跌)</th>
+            </tr>
+          </thead>
+          <tbody>${rows.join("")}</tbody>
+        </table>
+      `
+      : `<div class="empty-hint">该时间窗内无上榜记录</div>`;
+
+    tbl.querySelectorAll("[data-xray-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => openStockXray(btn.dataset.xraySym));
+    });
+    tbl.querySelectorAll("[data-jump-date]").forEach((el) => {
+      el.addEventListener("click", () => jumpToDailyBoard(el.dataset.jumpDate, el.dataset.jumpCode));
+    });
+  }
+
+  function renderRotationLifecycleSvg(dates, board) {
+    const host = $("#rot-lifecycle-chart");
+    if (!dates.length) {
+      host.innerHTML = `<div class="empty-hint">暂无轨迹数据</div>`;
+      return;
+    }
+    const W = 520;
+    const H = 205;
+    const m = { l: 34, r: 36, t: 18, b: 20 };
+    const pw = W - m.l - m.r;
+    const ph = 112;
+    const volTop = m.t + ph + 14;
+    const volH = H - volTop - m.b;
+    const step = pw / Math.max(1, dates.length);
+    const bw = Math.max(5, Math.min(14, step * 0.54));
+
+    const maxAmt = Math.max(100, ...board.cells.map((c) => (c ? c.amount_billion_cny || 0 : 0)));
+    const syHeat = (v) => m.t + ((100 - Math.max(0, Math.min(100, v))) / 100) * ph;
+
+    let svg = `
+      <text x="${m.l}" y="11" fill="#a1a1aa" font-size="9.5" font-weight="600">${esc(board.board_name)} · 主线热度 (0-100) & 成交额生命周期</text>
+      <text x="${W - m.r}" y="11" text-anchor="end" fill="#e5a93c" font-size="9">柱: 成交额</text>
+    `;
+    [100, 75, 50, 25].forEach((v) => {
+      const py = syHeat(v);
+      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="rgba(255,255,255,0.06)" />`;
+      svg += `<text x="${m.l - 4}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#52525b" font-size="8.5" font-family="ui-monospace,monospace">${v}</text>`;
+    });
+
+    let linePath = "";
+    board.cells.forEach((c, i) => {
+      const cx = m.l + i * step + step / 2;
+      const dt = dates[i].date;
+      if (i === 0 || i === dates.length - 1 || i % Math.max(1, Math.floor(dates.length / 5)) === 0) {
+        svg += `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="#63636e" font-size="8.5" font-family="ui-monospace,monospace">${esc(dt.slice(5))}</text>`;
+      }
+      if (!c) {
+        svg += `<circle cx="${cx.toFixed(1)}" cy="${syHeat(0).toFixed(1)}" r="1.5" fill="#27272a" />`;
+        return;
+      }
+      const cy = syHeat(c.heat_score);
+      linePath += `${linePath ? " L" : "M"}${cx.toFixed(1)},${cy.toFixed(1)}`;
+      const vh = Math.max(2, (c.amount_billion_cny / maxAmt) * volH);
+      const fill = c.heat_score >= 85 ? "#dc2626" : c.heat_score >= 75 ? "#ef4444" : "#e5a93c";
+      const tip = esc(
+        `<b>${board.board_name}</b> · ${dt}<br/>热度 ${c.heat_score.toFixed(1)} (#${c.rank}) · 偏离 ${fmtPct(c.weighted_excess_ret)}<br/>成交 ${fmtYi(c.amount_billion_cny)} · 量比 ${isNum(c.amount_ratio_20d) ? `${c.amount_ratio_20d.toFixed(1)}x` : "—"} · 停${c.limit_up_count}`
       );
-      const c = detail.case;
-      const peers = detail.contrasting_peers || [];
+      svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(volTop + volH - vh).toFixed(1)}" width="${bw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${fill}" fill-opacity="0.55" rx="1.5" data-tip="${tip}" />`;
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.4" fill="${fill}" stroke="#09090b" stroke-width="1" data-tip="${tip}" />`;
+    });
 
-      const peersHtml = peers.length
-        ? `
-          <div style="margin-top:12px;">
-            <span class="pane-meta">同类消息反例/正例对照（点击跳转）</span>
-            <div class="peers-row">
-              ${peers
-                .slice(0, 5)
-                .map(
-                  (p) => `
-                <button class="peer-btn" data-peer-case="${esc(p.case_key)}">
-                  ${outcomeBadge(p.outcome_tag)}
-                  <span>${esc(p.security_name)} ${esc(p.effective_session.slice(5))}</span>
-                  <b class="num ${clsPct(p.fwd_5d_excess)}">${fmtPct(p.fwd_5d_excess, 1)}</b>
-                </button>
-              `
-                )
-                .join("")}
-            </div>
-          </div>
-        `
-        : "";
+    if (linePath) {
+      svg += `<path class="curve-path" d="${linePath}" fill="none" stroke="#f87171" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" pointer-events="none" />`;
+    }
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+  }
 
-      host.innerHTML = `
-        <div class="detail-animate">
-          <div class="detail-head-row">
-            <div class="head-title-wrap">
-              <span class="pane-title" style="font-size:15px;">${esc(c.security_name)}</span>
-              <span class="pane-meta num">${esc(c.security_id)}</span>
-              ${outcomeBadge(c.outcome_tag)}
-              <span class="tag tag-ivory">${timingShort(c.timing_bucket)}</span>
-              <span class="tag tag-muted">${esc(c.industry || "其他")}</span>
-            </div>
-            <div class="num" style="font-size:12px;color:#a1a1aa;">
-              前3日 <b class="${clsPct(c.pre_ret_3d)}">${fmtPct(c.pre_ret_3d)}</b> ·
-              T0 <b class="${clsPct(c.t0_excess_ret)}">${fmtPct(c.t0_excess_ret)}</b> ·
-              T+5 <b class="${clsPct(c.fwd_5d_excess)}">${fmtPct(c.fwd_5d_excess)}</b>
-            </div>
+  // ==================== TAB 3: 个股透视 (Live 2026 K-Line + Concepts + News) ====================
+  function renderXrayQuickChips() {
+    const host = $("#xray-quick-chips");
+    if (!host) return;
+    const picks = [];
+    const seen = new Set();
+    if (state.brief) {
+      const hotBoards = state.brief.top_hot_concepts && state.brief.top_hot_concepts.length
+        ? state.brief.top_hot_concepts
+        : state.brief.top_strong_concepts || [];
+      for (const b of hotBoards.slice(0, 4)) {
+        const sorted = [...(b.top_stocks || [])].sort(
+          (a, c) => (isNum(c.ret_5d) ? c.ret_5d : -99) - (isNum(a.ret_5d) ? a.ret_5d : -99)
+        );
+        for (const s of sorted.slice(0, 3)) {
+          if (!seen.has(s.security_id) && picks.length < 8) {
+            seen.add(s.security_id);
+            picks.push({ id: s.security_id, name: s.security_name, board: b.board_name, r5: s.ret_5d });
+          }
+        }
+      }
+    }
+    if (!picks.length) {
+      picks.push(
+        { id: "000158.SZ", name: "常山北明", board: "华为昇腾", r5: null },
+        { id: "002261.SZ", name: "拓维信息", board: "华为昇腾", r5: null },
+        { id: "600410.SH", name: "华胜天成", board: "华为昇腾", r5: null }
+      );
+    }
+    host.innerHTML = picks
+      .map(
+        (p) => `
+      <button class="hot-chip ${p.id === state.xraySymbol ? "active" : ""}" data-quick-sym="${esc(p.id)}" data-tip="${esc(`所属主线：${p.board}`)}">
+        <span>${esc(p.name)}</span>
+        ${isNum(p.r5) ? `<span class="num ${clsPct(p.r5)}">${fmtPct(p.r5, 0)}</span>` : ""}
+      </button>
+    `
+      )
+      .join("");
+    host.querySelectorAll("[data-quick-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => loadStockXray(btn.dataset.quickSym));
+    });
+  }
+
+  async function loadXrayTab() {
+    state.xrayLoaded = true;
+    renderXrayQuickChips();
+    if (state.xraySymbol) {
+      await loadStockXray(state.xraySymbol);
+      return;
+    }
+    const firstChip = $("#xray-quick-chips [data-quick-sym]");
+    const defaultSym = firstChip ? firstChip.getAttribute("data-quick-sym") : "000158.SZ";
+    await loadStockXray(defaultSym);
+  }
+
+  let xraySearchTimer = null;
+  async function runXraySearch(q) {
+    const drop = $("#xray-search-dropdown");
+    const trimmed = (q || "").trim();
+    if (!trimmed) {
+      drop.classList.add("hidden");
+      drop.innerHTML = "";
+      return;
+    }
+    try {
+      const res = await apiJson(`/api/v2/stocks/search?q=${encodeURIComponent(trimmed)}&limit=12`);
+      const items = res.items || [];
+      if (!items.length) {
+        drop.innerHTML = `<div class="empty-hint" style="padding:12px;">未找到匹配股票</div>`;
+        drop.classList.remove("hidden");
+        return;
+      }
+      drop.innerHTML = items
+        .map(
+          (it) => `
+        <div class="search-drop-item" data-pick-sym="${esc(it.security_id)}">
+          <div>
+            <b>${esc(it.security_name)}</b>
+            <small class="c-muted num" style="margin-left:5px;">${esc(it.security_id)}</small>
+            ${it.industry ? `<span class="tag tag-muted" style="margin-left:5px;">${esc(it.industry)}</span>` : ""}
           </div>
-          <div class="detail-quote">
-            <div class="detail-quote-title">${esc(c.title)}</div>
-            <div class="detail-quote-sub">${esc(c.published_at_shanghai)}${c.content_excerpt ? ` · ${esc(c.content_excerpt.slice(0, 140))}` : ""}</div>
-          </div>
-          <div class="kline-wrap">${renderKlineSvg(c.kline_window || [], `${c.security_name} (${c.security_id}) T-5~T+10 日K线与累计超额`)}</div>
-          ${peersHtml}
+          <span class="c-muted" style="font-size:10.5px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc((it.core_concepts || []).slice(0, 2).join("·"))}</span>
         </div>
-      `;
-
-      host.querySelectorAll("[data-peer-case]").forEach((btn) => {
-        btn.addEventListener("click", () => loadStockCaseDetail(btn.dataset.peerCase));
+      `
+        )
+        .join("");
+      drop.classList.remove("hidden");
+      drop.querySelectorAll("[data-pick-sym]").forEach((el) => {
+        el.addEventListener("click", () => {
+          drop.classList.add("hidden");
+          $("#xray-search-input").value = "";
+          loadStockXray(el.dataset.pickSym);
+        });
       });
-    } catch (err) {
-      host.innerHTML = `<div class="empty-hint">加载失败: ${esc(err.message)}</div>`;
+    } catch (_) {
+      drop.classList.add("hidden");
     }
   }
 
-  async function loadHypotheses() {
-    const host = $("#hyp-list");
+  async function loadStockXray(symbol) {
+    if (!symbol) return;
+    state.xraySymbol = symbol;
+    state.xrayLoaded = true;
+    renderXrayQuickChips();
+    $("#xray-kline-chart").innerHTML = `<div class="empty-hint">加载 ${esc(symbol)} 行情、概念与财联社新闻...</div>`;
     try {
-      const res = await apiJson("/api/v2/hypotheses");
-      state.hypotheses = res.items || [];
-      if (!state.hypotheses.length) {
-        host.innerHTML = `<div class="empty-hint">暂无研究假设，点击右上角「+ 新建假设」记录跟踪逻辑</div>`;
-        return;
-      }
-      host.innerHTML = `
-        <table class="data-table">
-          <thead><tr><th>状态</th><th>假设标题</th><th>对象</th><th>备注</th><th class="tr">到期日</th><th class="tr">操作</th></tr></thead>
-          <tbody>
-            ${state.hypotheses
-              .map(
-                (h) => `
-              <tr>
-                <td>${hypStatusBadge(h.status)}</td>
-                <td><b>${esc(h.title)}</b></td>
-                <td class="num c-muted">${esc(h.target_kind)}:${esc(h.target_id)}</td>
-                <td class="c-sub">${esc(h.notes || "—")}</td>
-                <td class="tr num c-muted">${esc((h.expires_at || "").slice(0, 10))}</td>
-                <td class="tr">
-                  ${h.status !== "archived" ? `<button class="ctrl-btn ctrl-xs" data-archive-hyp="${esc(h.id)}">归档</button>` : `<span class="c-muted">已归档</span>`}
-                </td>
-              </tr>
-            `
-              )
-              .join("")}
-          </tbody>
-        </table>
-      `;
-      host.querySelectorAll("[data-archive-hyp]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await apiJson(`/api/v2/hypotheses/${encodeURIComponent(btn.dataset.archiveHyp)}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "archived" }),
-          });
-          loadHypotheses();
-        });
-      });
+      const data = await apiJson(
+        `/api/v2/stocks/${encodeURIComponent(symbol)}/xray?days=${state.xrayDays}`
+      );
+      state.xrayData = data;
+      renderXrayView();
     } catch (err) {
-      host.innerHTML = `<div class="empty-hint">加载假设失败: ${esc(err.message)}</div>`;
+      $("#xray-kline-chart").innerHTML = `<div class="empty-hint">个股透视加载失败: ${esc(err.message)}</div>`;
     }
+  }
+
+  function renderXrayView() {
+    const d = state.xrayData;
+    if (!d) return;
+
+    $("#xray-stock-title").innerHTML = `
+      <span class="pane-title" style="font-size:14.5px;">${esc(d.security_name)}</span>
+      <span class="pane-meta num">${esc(d.security_id)}</span>
+      ${d.industry ? `<span class="tag tag-ivory">${esc(d.industry)}</span>` : ""}
+      <span class="tag tag-muted">${(d.concepts || []).length} 个细分概念</span>
+    `;
+    $("#xray-session-meta").textContent = d.latest_session ? `最新盘后 ${d.latest_session}` : "暂无日线";
+
+    $("#xray-kpi-bar").innerHTML = `
+      <div class="ckpi"><span>最新收盘</span><strong class="num">${fmtNum(d.latest_close)}<em class="ckpi-sub ${clsPct(d.daily_ret)}">${fmtPct(d.daily_ret, 2)}</em></strong></div>
+      <div class="ckpi"><span>近5日涨幅</span><strong class="num ${clsPct(d.ret_5d)}">${fmtPct(d.ret_5d, 1)}</strong></div>
+      <div class="ckpi"><span>近20日涨幅</span><strong class="num ${clsPct(d.ret_20d)}">${fmtPct(d.ret_20d, 1)}</strong></div>
+      <div class="ckpi"><span>成交 · 量比</span><strong class="num">${fmtYi(d.amount_billion_cny)}<em class="ckpi-sub">${isNum(d.amount_ratio_20d) ? `${d.amount_ratio_20d.toFixed(1)}x` : "—"}</em></strong></div>
+      <div class="ckpi"><span>换手率</span><strong class="num">${isNum(d.turnover) ? `${d.turnover.toFixed(2)}%` : "—"}</strong></div>
+    `;
+
+    renderXrayKlineSvg(d);
+
+    // Concepts list
+    const concepts = d.concepts || [];
+    $("#xray-concepts-meta").textContent = `${concepts.filter((c) => c.is_core).length} 个★核心`;
+    const cHost = $("#xray-concepts-list");
+    cHost.innerHTML = concepts.length
+      ? concepts
+          .map(
+            (c) => `
+          <div class="xray-concept-card" data-xray-rot="${esc(c.board_code)}">
+            <div class="xray-concept-top">
+              <div class="head-title-wrap">
+                ${c.is_core ? `<span class="core-star">★</span>` : ""}
+                <b style="font-size:12.5px;">${esc(c.board_name)}</b>
+                ${c.is_core ? `<span class="tag tag-amber">核心关联</span>` : ""}
+              </div>
+              <span class="pane-meta num">${c.member_count}只 · 看轮动 →</span>
+            </div>
+            ${c.assoc_desc ? `<div class="xray-concept-desc">${esc(c.assoc_desc)}</div>` : ""}
+          </div>
+        `
+          )
+          .join("")
+      : `<div class="empty-hint">该股暂无细分财联社概念映射</div>`;
+    cHost.querySelectorAll("[data-xray-rot]").forEach((el) => {
+      el.addEventListener("click", () => openMainlineRotation(el.dataset.xrayRot));
+    });
+
+    // Mainline hits strip
+    const hits = d.mainline_hits || [];
+    const hitEl = $("#xray-mainline-hits");
+    if (hits.length) {
+      hitEl.innerHTML = `<span class="c-muted">近期主线登榜：</span>` + hits
+        .slice(0, 6)
+        .map(
+          (h) => `
+        <button class="leader-chip-btn" data-hit-date="${esc(h.report_date)}" data-hit-code="${esc(h.board_code)}">
+          <span class="num">${esc(h.report_date.slice(5))}</span>
+          <span>${esc(h.board_name)}</span>
+          ${isNum(h.heat_score) ? `<b class="c-up num">${h.heat_score.toFixed(0)}</b>` : ""}
+        </button>
+      `
+        )
+        .join("");
+      hitEl.classList.remove("hidden");
+      hitEl.querySelectorAll("[data-hit-date]").forEach((btn) => {
+        btn.addEventListener("click", () => jumpToDailyBoard(btn.dataset.hitDate, btn.dataset.hitCode));
+      });
+    } else {
+      hitEl.innerHTML = "";
+      hitEl.classList.add("hidden");
+    }
+
+    renderXrayNews(d);
+  }
+
+  function renderXrayKlineSvg(d) {
+    const host = $("#xray-kline-chart");
+    const bars = d.kline_bars || [];
+    if (!bars.length) {
+      host.innerHTML = `<div class="empty-hint">暂无近期日K线数据</div>`;
+      return;
+    }
+    const W = 640;
+    const H = 235;
+    const m = { l: 46, r: 12, t: 18, b: 20 };
+    const pw = W - m.l - m.r;
+    const priceH = 140;
+    const volTop = m.t + priceH + 12;
+    const volH = H - volTop - m.b;
+
+    const highs = bars.map((b) => b.high);
+    const lows = bars.map((b) => b.low);
+    const pMax = Math.max(...highs);
+    const pMin = Math.min(...lows);
+    const pad = Math.max((pMax - pMin) * 0.08, pMax * 0.015);
+    const yHi = pMax + pad;
+    const yLo = Math.max(0, pMin - pad);
+    const maxAmt = Math.max(0.1, ...bars.map((b) => b.amount_billion_cny || 0));
+
+    const step = pw / bars.length;
+    const cw = Math.max(2.5, Math.min(10, step * 0.62));
+    const syP = (v) => m.t + ((yHi - v) / Math.max(1e-6, yHi - yLo)) * priceH;
+
+    let svg = `
+      <text x="${m.l}" y="11" fill="#a1a1aa" font-size="9.5" font-weight="600">${esc(d.security_name)} (${esc(d.security_id)}) 近 ${bars.length} 交易日 K 线 · 黄点=当日有财联社催化新闻</text>
+      <text x="${W - m.r}" y="11" text-anchor="end" font-size="9"><tspan fill="#e5a93c">MA5</tspan> <tspan fill="#60a5fa">MA20</tspan></text>
+    `;
+    [yHi, (yHi + yLo) / 2, yLo].forEach((pv) => {
+      const py = syP(pv);
+      svg += `<line x1="${m.l}" y1="${py.toFixed(1)}" x2="${m.l + pw}" y2="${py.toFixed(1)}" stroke="rgba(255,255,255,0.05)" />`;
+      svg += `<text x="${m.l - 4}" y="${(py + 3).toFixed(1)}" text-anchor="end" fill="#52525b" font-size="8.5" font-family="ui-monospace,monospace">${pv.toFixed(2)}</text>`;
+    });
+
+    let ma5Path = "";
+    let ma20Path = "";
+    bars.forEach((b, i) => {
+      const cx = m.l + i * step + step / 2;
+      const up = b.close >= b.open;
+      const color = b.is_limit_up_approx ? "#dc2626" : up ? "#ef4444" : "#10b981";
+      const yTop = syP(Math.max(b.open, b.close));
+      const yBot = syP(Math.min(b.open, b.close));
+      const bodyH = Math.max(1.4, yBot - yTop);
+      const tip = esc(
+        `<b>${b.session_date}</b>${b.is_limit_up_approx ? " · 涨停" : ""}<br/>` +
+          `开 ${b.open.toFixed(2)} 高 ${b.high.toFixed(2)} 低 ${b.low.toFixed(2)} 收 ${b.close.toFixed(2)}<br/>` +
+          `涨跌 ${fmtPct(b.daily_ret)} · 成交 ${fmtYi(b.amount_billion_cny)}${isNum(b.turnover) ? ` · 换手 ${b.turnover.toFixed(1)}%` : ""}` +
+          (b.news_count > 0 ? `<br/><span style="color:#fcd34d;">● 当日关联催化新闻 ${b.news_count} 条</span>` : "")
+      );
+      svg += `<g data-tip="${tip}">`;
+      svg += `<line x1="${cx.toFixed(1)}" y1="${syP(b.high).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${syP(b.low).toFixed(1)}" stroke="${color}" stroke-width="1" />`;
+      svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${cw.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}" fill-opacity="0.9" rx="0.8" />`;
+      const vh = Math.max(1.5, ((b.amount_billion_cny || 0) / maxAmt) * volH);
+      svg += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${(volTop + volH - vh).toFixed(1)}" width="${cw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${color}" fill-opacity="0.48" rx="0.8" />`;
+      if (b.news_count > 0) {
+        svg += `<circle cx="${cx.toFixed(1)}" cy="${Math.max(m.t + 4, syP(b.high) - 5).toFixed(1)}" r="3.2" fill="#e5a93c" stroke="#09090b" stroke-width="0.8" />`;
+      }
+      svg += `</g>`;
+
+      if (isNum(b.ma5)) ma5Path += `${ma5Path ? " L" : "M"}${cx.toFixed(1)},${syP(b.ma5).toFixed(1)}`;
+      if (isNum(b.ma20)) ma20Path += `${ma20Path ? " L" : "M"}${cx.toFixed(1)},${syP(b.ma20).toFixed(1)}`;
+
+      if (i === 0 || i === bars.length - 1 || i % Math.max(1, Math.floor(bars.length / 5)) === 0) {
+        svg += `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="#63636e" font-size="8.5" font-family="ui-monospace,monospace">${esc(b.session_date.slice(5))}</text>`;
+      }
+    });
+
+    if (ma20Path) svg += `<path d="${ma20Path}" fill="none" stroke="#60a5fa" stroke-width="1.2" stroke-opacity="0.75" pointer-events="none" />`;
+    if (ma5Path) svg += `<path d="${ma5Path}" fill="none" stroke="#e5a93c" stroke-width="1.3" stroke-opacity="0.9" pointer-events="none" />`;
+
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${svg}</svg>`;
+  }
+
+  function renderXrayNews(d) {
+    const host = $("#xray-news-list");
+    const all = d.news_items || [];
+    const shown = state.xrayNewsFilter === "direct" ? all.filter((n) => !n.is_recap) : all;
+    $("#xray-news-meta").textContent = `${shown.length}/${all.length} 条`;
+    if (!shown.length) {
+      host.innerHTML = `<div class="empty-hint">近期暂无${state.xrayNewsFilter === "direct" ? "直接公告/催化" : ""}新闻（可切换「全部」查看复盘汇总）</div>`;
+      return;
+    }
+    host.innerHTML = shown
+      .map((n, i) => {
+        const lvlCls = n.level === "B" ? "tag-up" : "tag-muted";
+        const recapTag = n.is_recap ? `<span class="tag tag-muted">复盘汇总</span>` : `<span class="tag tag-amber">催化</span>`;
+        return `
+          <article class="news-item" style="animation-delay:${Math.min(i * 18, 220)}ms;">
+            <div class="news-top">
+              <div class="news-tags">
+                ${recapTag}
+                <span class="tag ${lvlCls}">${esc(n.level)}级</span>
+                ${n.primary_topic ? `<span class="tag tag-muted">${esc(n.primary_topic)}</span>` : ""}
+                <button class="news-sim-btn" data-sim-title="${esc(n.title)}" data-sim-id="${esc(n.public_id)}" data-sim-before="${esc(n.published_at)}">历史类似</button>
+              </div>
+              <span class="news-time num">${esc(n.published_at_shanghai.slice(5, 16))}</span>
+            </div>
+            <div class="news-title">${esc(n.title)}</div>
+            ${n.content_excerpt && n.content_excerpt !== n.title ? `<div class="news-excerpt">${esc(n.content_excerpt)}</div>` : ""}
+          </article>
+        `;
+      })
+      .join("");
+
+    host.querySelectorAll(".news-sim-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openSimilarNewsModal(
+          btn.getAttribute("data-sim-title"),
+          btn.getAttribute("data-sim-before"),
+          btn.getAttribute("data-sim-id")
+        );
+      });
+    });
   }
 
   // ==================== Event Bindings ====================
@@ -1862,10 +2303,65 @@
     loadDailyTab(e.target.value);
   });
 
+  $("#btn-open-archive").addEventListener("click", () => {
+    if (state.activeTab === "archive") switchTab(state.prevMainTab || "daily");
+    else switchTab("archive");
+  });
+  $("#btn-close-archive").addEventListener("click", () => switchTab(state.prevMainTab || "daily"));
+
   $("#btn-refresh").addEventListener("click", () => {
     if (state.activeTab === "daily") loadDailyTab(state.selectedBriefDate);
-    else if (state.activeTab === "history") loadHistoryTab();
-    else loadToolsTab();
+    else if (state.activeTab === "rotation") loadRotationTab();
+    else if (state.activeTab === "xray") loadStockXray(state.xraySymbol);
+    else if (state.activeTab === "archive") loadHistoryTab();
+  });
+
+  $$("#rotation-days-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rotationDays = Number(btn.dataset.days) || 25;
+      $$("#rotation-days-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      loadRotationTab();
+    });
+  });
+
+  $$("#xray-days-tabs .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.xrayDays = Number(btn.dataset.days) || 60;
+      $$("#xray-days-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.xraySymbol) loadStockXray(state.xraySymbol);
+    });
+  });
+
+  $$("#xray-news-filter .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.xrayNewsFilter = btn.dataset.filter;
+      $$("#xray-news-filter .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.xrayData) renderXrayNews(state.xrayData);
+    });
+  });
+
+  const xrayInput = $("#xray-search-input");
+  xrayInput.addEventListener("input", (e) => {
+    clearTimeout(xraySearchTimer);
+    const val = e.target.value;
+    xraySearchTimer = setTimeout(() => runXraySearch(val), 180);
+  });
+  xrayInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const first = $("#xray-search-dropdown [data-pick-sym]");
+      if (first) {
+        first.click();
+      } else if (xrayInput.value.trim()) {
+        $("#xray-search-dropdown").classList.add("hidden");
+        loadStockXray(xrayInput.value.trim());
+      }
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".xray-search-wrap")) {
+      $("#xray-search-dropdown").classList.add("hidden");
+    }
   });
 
   $("#btn-open-md").addEventListener("click", async () => {
@@ -1952,58 +2448,6 @@
   $("#btn-sec-search").addEventListener("click", searchSectorEvents);
   $("#sec-event-q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchSectorEvents(); });
   $("#sec-event-outcome").addEventListener("change", searchSectorEvents);
-
-  $$("#tools-sub-tabs .seg").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.toolsSub = btn.dataset.sub;
-      $$("#tools-sub-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
-      const isStocks = state.toolsSub === "stocks";
-      $("#subview-stocks").classList.toggle("hidden", !isStocks);
-      $("#tools-stock-filters").classList.toggle("hidden", !isStocks);
-      $("#subview-hypotheses").classList.toggle("hidden", isStocks);
-      $("#tools-hyp-actions").classList.toggle("hidden", isStocks);
-    });
-  });
-
-  $("#btn-stock-search").addEventListener("click", searchStockCases);
-  $("#stock-case-q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchStockCases(); });
-  $("#stock-case-outcome").addEventListener("change", searchStockCases);
-
-  $("#btn-toggle-hyp-form").addEventListener("click", () => $("#hyp-form").classList.toggle("hidden"));
-  $("#btn-cancel-hyp").addEventListener("click", () => $("#hyp-form").classList.add("hidden"));
-
-  $("#hyp-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const msg = $("#hyp-form-msg");
-    msg.textContent = "保存中...";
-    const now = new Date();
-    const exp = new Date(now.getTime() + 30 * 86400 * 1000);
-    try {
-      await apiJson("/api/v2/hypotheses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: $("#hyp-title").value.trim(),
-          target_kind: $("#hyp-kind").value,
-          target_id: $("#hyp-target").value.trim(),
-          created_as_of: now.toISOString(),
-          expires_at: exp.toISOString(),
-          evidence_ids: [],
-          condition_tree: { op: "metric", field: "security_count", cmp: "gte", value: 1 },
-          invalidation_rule: { op: "metric", field: "security_count", cmp: "lt", value: 0 },
-          notes: $("#hyp-notes").value.trim(),
-        }),
-      });
-      msg.textContent = "";
-      $("#hyp-title").value = "";
-      $("#hyp-target").value = "";
-      $("#hyp-notes").value = "";
-      $("#hyp-form").classList.add("hidden");
-      loadHypotheses();
-    } catch (err) {
-      msg.textContent = `失败: ${err.message}`;
-    }
-  });
 
   // ==================== Boot ====================
   requestAnimationFrame(() => updateNavSlider(true));

@@ -108,6 +108,8 @@ pub fn is_recap_or_digest_title(title: &str) -> bool {
     const RECAP_PATTERNS: &[&str] = &[
         "涨停分析",
         "涨停复盘",
+        "连板股分析",
+        "竞价看龙头",
         "收评",
         "午评",
         "龙虎榜",

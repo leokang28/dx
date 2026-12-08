@@ -64,6 +64,7 @@ pub mod state_inputs;
 pub mod state_queries;
 pub mod state_runs;
 mod state_sources;
+pub mod stock_xray;
 pub mod theme_evidence;
 pub mod theme_queries;
 pub mod work;

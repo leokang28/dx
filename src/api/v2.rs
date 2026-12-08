@@ -522,6 +522,22 @@ struct DailyBriefQuery {
     date: Option<NaiveDate>,
 }
 
+#[derive(Deserialize)]
+struct RotationQuery {
+    days: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct StockSearchQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct StockXrayQuery {
+    days: Option<usize>,
+}
+
 async fn list_daily_briefs(
     State(store): State<PgStore>,
     q: Result<Query<LimitQuery>, QueryRejection>,
@@ -529,6 +545,38 @@ async fn list_daily_briefs(
     let q = query_ok(q)?;
     let items = store.list_daily_briefs(q.limit.unwrap_or(60)).await?;
     Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn get_mainline_rotation(
+    State(store): State<PgStore>,
+    q: Result<Query<RotationQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let res = store.get_mainline_rotation(q.days.unwrap_or(25)).await?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+async fn search_stocks(
+    State(store): State<PgStore>,
+    q: Result<Query<StockSearchQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    let items = store
+        .search_stocks(q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(15))
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn get_stock_xray(
+    State(store): State<PgStore>,
+    symbol: Result<Path<String>, PathRejection>,
+    q: Result<Query<StockXrayQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(sym) =
+        symbol.map_err(|_| ApiError(DomainError::invalid("symbol", "invalid symbol").into()))?;
+    let q = query_ok(q)?;
+    let res = store.get_stock_xray(&sym, q.days.unwrap_or(60)).await?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
 async fn get_daily_brief(
@@ -653,10 +701,13 @@ pub(super) fn routes() -> Router<PgStore> {
             get(sector_study_event_detail),
         )
         .route("/api/v2/daily-brief/list", get(list_daily_briefs))
+        .route("/api/v2/daily-brief/rotation", get(get_mainline_rotation))
         .route("/api/v2/daily-brief/latest", get(get_daily_brief))
         .route(
             "/api/v2/daily-brief/markdown",
             get(get_daily_brief_markdown),
         )
+        .route("/api/v2/stocks/search", get(search_stocks))
+        .route("/api/v2/stocks/{symbol}/xray", get(get_stock_xray))
         .route("/api/v2/rag/similar-news", post(search_similar_news))
 }

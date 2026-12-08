@@ -26,7 +26,7 @@ use crate::{
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{
-    PgPool, Row,
+    PgPool, Postgres, QueryBuilder, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{
@@ -738,77 +738,108 @@ impl PgStore {
             _ => "date_desc",
         };
 
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*)::bigint FROM fact_version
-             WHERE source=$1 AND fact_kind='news'
-               AND ($2::text IS NULL OR normalized_evidence->>'security_id' ILIKE $2
-                    OR normalized_evidence->>'security_name' ILIKE $2
-                    OR normalized_evidence->>'industry' ILIKE $2
-                    OR normalized_evidence->>'title' ILIKE $2)
-               AND ($3::text IS NULL OR normalized_evidence->>'timing_bucket' = $3)
-               AND ($4::text IS NULL OR normalized_evidence->>'event_kind' = $4)
-               AND ($5::text IS NULL OR normalized_evidence->>'outcome_tag' = $5)
-               AND ($6::text IS NULL OR normalized_evidence->>'effective_session' >= $6)
-               AND ($7::text IS NULL OR normalized_evidence->>'effective_session' <= $7)
-               AND ($8::text IS NULL
-                    OR ($8 = 'pullback_lt_neg3' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 < -0.03)
-                    OR ($8 = 'flat_neg3_to_pos3' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= -0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.03)
-                    OR ($8 = 'early_move_pos3_to_10' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.10)
-                    OR ($8 = 'front_run_ge_10' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.10))",
-        )
-        .bind(&src)
-        .bind(&q_like)
-        .bind(timing)
-        .bind(kind)
-        .bind(outcome)
-        .bind(&date_from)
-        .bind(&date_to)
-        .bind(pre_runup)
-        .fetch_one(&self.pool)
-        .await?;
+        let push_filters = |qb: &mut QueryBuilder<Postgres>| {
+            qb.push(
+                " WHERE fact_kind = 'news' AND (normalized_evidence ? 'case_key') AND source = ",
+            )
+            .push_bind(src.clone());
+            if let Some(o) = outcome {
+                qb.push(" AND (normalized_evidence->>'outcome_tag') = ")
+                    .push_bind(o.to_owned());
+            }
+            if let Some(tm) = timing {
+                qb.push(" AND (normalized_evidence->>'timing_bucket') = ")
+                    .push_bind(tm.to_owned());
+            }
+            if let Some(k) = kind {
+                qb.push(" AND (normalized_evidence->>'event_kind') = ")
+                    .push_bind(k.to_owned());
+            }
+            if let Some(ref df) = date_from {
+                qb.push(" AND (normalized_evidence->>'effective_session') >= ")
+                    .push_bind(df.clone());
+            }
+            if let Some(ref dt) = date_to {
+                qb.push(" AND (normalized_evidence->>'effective_session') <= ")
+                    .push_bind(dt.clone());
+            }
+            if let Some(pr) = pre_runup {
+                match pr {
+                    "pullback_lt_neg3" => {
+                        qb.push(" AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 < -0.03");
+                    }
+                    "flat_neg3_to_pos3" => {
+                        qb.push(" AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= -0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.03");
+                    }
+                    "early_move_pos3_to_10" => {
+                        qb.push(" AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.10");
+                    }
+                    "front_run_ge_10" => {
+                        qb.push(" AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.10");
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ref like) = q_like {
+                qb.push(" AND ((normalized_evidence->>'security_id') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(" OR (normalized_evidence->>'security_name') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(" OR (normalized_evidence->>'industry') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(" OR (normalized_evidence->>'title') ILIKE ")
+                    .push_bind(like.clone())
+                    .push(")");
+            }
+        };
 
-        let rows = sqlx::query(
-            "SELECT normalized_evidence FROM fact_version
-             WHERE source=$1 AND fact_kind='news'
-               AND ($2::text IS NULL OR normalized_evidence->>'security_id' ILIKE $2
-                    OR normalized_evidence->>'security_name' ILIKE $2
-                    OR normalized_evidence->>'industry' ILIKE $2
-                    OR normalized_evidence->>'title' ILIKE $2)
-               AND ($3::text IS NULL OR normalized_evidence->>'timing_bucket' = $3)
-               AND ($4::text IS NULL OR normalized_evidence->>'event_kind' = $4)
-               AND ($5::text IS NULL OR normalized_evidence->>'outcome_tag' = $5)
-               AND ($6::text IS NULL OR normalized_evidence->>'effective_session' >= $6)
-               AND ($7::text IS NULL OR normalized_evidence->>'effective_session' <= $7)
-               AND ($8::text IS NULL
-                    OR ($8 = 'pullback_lt_neg3' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 < -0.03)
-                    OR ($8 = 'flat_neg3_to_pos3' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= -0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.03)
-                    OR ($8 = 'early_move_pos3_to_10' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.03 AND (normalized_evidence->>'pre_ret_3d')::float8 < 0.10)
-                    OR ($8 = 'front_run_ge_10' AND (normalized_evidence->>'pre_ret_3d') IS NOT NULL AND (normalized_evidence->>'pre_ret_3d')::float8 >= 0.10))
-             ORDER BY
-               CASE WHEN $9 = 't0_desc' THEN -coalesce((normalized_evidence->>'t0_excess_ret')::float8, -999)
-                    WHEN $9 = 't0_asc' THEN coalesce((normalized_evidence->>'t0_excess_ret')::float8, 999)
-                    WHEN $9 = 'fwd5_desc' THEN -coalesce((normalized_evidence->>'fwd_5d_excess')::float8, -999)
-                    WHEN $9 = 'fwd5_asc' THEN coalesce((normalized_evidence->>'fwd_5d_excess')::float8, 999)
-                    ELSE 0 END ASC,
-               CASE WHEN $9 = 'date_asc' THEN normalized_evidence->>'effective_session' ELSE '' END ASC,
-               CASE WHEN $9 = 'date_desc' THEN normalized_evidence->>'effective_session' ELSE '' END DESC,
-               coalesce((normalized_evidence->>'t0_excess_ret')::float8, -999) DESC,
-               logical_fact_id DESC
-             LIMIT $10 OFFSET $11",
-        )
-        .bind(&src)
-        .bind(&q_like)
-        .bind(timing)
-        .bind(kind)
-        .bind(outcome)
-        .bind(&date_from)
-        .bind(&date_to)
-        .bind(pre_runup)
-        .bind(sort_key)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut count_qb =
+            QueryBuilder::<Postgres>::new("SELECT count(*)::bigint FROM fact_version");
+        push_filters(&mut count_qb);
+        let total: i64 = count_qb.build_query_scalar().fetch_one(&self.pool).await?;
+
+        let mut data_qb =
+            QueryBuilder::<Postgres>::new("SELECT normalized_evidence FROM fact_version");
+        push_filters(&mut data_qb);
+        match sort_key {
+            "t0_desc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'t0_excess_ret')::float8, -999) DESC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "t0_asc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'t0_excess_ret')::float8, 999) ASC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "fwd5_desc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'fwd_5d_excess')::float8, -999) DESC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "fwd5_asc" => {
+                data_qb.push(
+                    " ORDER BY coalesce((normalized_evidence->>'fwd_5d_excess')::float8, 999) ASC, \
+                     (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+            "date_asc" => {
+                data_qb.push(
+                    " ORDER BY (normalized_evidence->>'effective_session') ASC, logical_fact_id ASC",
+                );
+            }
+            _ => {
+                data_qb.push(
+                    " ORDER BY (normalized_evidence->>'effective_session') DESC, logical_fact_id DESC",
+                );
+            }
+        }
+        data_qb.push(" LIMIT ").push_bind(limit);
+        data_qb.push(" OFFSET ").push_bind(offset);
+        let rows = data_qb.build().fetch_all(&self.pool).await?;
 
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {

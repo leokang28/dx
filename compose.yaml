@@ -27,6 +27,15 @@ services:
     environment:
       DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
       DX_KNOWLEDGE_URL: ${DX_KNOWLEDGE_URL:-http://127.0.0.1:18090}
+      DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
+      DX_SOURCE_ENV_FILE: /run/dx/source.env
+    volumes:
+      - type: bind
+        source: ${DX_SOURCE_ENV_FILE:-./.env}
+        target: /run/dx/source.env
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

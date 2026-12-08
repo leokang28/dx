@@ -74,6 +74,62 @@ pub struct DailyBriefListItem {
     pub generated_at: DateTime<Utc>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RotationDayPulse {
+    pub date: NaiveDate,
+    pub up_count: usize,
+    pub down_count: usize,
+    pub limit_up_count: usize,
+    pub equal_weight_ret: Option<f64>,
+    pub total_amount_billion_cny: f64,
+    pub top_concept: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RotationLeaderChip {
+    pub security_id: String,
+    pub security_name: String,
+    pub daily_ret: Option<f64>,
+    pub ret_5d: Option<f64>,
+    pub amount_billion_cny: f64,
+    pub is_limit_up: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RotationDayCell {
+    pub rank: usize,
+    pub heat_score: f64,
+    pub weighted_excess_ret: Option<f64>,
+    pub board_ret: Option<f64>,
+    pub amount_billion_cny: f64,
+    pub amount_ratio_20d: Option<f64>,
+    pub limit_up_count: usize,
+    pub news_count: usize,
+    pub top3_ret_5d: Option<f64>,
+    pub leaders: Vec<RotationLeaderChip>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RotationBoardRow {
+    pub board_code: String,
+    pub board_name: String,
+    pub active_days: usize,
+    pub top10_days: usize,
+    pub top3_days: usize,
+    pub latest_rank: Option<usize>,
+    pub latest_heat: Option<f64>,
+    pub peak_heat: f64,
+    pub avg_heat: f64,
+    pub cells: Vec<Option<RotationDayCell>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MainlineRotationResponse {
+    pub days_requested: usize,
+    pub dates: Vec<RotationDayPulse>,
+    pub boards: Vec<RotationBoardRow>,
+}
+
 #[derive(Deserialize)]
 struct StoredClsBoard {
     board_code: String,
@@ -488,44 +544,272 @@ impl PgStore {
 
     pub async fn list_daily_briefs(&self, limit: usize) -> Result<Vec<DailyBriefListItem>> {
         let cap = limit.clamp(1, 180) as i64;
+        // Pick latest row IDs first via index-only scan, then de-TOAST each 1.5MB JSONB ONCE via jsonb_to_record.
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (logical_fact_id)
-                    normalized_evidence, ingested_at
-             FROM fact_version
-             WHERE source=$1 AND fact_kind='calendar'
-             ORDER BY logical_fact_id DESC, ingested_at DESC
-             LIMIT $2",
+            "WITH latest AS (
+                SELECT DISTINCT ON (logical_fact_id) id, ingested_at
+                FROM fact_version
+                WHERE source = 'dx.daily_brief' AND fact_kind = 'calendar'
+                ORDER BY logical_fact_id DESC, ingested_at DESC
+                LIMIT $1
+             )
+             SELECT x.report_date,
+                    x.market_session_date,
+                    coalesce(x.is_trading_day, true) AS is_trading_day,
+                    coalesce(x.as_of_shanghai, '') AS as_of_shanghai,
+                    coalesce((x.market_pulse->>'up_count')::bigint, 0) AS up_count,
+                    coalesce((x.market_pulse->>'down_count')::bigint, 0) AS down_count,
+                    coalesce((x.market_pulse->>'limit_up_approx_count')::bigint, 0) AS limit_up_approx_count,
+                    coalesce((x.market_pulse->>'total_amount_billion_cny')::float8, 0.0) AS total_amount_billion_cny,
+                    coalesce(
+                        x.top_hot_concepts->0->>'board_name',
+                        x.top_strong_concepts->0->>'board_name'
+                    ) AS top_concept,
+                    coalesce(x.evening_news_total, 0) AS evening_news_total,
+                    l.ingested_at
+             FROM latest l
+             JOIN fact_version f ON f.id = l.id
+             CROSS JOIN LATERAL jsonb_to_record(f.normalized_evidence) AS x(
+                 report_date date,
+                 market_session_date date,
+                 is_trading_day bool,
+                 as_of_shanghai text,
+                 market_pulse jsonb,
+                 top_hot_concepts jsonb,
+                 top_strong_concepts jsonb,
+                 evening_news_total bigint
+             )
+             ORDER BY x.report_date DESC",
         )
-        .bind(DAILY_BRIEF_SOURCE)
         .bind(cap)
         .fetch_all(&self.pool)
         .await?;
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let b: DailyLinkageBrief = serde_json::from_value(row.try_get("normalized_evidence")?)
-                .map_err(|_| {
-                    DomainError::new("invariant_violation", "daily_brief", "invalid stored brief")
-                })?;
             out.push(DailyBriefListItem {
-                report_date: b.report_date,
-                market_session_date: b.market_session_date,
-                is_trading_day: b.is_trading_day,
-                as_of_shanghai: b.as_of_shanghai,
-                up_count: b.market_pulse.up_count,
-                down_count: b.market_pulse.down_count,
-                limit_up_approx_count: b.market_pulse.limit_up_approx_count,
-                total_amount_billion_cny: b.market_pulse.total_amount_billion_cny,
-                top_concept: b
-                    .top_hot_concepts
-                    .first()
-                    .or_else(|| b.top_strong_concepts.first())
-                    .map(|c| c.board_name.clone()),
-                evening_news_total: b.evening_news_total,
+                report_date: row.try_get("report_date")?,
+                market_session_date: row.try_get("market_session_date")?,
+                is_trading_day: row.try_get("is_trading_day")?,
+                as_of_shanghai: row.try_get("as_of_shanghai")?,
+                up_count: row.try_get::<i64, _>("up_count")?.max(0) as usize,
+                down_count: row.try_get::<i64, _>("down_count")?.max(0) as usize,
+                limit_up_approx_count: row.try_get::<i64, _>("limit_up_approx_count")?.max(0)
+                    as usize,
+                total_amount_billion_cny: row.try_get("total_amount_billion_cny")?,
+                top_concept: row.try_get("top_concept")?,
+                evening_news_total: row.try_get::<i64, _>("evening_news_total")?.max(0) as usize,
                 generated_at: row.try_get("ingested_at")?,
             });
         }
         Ok(out)
+    }
+
+    /// Build a compact multi-day Mainline Rotation matrix across recent sealed `dx.daily_brief` dates.
+    /// Projects only summary fields inside SQL so 25+ days load in milliseconds.
+    pub async fn get_mainline_rotation(&self, days: usize) -> Result<MainlineRotationResponse> {
+        let cap = days.clamp(5, 60) as i64;
+        let rows = sqlx::query(
+            "WITH latest AS (
+                SELECT DISTINCT ON (logical_fact_id) id
+                FROM fact_version
+                WHERE source = 'dx.daily_brief' AND fact_kind = 'calendar'
+                ORDER BY logical_fact_id DESC, ingested_at DESC
+                LIMIT $1
+             ),
+             decoded AS (
+                SELECT x.report_date,
+                       x.market_pulse,
+                       coalesce(x.top_hot_concepts, '[]'::jsonb) AS hots
+                FROM latest l
+                JOIN fact_version f ON f.id = l.id
+                CROSS JOIN LATERAL jsonb_to_record(f.normalized_evidence) AS x(
+                    report_date date,
+                    market_pulse jsonb,
+                    top_hot_concepts jsonb
+                )
+             )
+             SELECT d.report_date,
+                    coalesce((d.market_pulse->>'up_count')::bigint, 0) AS up_count,
+                    coalesce((d.market_pulse->>'down_count')::bigint, 0) AS down_count,
+                    coalesce((d.market_pulse->>'limit_up_approx_count')::bigint, 0) AS limit_up_count,
+                    (d.market_pulse->>'equal_weight_mean_ret')::float8 AS eq_ret,
+                    coalesce((d.market_pulse->>'total_amount_billion_cny')::float8, 0.0) AS total_amt,
+                    d.hots->0->>'board_name' AS top_concept,
+                    coalesce((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'board_code', b->>'board_code',
+                            'board_name', b->>'board_name',
+                            'rank', coalesce((b->>'rank')::int, 0),
+                            'heat_score', coalesce((b->'heat'->>'composite_score')::float8, 0.0),
+                            'weighted_excess_ret', (b->'heat'->>'weighted_excess_ret')::float8,
+                            'board_ret', (b->>'board_ret')::float8,
+                            'amount_billion_cny', coalesce((b->>'board_amount_billion_cny')::float8, 0.0),
+                            'amount_ratio_20d', (b->>'board_amount_ratio_20d')::float8,
+                            'limit_up_count', coalesce((b->>'limit_up_count')::int, 0),
+                            'news_count', coalesce((b->>'daytime_news_count')::int, 0) + coalesce((b->>'evening_news_count')::int, 0),
+                            'top3_ret_5d', (b->'heat'->>'top3_ret_5d')::float8,
+                            'leaders', coalesce((
+                                SELECT jsonb_agg(jsonb_build_object(
+                                    'security_id', s->>'security_id',
+                                    'security_name', s->>'security_name',
+                                    'daily_ret', (s->>'daily_ret')::float8,
+                                    'ret_5d', (s->>'ret_5d')::float8,
+                                    'amount_billion_cny', coalesce((s->>'amount_billion_cny')::float8, 0.0),
+                                    'is_limit_up', coalesce((s->>'is_limit_up_approx')::bool, false)
+                                ))
+                                FROM (
+                                    SELECT s FROM jsonb_array_elements(coalesce(b->'top_stocks', '[]'::jsonb)) AS s
+                                    ORDER BY coalesce((s->>'ret_5d')::float8, -99.0) DESC,
+                                             coalesce((s->>'amount_billion_cny')::float8, 0.0) DESC
+                                    LIMIT 3
+                                ) top3
+                            ), '[]'::jsonb)
+                        ))
+                        FROM jsonb_array_elements(d.hots) AS b
+                    ), '[]'::jsonb) AS compact_hots
+             FROM decoded d
+             ORDER BY d.report_date ASC",
+        )
+        .bind(cap)
+        .fetch_all(&self.pool)
+        .await?;
+
+        #[derive(Deserialize)]
+        struct RawCompactBoard {
+            board_code: String,
+            board_name: String,
+            rank: usize,
+            heat_score: f64,
+            weighted_excess_ret: Option<f64>,
+            board_ret: Option<f64>,
+            amount_billion_cny: f64,
+            amount_ratio_20d: Option<f64>,
+            limit_up_count: usize,
+            news_count: usize,
+            top3_ret_5d: Option<f64>,
+            #[serde(default)]
+            leaders: Vec<RotationLeaderChip>,
+        }
+
+        let n_days = rows.len();
+        let mut dates = Vec::with_capacity(n_days);
+        // board_code -> (board_name, cells[n_days])
+        let mut board_map: HashMap<String, (String, Vec<Option<RotationDayCell>>)> = HashMap::new();
+
+        for (day_idx, row) in rows.into_iter().enumerate() {
+            let date: NaiveDate = row.try_get("report_date")?;
+            dates.push(RotationDayPulse {
+                date,
+                up_count: row.try_get::<i64, _>("up_count")?.max(0) as usize,
+                down_count: row.try_get::<i64, _>("down_count")?.max(0) as usize,
+                limit_up_count: row.try_get::<i64, _>("limit_up_count")?.max(0) as usize,
+                equal_weight_ret: row.try_get("eq_ret")?,
+                total_amount_billion_cny: row.try_get("total_amt")?,
+                top_concept: row.try_get("top_concept")?,
+            });
+            let compact_val: serde_json::Value = row.try_get("compact_hots")?;
+            let hots: Vec<RawCompactBoard> =
+                serde_json::from_value(compact_val).unwrap_or_default();
+            for b in hots {
+                let entry = board_map
+                    .entry(b.board_code.clone())
+                    .or_insert_with(|| (b.board_name.clone(), vec![None; n_days]));
+                entry.1[day_idx] = Some(RotationDayCell {
+                    rank: b.rank,
+                    heat_score: b.heat_score,
+                    weighted_excess_ret: b.weighted_excess_ret,
+                    board_ret: b.board_ret,
+                    amount_billion_cny: b.amount_billion_cny,
+                    amount_ratio_20d: b.amount_ratio_20d,
+                    limit_up_count: b.limit_up_count,
+                    news_count: b.news_count,
+                    top3_ret_5d: b.top3_ret_5d,
+                    leaders: b.leaders,
+                });
+            }
+        }
+
+        let mut boards: Vec<RotationBoardRow> = board_map
+            .into_iter()
+            .map(|(board_code, (board_name, cells))| {
+                let mut active_days = 0usize;
+                let mut top10_days = 0usize;
+                let mut top3_days = 0usize;
+                let mut sum_heat = 0.0;
+                let mut peak_heat = 0.0_f64;
+                for c in cells.iter().flatten() {
+                    active_days += 1;
+                    if c.rank > 0 && c.rank <= 10 {
+                        top10_days += 1;
+                    }
+                    if c.rank > 0 && c.rank <= 3 {
+                        top3_days += 1;
+                    }
+                    sum_heat += c.heat_score;
+                    if c.heat_score > peak_heat {
+                        peak_heat = c.heat_score;
+                    }
+                }
+                let avg_heat = if active_days > 0 {
+                    ((sum_heat / active_days as f64) * 100.0).round() / 100.0
+                } else {
+                    0.0
+                };
+                let latest = cells.last().and_then(|c| c.as_ref());
+                RotationBoardRow {
+                    board_code,
+                    board_name,
+                    active_days,
+                    top10_days,
+                    top3_days,
+                    latest_rank: latest.map(|c| c.rank),
+                    latest_heat: latest.map(|c| c.heat_score),
+                    peak_heat: (peak_heat * 100.0).round() / 100.0,
+                    avg_heat,
+                    cells,
+                }
+            })
+            .collect();
+
+        // Rank persistent mainlines: recent/multi-day Top10 residency + total active days + heat intensity.
+        boards.sort_by(|a, b| {
+            let recency_a = if a.latest_rank.is_some_and(|r| r <= 10) {
+                18.0
+            } else if a.latest_rank.is_some() {
+                8.0
+            } else {
+                0.0
+            };
+            let recency_b = if b.latest_rank.is_some_and(|r| r <= 10) {
+                18.0
+            } else if b.latest_rank.is_some() {
+                8.0
+            } else {
+                0.0
+            };
+            let score_a = (a.top3_days as f64) * 14.0
+                + (a.top10_days as f64) * 10.0
+                + (a.active_days as f64) * 4.5
+                + recency_a
+                + a.avg_heat * 0.25;
+            let score_b = (b.top3_days as f64) * 14.0
+                + (b.top10_days as f64) * 10.0
+                + (b.active_days as f64) * 4.5
+                + recency_b
+                + b.avg_heat * 0.25;
+            score_b
+                .total_cmp(&score_a)
+                .then_with(|| b.peak_heat.total_cmp(&a.peak_heat))
+                .then_with(|| a.board_code.cmp(&b.board_code))
+        });
+        boards.truncate(26);
+
+        Ok(MainlineRotationResponse {
+            days_requested: cap as usize,
+            dates,
+            boards,
+        })
     }
 
     pub async fn get_daily_brief(&self, date: Option<NaiveDate>) -> Result<DailyLinkageBrief> {
