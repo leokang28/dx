@@ -20,6 +20,7 @@
       <nav class="nav-track" id="main-tabs" role="tablist">
         <span class="nav-slider" id="nav-slider" aria-hidden="true"></span>
         <button class="nav-tab active" data-tab="daily" role="tab" aria-selected="true">今日复盘</button>
+        <button class="nav-tab" data-tab="sentiment" role="tab" aria-selected="false">情绪·异动</button>
         <button class="nav-tab" data-tab="rotation" role="tab" aria-selected="false">主线轮动</button>
         <button class="nav-tab" data-tab="xray" role="tab" aria-selected="false">个股透视</button>
       </nav>
@@ -90,6 +91,7 @@
 
           <div class="concept-kpi-bar" id="drill-kpi-bar"></div>
           <div class="heat-strip hidden" id="drill-heat-strip"></div>
+          <div class="trap-strip hidden" id="drill-trap-strip"></div>
           <div class="pane-scroll news-stream" id="drill-news-list"></div>
         </section>
 
@@ -115,7 +117,79 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 2: 主线轮动 (Multi-Day Mainline Heat Matrix + Lifecycle) ==================== -->
+    <!-- ==================== TAB 2: 情绪·异动 (Sentiment Cycle, Ladder, Big-Loss & 10/30d Anomaly) ==================== -->
+    <section id="tab-sentiment" class="view-pane">
+      <div class="ribbon sentiment-ribbon">
+        <div class="ctrl-group" id="sent-stage-wrap"></div>
+        <div class="ribbon-metrics" id="sent-ribbon-kpis"></div>
+        <span class="pane-meta" id="sent-style-badge"></span>
+      </div>
+
+      <div class="cockpit-2-sentiment">
+        <!-- Left Column: 25d Sentiment Cycle Chart + Consecutive Limit-Up Ladder / Broken Feedback -->
+        <div class="sent-col">
+          <section class="pane pane-sent-top">
+            <div class="pane-head">
+              <div class="head-title-wrap">
+                <span class="pane-title">近一月短线情绪周期与赚钱效应</span>
+                <span class="pane-meta">柱: 涨停/大面 · 红线: 昨涨停次日溢价 · 金线: 连板高度</span>
+              </div>
+              <span class="pane-meta num" id="sent-cycle-meta"></span>
+            </div>
+            <div class="sent-cycle-wrap" id="sent-cycle-chart">
+              <div class="empty-hint">加载近一月情绪周期曲线...</div>
+            </div>
+          </section>
+
+          <section class="pane pane-sent-bot">
+            <div class="pane-head">
+              <div class="head-title-wrap">
+                <span class="pane-title">全市场连板天梯与断板反馈</span>
+                <span class="pane-meta num" id="sent-ladder-meta"></span>
+              </div>
+              <div class="seg-track seg-compact" id="sent-ladder-tabs">
+                <button class="seg active" data-lmode="ladder">连板梯队</button>
+                <button class="seg" data-lmode="broken">断板负反馈</button>
+              </div>
+            </div>
+            <div class="pane-scroll sent-ladder-host" id="sent-ladder-host">
+              <div class="empty-hint">加载连板梯队...</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Right Column: 10d/30d Severe Anomaly Radar + Big-Loss / Broken-Board Dump Watch -->
+        <div class="sent-col">
+          <section class="pane pane-sent-top">
+            <div class="pane-head">
+              <div class="head-title-wrap">
+                <span class="pane-title">10日 (+100%) / 30日 (+200%) 严重异动雷达</span>
+                <span class="pane-meta">按明日距红线剩余安全空间排序（近似值，以交易所公告为准）</span>
+              </div>
+              <span class="pane-meta num" id="sent-anomaly-meta"></span>
+            </div>
+            <div class="pane-scroll" id="sent-anomaly-table">
+              <div class="empty-hint">加载异动监控雷达...</div>
+            </div>
+          </section>
+
+          <section class="pane pane-sent-bot">
+            <div class="pane-head">
+              <div class="head-title-wrap">
+                <span class="pane-title">亏钱效应：炸板与日内大面警示榜</span>
+                <span class="pane-meta">聚焦高成交炸板/冲高回落≥7%亏钱锚点，识别资金退潮方向</span>
+              </div>
+              <span class="pane-meta num" id="sent-bigloss-meta"></span>
+            </div>
+            <div class="pane-scroll" id="sent-bigloss-table">
+              <div class="empty-hint">加载大面警示榜...</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 主线轮动 (Multi-Day Mainline Heat Matrix + Lifecycle) ==================== -->
     <section id="tab-rotation" class="view-pane">
       <div class="ribbon rotation-ribbon">
         <div class="ctrl-group">
@@ -194,6 +268,7 @@
             <span class="pane-meta num" id="xray-session-meta"></span>
           </div>
           <div class="concept-kpi-bar xray-kpi-bar" id="xray-kpi-bar"></div>
+          <div class="xray-anomaly-strip hidden" id="xray-anomaly-strip"></div>
           <div class="xray-kline-host" id="xray-kline-chart">
             <div class="empty-hint">搜索或点选上方主线核心股查看 60 日 K 线与消息节点</div>
           </div>

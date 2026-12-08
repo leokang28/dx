@@ -79,6 +79,26 @@ pub struct RotationDayPulse {
     pub equal_weight_ret: Option<f64>,
     pub total_amount_billion_cny: f64,
     pub top_concept: Option<String>,
+    #[serde(default)]
+    pub max_limit_up_streak: Option<usize>,
+    #[serde(default)]
+    pub broken_limit_up_count: Option<usize>,
+    #[serde(default)]
+    pub broken_board_rate: Option<f64>,
+    #[serde(default)]
+    pub big_loss_count: Option<usize>,
+    #[serde(default)]
+    pub prev_limit_up_open_premium: Option<f64>,
+    #[serde(default)]
+    pub prev_limit_up_close_ret: Option<f64>,
+    #[serde(default)]
+    pub prev_continuous_close_ret: Option<f64>,
+    #[serde(default)]
+    pub first_to_second_rate: Option<f64>,
+    #[serde(default)]
+    pub top30_amount_avg_ret: Option<f64>,
+    #[serde(default)]
+    pub sentiment_stage: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,6 +122,10 @@ pub struct RotationDayCell {
     pub limit_up_count: usize,
     pub news_count: usize,
     pub top3_ret_5d: Option<f64>,
+    #[serde(default)]
+    pub trap_verdict: Option<String>,
+    #[serde(default)]
+    pub trap_label: Option<String>,
     pub leaders: Vec<RotationLeaderChip>,
 }
 
@@ -112,6 +136,9 @@ pub struct RotationBoardRow {
     pub active_days: usize,
     pub top10_days: usize,
     pub top3_days: usize,
+    pub one_day_trip_count: usize,
+    pub one_day_trip_rate: Option<f64>,
+    pub trap_days: usize,
     pub latest_rank: Option<usize>,
     pub latest_heat: Option<f64>,
     pub peak_heat: f64,
@@ -178,6 +205,8 @@ pub fn build_rotation_summary(brief: &DailyLinkageBrief) -> serde_json::Value {
                 "limit_up_count": b.limit_up_count,
                 "news_count": b.daytime_news_count + b.evening_news_count,
                 "top3_ret_5d": b.heat.as_ref().and_then(|h| h.top3_ret_5d),
+                "trap_verdict": b.trap.as_ref().map(|t| t.verdict.as_str()),
+                "trap_label": b.trap.as_ref().map(|t| t.label.as_str()),
                 "leaders": leaders,
                 "top_stocks": compact_stocks,
             })
@@ -186,11 +215,33 @@ pub fn build_rotation_summary(brief: &DailyLinkageBrief) -> serde_json::Value {
     serde_json::Value::Array(items)
 }
 
+/// Build compact scalar sentiment pulse stored inline on `daily_brief.sentiment_summary`.
+pub fn build_sentiment_summary(brief: &DailyLinkageBrief) -> serde_json::Value {
+    match &brief.sentiment {
+        Some(s) => serde_json::json!({
+            "max_limit_up_streak": s.max_limit_up_streak,
+            "first_board_count": s.first_board_count,
+            "continuous_board_count": s.continuous_board_count,
+            "broken_limit_up_count": s.broken_limit_up_count,
+            "broken_board_rate": s.broken_board_rate,
+            "big_loss_count": s.big_loss_count,
+            "prev_limit_up_open_premium": s.prev_limit_up_open_premium,
+            "prev_limit_up_close_ret": s.prev_limit_up_close_ret,
+            "prev_continuous_close_ret": s.prev_continuous_close_ret,
+            "first_to_second_rate": s.first_to_second_rate,
+            "top30_amount_avg_ret": s.top30_amount_avg_ret,
+            "sentiment_stage": s.sentiment_stage,
+        }),
+        None => serde_json::json!({}),
+    }
+}
+
 impl PgStore {
     /// Persist an immutable sealed `DailyLinkageBrief` revision into `dx_v2.daily_brief`.
     pub async fn persist_daily_brief(&self, brief: &DailyLinkageBrief) -> Result<()> {
         let json_val = serde_json::to_value(brief).unwrap();
         let rotation_summary = build_rotation_summary(brief);
+        let sentiment_summary = build_sentiment_summary(brief);
         let hash_prefix: String = brief.content_hash.chars().take(12).collect();
         let rev_key = format!("asof-{}-{hash_prefix}", brief.as_of.format("%Y%m%dT%H%M%S"));
         let top_concept = brief
@@ -204,9 +255,9 @@ impl PgStore {
                 id, report_date, market_session_date, is_trading_day, as_of, as_of_shanghai,
                 revision_key, brief_version, up_count, down_count, limit_up_approx_count,
                 total_amount_billion_cny, equal_weight_mean_ret, top_concept, evening_news_total,
-                rotation_summary, brief_json, content_hash, ingested_at
+                rotation_summary, sentiment_summary, brief_json, content_hash, ingested_at
              ) VALUES(
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp()
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, clock_timestamp()
              )
              ON CONFLICT (report_date, revision_key, brief_version) DO NOTHING",
         )
@@ -226,6 +277,7 @@ impl PgStore {
         .bind(top_concept)
         .bind(brief.evening_news_total as i32)
         .bind(&rotation_summary)
+        .bind(&sentiment_summary)
         .bind(&json_val)
         .bind(&brief.content_hash)
         .execute(&self.pool)
@@ -289,7 +341,7 @@ impl PgStore {
         let mkt_pool = connect_readonly_fast(market_options(env_file)?).await?;
 
         // 2. Find latest completed market session <= report_date that actually has stock_daily bars.
-        let cal_start = report_date - Duration::days(60);
+        let cal_start = report_date - Duration::days(85);
         let open_days_all: Vec<NaiveDate> = sqlx::query_scalar(
             "SELECT days FROM public.tradingdays
              WHERE days >= $1 AND days <= $2 AND days = tradingdays
@@ -330,8 +382,8 @@ impl PgStore {
             .into_iter()
             .filter(|&d| d <= market_session_date)
             .collect();
-        // Keep last 26 trading days (enough for 20-day amount ratio + 5-day return).
-        let keep_start = open_days.len().saturating_sub(26);
+        // Keep last 36 trading days (enough for 30-day severe anomaly deviation + 20-day MA/volume + streak).
+        let keep_start = open_days.len().saturating_sub(36);
         let open_days = open_days[keep_start..].to_vec();
         let bar_start = *open_days.first().expect("nonempty");
         let bar_end = market_session_date + Duration::days(1);
@@ -372,6 +424,7 @@ impl PgStore {
             "000001.SH",
             "000300.SH",
             "399006.SZ",
+            "000680.SH",
             "000688.SH",
             "000852.SH",
             "000985.CSI",
@@ -654,7 +707,8 @@ impl PgStore {
                        equal_weight_mean_ret,
                        total_amount_billion_cny,
                        top_concept,
-                       rotation_summary
+                       rotation_summary,
+                       sentiment_summary
                 FROM daily_brief
                 ORDER BY report_date DESC, ingested_at DESC
                 LIMIT $1
@@ -666,7 +720,8 @@ impl PgStore {
                     equal_weight_mean_ret AS eq_ret,
                     total_amount_billion_cny AS total_amt,
                     top_concept,
-                    rotation_summary AS compact_hots
+                    rotation_summary AS compact_hots,
+                    sentiment_summary
              FROM latest
              ORDER BY report_date ASC",
         )
@@ -688,7 +743,25 @@ impl PgStore {
             news_count: usize,
             top3_ret_5d: Option<f64>,
             #[serde(default)]
+            trap_verdict: Option<String>,
+            #[serde(default)]
+            trap_label: Option<String>,
+            #[serde(default)]
             leaders: Vec<RotationLeaderChip>,
+        }
+
+        #[derive(Deserialize, Default)]
+        struct RawSentimentSummary {
+            max_limit_up_streak: Option<usize>,
+            broken_limit_up_count: Option<usize>,
+            broken_board_rate: Option<f64>,
+            big_loss_count: Option<usize>,
+            prev_limit_up_open_premium: Option<f64>,
+            prev_limit_up_close_ret: Option<f64>,
+            prev_continuous_close_ret: Option<f64>,
+            first_to_second_rate: Option<f64>,
+            top30_amount_avg_ret: Option<f64>,
+            sentiment_stage: Option<String>,
         }
 
         let n_days = rows.len();
@@ -697,6 +770,8 @@ impl PgStore {
 
         for (day_idx, row) in rows.into_iter().enumerate() {
             let date: NaiveDate = row.try_get("report_date")?;
+            let sent_val: serde_json::Value = row.try_get("sentiment_summary")?;
+            let sent: RawSentimentSummary = serde_json::from_value(sent_val).unwrap_or_default();
             dates.push(RotationDayPulse {
                 date,
                 up_count: row.try_get::<i32, _>("up_count")?.max(0) as usize,
@@ -705,6 +780,16 @@ impl PgStore {
                 equal_weight_ret: row.try_get("eq_ret")?,
                 total_amount_billion_cny: row.try_get("total_amt")?,
                 top_concept: row.try_get("top_concept")?,
+                max_limit_up_streak: sent.max_limit_up_streak,
+                broken_limit_up_count: sent.broken_limit_up_count,
+                broken_board_rate: sent.broken_board_rate,
+                big_loss_count: sent.big_loss_count,
+                prev_limit_up_open_premium: sent.prev_limit_up_open_premium,
+                prev_limit_up_close_ret: sent.prev_limit_up_close_ret,
+                prev_continuous_close_ret: sent.prev_continuous_close_ret,
+                first_to_second_rate: sent.first_to_second_rate,
+                top30_amount_avg_ret: sent.top30_amount_avg_ret,
+                sentiment_stage: sent.sentiment_stage,
             });
             let compact_val: serde_json::Value = row.try_get("compact_hots")?;
             let hots: Vec<RawCompactBoard> =
@@ -723,6 +808,8 @@ impl PgStore {
                     limit_up_count: b.limit_up_count,
                     news_count: b.news_count,
                     top3_ret_5d: b.top3_ret_5d,
+                    trap_verdict: b.trap_verdict,
+                    trap_label: b.trap_label,
                     leaders: b.leaders,
                 });
             }
@@ -734,21 +821,45 @@ impl PgStore {
                 let mut active_days = 0usize;
                 let mut top10_days = 0usize;
                 let mut top3_days = 0usize;
+                let mut trap_days = 0usize;
+                let mut one_day_trip_count = 0usize;
+                let mut eligible_entries = 0usize;
                 let mut sum_heat = 0.0;
                 let mut peak_heat = 0.0_f64;
-                for c in cells.iter().flatten() {
-                    active_days += 1;
-                    if c.rank > 0 && c.rank <= 10 {
-                        top10_days += 1;
-                    }
-                    if c.rank > 0 && c.rank <= 3 {
-                        top3_days += 1;
-                    }
-                    sum_heat += c.heat_score;
-                    if c.heat_score > peak_heat {
-                        peak_heat = c.heat_score;
+                for (di, opt) in cells.iter().enumerate() {
+                    if let Some(c) = opt {
+                        active_days += 1;
+                        if c.rank > 0 && c.rank <= 10 {
+                            top10_days += 1;
+                        }
+                        if c.rank > 0 && c.rank <= 3 {
+                            top3_days += 1;
+                        }
+                        if c.trap_verdict.as_deref() == Some("trap_warning") {
+                            trap_days += 1;
+                        }
+                        sum_heat += c.heat_score;
+                        if c.heat_score > peak_heat {
+                            peak_heat = c.heat_score;
+                        }
+                        // Count isolated 1-day blip entries (appeared on day di, absent on di-1 and di+1).
+                        let prev_on = di > 0 && cells[di - 1].is_some();
+                        if !prev_on && di + 1 < cells.len() {
+                            eligible_entries += 1;
+                            if cells[di + 1].is_none() {
+                                one_day_trip_count += 1;
+                            }
+                        }
                     }
                 }
+                let one_day_trip_rate = if eligible_entries > 0 {
+                    Some(
+                        ((one_day_trip_count as f64) / (eligible_entries as f64) * 1000.0).round()
+                            / 1000.0,
+                    )
+                } else {
+                    None
+                };
                 let avg_heat = if active_days > 0 {
                     ((sum_heat / active_days as f64) * 100.0).round() / 100.0
                 } else {
@@ -761,6 +872,9 @@ impl PgStore {
                     active_days,
                     top10_days,
                     top3_days,
+                    one_day_trip_count,
+                    one_day_trip_rate,
+                    trap_days,
                     latest_rank: latest.map(|c| c.rank),
                     latest_heat: latest.map(|c| c.heat_score),
                     peak_heat: (peak_heat * 100.0).round() / 100.0,

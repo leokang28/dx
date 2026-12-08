@@ -331,6 +331,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     )
     .unwrap();
     assert!(html.contains("今日复盘"));
+    assert!(html.contains("情绪·异动"));
     assert!(html.contains("主线轮动"));
     assert!(html.contains("个股透视"));
     assert!(!html.contains("2025实证"));
@@ -378,6 +379,9 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     .await;
     assert_eq!(latest_json["report_date"], day2.to_string());
     assert_eq!(latest_json["top_hot_concepts"][0]["board_name"], "华为昇腾");
+    assert!(latest_json["sentiment"]["sentiment_stage"].is_string());
+    assert_eq!(latest_json["sentiment"]["max_limit_up_streak"], 2);
+    assert!(latest_json["top_hot_concepts"][0]["trap"]["verdict"].is_string());
 
     // Markdown export
     let md_resp = app
@@ -414,9 +418,11 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     )
     .await;
     assert_eq!(rot_json["dates"].as_array().unwrap().len(), 2);
+    assert_eq!(rot_json["dates"][1]["max_limit_up_streak"], 2);
     let rot_boards = rot_json["boards"].as_array().unwrap();
     assert_eq!(rot_boards[0]["board_code"], "cls82534");
     assert_eq!(rot_boards[0]["active_days"], 2);
+    assert_eq!(rot_boards[0]["one_day_trip_count"], 0);
 
     // Stock search (local cls_concept_board)
     let search_json = body_json(

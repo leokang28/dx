@@ -6,6 +6,9 @@ use super::{knowledge_gateway::NewsFeedClient, source_database::market_options, 
 use crate::{
     application::error::{AppError, Result},
     domain::{
+        anomaly::{
+            StockAnomalyMonitor, approx_limit_threshold, benchmark_for_stock, compute_stock_anomaly,
+        },
         error::DomainError,
         market_catalog::{ConceptMemberInfo, exchange_for_code},
         news_enrichment::is_recap_or_digest_title,
@@ -155,22 +158,14 @@ pub struct StockXrayResponse {
     pub amount_ratio_20d: Option<f64>,
     pub turnover: Option<f64>,
     pub kline_available: bool,
+    pub streak_days: usize,
+    pub touched_limit_up_broken: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anomaly: Option<StockAnomalyMonitor>,
     pub kline_bars: Vec<StockKlinePoint>,
     pub concepts: Vec<StockConceptMembership>,
     pub news_items: Vec<StockNewsItem>,
     pub mainline_hits: Vec<StockMainlineHit>,
-}
-
-fn approx_limit_threshold(code: &str, name: &str) -> f64 {
-    if name.contains("ST") {
-        0.047
-    } else if code.ends_with(".BJ") {
-        0.295
-    } else if code.starts_with("300") || code.starts_with("301") || code.starts_with("688") {
-        0.195
-    } else {
-        0.095
-    }
 }
 
 fn finite_median(vals: &[f64]) -> Option<f64> {
@@ -565,10 +560,47 @@ impl PgStore {
             .unwrap_or_default()
         };
 
-        let (news_items, kline_rows, hit_rows) = tokio::join!(news_fut, kline_fut, hits_fut);
+        let (bench_code, _) = benchmark_for_stock(&security_id);
+        let bench_fut = async {
+            let Some(ref mkt) = mkt_pool else {
+                return HashMap::new();
+            };
+            let fetch_calendar_days = (window_days as i64) * 2 + 65;
+            let start_d = today_sh - Duration::days(fetch_calendar_days);
+            let end_d = today_sh + Duration::days(1);
+            let rows = sqlx::query(
+                "SELECT time::date AS d, coalesce(close, 0.0)::float8 AS close
+                 FROM public.index_daily
+                 WHERE code = $1 AND time >= $2::timestamp AND time < $3::timestamp
+                 ORDER BY time ASC",
+            )
+            .bind(bench_code)
+            .bind(start_d)
+            .bind(end_d)
+            .fetch_all(mkt)
+            .await
+            .unwrap_or_default();
+            let mut mp = HashMap::with_capacity(rows.len());
+            for r in rows {
+                if let (Ok(d), Ok(c)) =
+                    (r.try_get::<NaiveDate, _>("d"), r.try_get::<f64, _>("close"))
+                    && c.is_finite()
+                    && c > 0.0
+                {
+                    mp.insert(d, c);
+                }
+            }
+            mp
+        };
+
+        let (news_items, kline_rows, bench_map, hit_rows) =
+            tokio::join!(news_fut, kline_fut, bench_fut, hits_fut);
 
         let mut kline_bars = Vec::new();
         let mut kline_available = false;
+        let mut streak_days = 0usize;
+        let mut touched_limit_up_broken = false;
+        let mut anomaly = None;
         let mut latest_session = None;
         let mut latest_close = None;
         let mut latest_daily_ret = None;
@@ -684,6 +716,59 @@ impl PgStore {
                 latest_session = Some(last.d);
                 latest_close = Some(round6(last.close));
                 latest_daily_ret = all_points.last().and_then(|p| p.daily_ret);
+
+                // Consecutive limit-up streak & broken-board detection on latest session
+                let mut p = last_i;
+                while p > 0 && raw_bars[p - 1].adj_close > 0.0 {
+                    let r = (raw_bars[p].adj_close / raw_bars[p - 1].adj_close) - 1.0;
+                    if r.is_finite() && r >= lim_th {
+                        streak_days += 1;
+                        p -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if streak_days == 0 && last_i > 0 && raw_bars[last_i - 1].adj_close > 0.0 {
+                    let af = if last.close > 0.0 {
+                        last.adj_close / last.close
+                    } else {
+                        1.0
+                    };
+                    let high_ret = ((last.high * af) / raw_bars[last_i - 1].adj_close) - 1.0;
+                    if high_ret.is_finite() && high_ret >= lim_th {
+                        touched_limit_up_broken = true;
+                    }
+                }
+
+                // 10-day (+100%) / 30-day (+200%) severe abnormal fluctuation monitor
+                let s_at = |k: usize| -> Option<f64> {
+                    if last_i < k {
+                        None
+                    } else {
+                        Some(raw_bars[last_i - k].adj_close)
+                    }
+                };
+                let b_at = |k: usize| -> Option<f64> {
+                    if last_i < k {
+                        None
+                    } else {
+                        bench_map.get(&raw_bars[last_i - k].d).copied()
+                    }
+                };
+                anomaly = Some(compute_stock_anomaly(
+                    &security_id,
+                    &resolved_name,
+                    last.adj_close,
+                    s_at(9),
+                    s_at(10),
+                    s_at(29),
+                    s_at(30),
+                    b_at(0),
+                    b_at(9),
+                    b_at(10),
+                    b_at(29),
+                    b_at(30),
+                ));
                 if last_i >= 5 && raw_bars[last_i - 5].adj_close > 0.0 {
                     latest_ret_5d = round_opt(Some(
                         (last.adj_close / raw_bars[last_i - 5].adj_close) - 1.0,
@@ -777,6 +862,9 @@ impl PgStore {
             amount_ratio_20d: latest_ar20,
             turnover: latest_turnover,
             kline_available,
+            streak_days,
+            touched_limit_up_broken,
+            anomaly,
             kline_bars,
             concepts,
             news_items,
