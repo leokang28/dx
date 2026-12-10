@@ -1767,6 +1767,52 @@ html, body {
   background: rgba(239, 68, 68, 0.06);
 }
 
+.camp-card.camp-indep {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
+.camp-card.camp-link {
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.camp-card.camp-link:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-hover);
+}
+
+.ev-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ev-dot.ev-news {
+  background: rgba(229, 169, 60, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(229, 169, 60, 0.45);
+}
+
+.ev-dot.ev-peer {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+
+.ev-dot.ev-ind {
+  background: rgba(161, 161, 170, 0.14);
+  color: var(--ink-3);
+  border: 1px solid rgba(161, 161, 170, 0.28);
+}
+
 .camp-top {
   display: flex;
   align-items: center;
