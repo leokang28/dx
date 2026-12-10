@@ -772,14 +772,22 @@
     }
 
     if (trapEl) {
-      if (tr && tr.flags && tr.flags.length) {
+      if (tr && ((tr.flags && tr.flags.length) || tr.one_word_limit_up_count > 0)) {
         trapEl.classList.remove("hidden", "caution");
         if (tr.verdict === "caution") trapEl.classList.add("caution");
-        trapEl.innerHTML = `<span class="c-muted">排雷：</span>` + tr.flags
+        const flagHtml = (tr.flags || [])
           .map(
             (f) => `<span class="trap-pill ${esc(f.severity)}" data-tip="${esc(`<b>${f.label}</b><br/>${f.detail}`)}">${esc(f.label)}</span>`
           )
-          .join("") +
+          .join("");
+        const divHtml = tr.high_streak_divergence
+          ? `<span class="trap-pill divergence" data-tip="${esc(`<b>高标与后排撕裂提示</b><br/>板块内已走出 ${tr.max_streak_in_board} 板非ST高标，但整体/后排仍存在回落分歧；保留原警报防盲追后排，请分开观察前排连板与后排承接`)}">含${tr.max_streak_in_board}板高标·高后撕裂</span>`
+          : "";
+        const oneWordHtml = tr.one_word_limit_up_count > 0
+          ? `<span class="trap-pill info" data-tip="开盘即封死涨停的一字/强T字顶板（缩量属惜售买不进，已从微盘中位成交额中剔除）">一字顶板×${tr.one_word_limit_up_count}</span>`
+          : "";
+        const prefix = (tr.flags && tr.flags.length) ? `<span class="c-muted">排雷：</span>` : `<span class="c-muted">结构：</span>`;
+        trapEl.innerHTML = prefix + flagHtml + divHtml + oneWordHtml +
           (isNum(tr.broken_board_rate) && tr.broken_limit_up_count > 0
             ? `<span class="pane-meta num" style="margin-left:auto;">炸板 ${tr.broken_limit_up_count}家 (${(tr.broken_board_rate * 100).toFixed(0)}%)</span>`
             : "");
@@ -1101,9 +1109,9 @@
       const fill = r >= 0 ? "#ef4444" : "#10b981";
       const star = s.is_core ? `<span class="core-star" data-tip="财联社核心关联标的">★</span>` : "";
       const lim = s.streak_days >= 2
-        ? `<span class="tag tag-up">${s.streak_days}板</span>`
+        ? `<span class="tag tag-up">${s.streak_days}板${s.is_one_word ? "·一字" : ""}</span>`
         : s.is_limit_up_approx
-          ? `<span class="tag tag-up">涨停</span>`
+          ? `<span class="tag tag-up">${s.is_one_word ? "一字" : "涨停"}</span>`
           : s.touched_limit_up_broken
             ? `<span class="tag tag-down" data-tip="盘中触及涨停但收盘未封死（炸板）">炸板</span>`
             : "";
@@ -1350,7 +1358,49 @@
     const tiers = Array.from(groups.entries()).sort((a, b) => b[0] - a[0]);
     const topTier = tiers[0][0];
 
-    host.innerHTML = tiers
+    let campsHtml = "";
+    if (!isBroken && s.ladder_camps && s.ladder_camps.length) {
+      const total3p = s.ladder_camps.reduce((acc, c) => acc + (c.count_3plus || 0), 0);
+      const cards = s.ladder_camps
+        .map((c) => {
+          const pct3 = total3p > 0 && isNum(c.share_3plus) ? `${(c.share_3plus * 100).toFixed(0)}%` : null;
+          const pct2 = `${((c.share_2plus || 0) * 100).toFixed(0)}%`;
+          const barW = Math.max(8, Math.min(100, Math.round((total3p > 0 && c.count_3plus > 0 ? c.share_3plus : c.share_2plus) * 100)));
+          const hiCls = c.count_3plus >= 2 && c.safe_high_count >= 2 ? "camp-hot" : "";
+          const tip = esc(
+            `<b>${c.camp_name}</b>（申万官方一级行业固定归类）<br/>` +
+              `3板+：${c.count_3plus}只${pct3 ? ` (占全市场${pct3})` : ""} · 2板+：${c.count_2plus}只 (占${pct2})<br/>` +
+              `最高 ${c.max_streak}板 · 3板+无异动压制 ${c.safe_high_count}只 · 一字顶板 ${c.one_word_count}只<br/>` +
+              `连板总成交 ${fmtYi(c.total_amount_yi)}<br/>` +
+              `代表：${(c.top_leaders || []).join(" / ")}`
+          );
+          return `
+            <div class="camp-card ${hiCls}" data-tip="${tip}">
+              <div class="camp-top">
+                <span class="camp-name">${esc(c.camp_name)}</span>
+                <span class="camp-stat num">${c.count_3plus > 0 ? `3板+<b>${c.count_3plus}</b>/` : ""}2板+${c.count_2plus} · 高${c.max_streak}板</span>
+              </div>
+              <div class="camp-bar-bg"><div class="camp-bar-fill" style="width:${barW}%;"></div></div>
+              <div class="camp-sub">
+                <span>${esc((c.top_leaders || []).slice(0, 2).join(" · "))}</span>
+                ${c.safe_high_count > 0 ? `<span class="c-amber">无异动×${c.safe_high_count}</span>` : ""}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      campsHtml = `
+        <div class="ladder-camps-box">
+          <div class="ladder-camps-head">
+            <span class="subbar-title">连板高标大类阵营（申万官方大类客观计数）</span>
+            <span class="pane-meta">非预测信号 · 请结合异动空间与板块承接交叉核对</span>
+          </div>
+          <div class="ladder-camps-grid">${cards}</div>
+        </div>
+      `;
+    }
+
+    host.innerHTML = campsHtml + tiers
       .map(([streak, items]) => {
         const chips = items
           .map((st) => {
@@ -1359,16 +1409,18 @@
               ? `<br/><span style="color:#fcd34d;">10日偏离 ${fmtPct(st.dev_10d, 1)} · 30日偏离 ${fmtPct(st.dev_30d, 1)} · 明日空间 ${fmtPct(Math.min(st.next_day_headroom_10d ?? 9, st.next_day_headroom_30d ?? 9), 1)}</span>`
               : "";
             const tip = esc(
-              `<b>${st.security_name}</b> (${st.security_id}) · ${isBroken ? `昨${streak}板今断板` : `${streak}连板`}<br/>` +
+              `<b>${st.security_name}</b> (${st.security_id}) · ${isBroken ? `昨${streak}板今断板` : `${streak}连板${st.is_one_word ? "·一字顶板" : ""}`}<br/>` +
                 `今日 ${fmtPct(st.daily_ret)} · 成交 ${fmtYi(st.amount_billion_cny)}` +
+                (st.sw_industry ? ` · 申万 ${st.sw_industry}` : "") +
                 (st.concepts && st.concepts.length ? `<br/>概念：${st.concepts.join(" · ")}` : "") +
                 anomTip
             );
             const sub = isBroken
               ? `<span class="num ${clsPct(st.daily_ret)}">${fmtPct(st.daily_ret, 1)}</span>`
-              : `<span class="c-muted" style="font-size:10.5px;">${esc((st.concepts || [])[0] || fmtYi(st.amount_billion_cny))}</span>`;
+              : `<span class="c-muted" style="font-size:10.5px;">${esc((st.concepts || [])[0] || st.sw_industry || fmtYi(st.amount_billion_cny))}</span>`;
             const warnDot = anomWarn ? `<span class="c-up">!</span>` : "";
-            return `<button class="ladder-chip ${anomWarn ? "anom-warn" : ""}" data-xray-sym="${esc(st.security_id)}" data-tip="${tip}">${warnDot}<b>${esc(st.security_name)}</b> ${sub}</button>`;
+            const owTag = !isBroken && st.is_one_word ? `<span class="c-amber" style="font-size:9.5px;">一字</span>` : "";
+            return `<button class="ladder-chip ${anomWarn ? "anom-warn" : ""}" data-xray-sym="${esc(st.security_id)}" data-tip="${tip}">${warnDot}<b>${esc(st.security_name)}</b>${owTag} ${sub}</button>`;
           })
           .join("");
         return `

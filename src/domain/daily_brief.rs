@@ -52,6 +52,28 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
+/// Fixed, exhaustive partition of the 31 official Shenwan Level-1 industries into
+/// 7 canonical A-share macro camps (purely standard classification, zero ad-hoc tuning).
+pub fn macro_camp_for_sw_industry(industry: &str) -> &'static str {
+    match industry {
+        "计算机" | "电子" | "通信" | "传媒" => "TMT·大科技",
+        "食品饮料" | "家用电器" | "社会服务" | "商贸零售" | "农林牧渔" | "轻工制造"
+        | "纺织服饰" | "美容护理" => "大消费",
+        "机械设备" | "汽车" | "电力设备" | "国防军工" => "高端制造",
+        "有色金属" | "石油石化" | "煤炭" | "基础化工" | "钢铁" | "建筑材料" => {
+            "资源周期"
+        }
+        "银行" | "非银金融" | "房地产" => "大金融地产",
+        "医药生物" => "医药生物",
+        "公用事业" | "交通运输" | "建筑装饰" | "环保" | "综合" => "公用基建交运",
+        _ => "其他",
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BoardStockRankRow {
     pub rank: usize,
@@ -74,6 +96,8 @@ pub struct BoardStockRankRow {
     pub matched_news_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak_days: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_one_word: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub touched_limit_up_broken: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +155,14 @@ pub struct BoardTrapAnalysis {
     pub above_ma20_ratio: Option<f64>,
     pub has_afternoon_surprise_news: bool,
     pub soft_news_only: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub one_word_limit_up_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_streak_in_board: usize,
+    /// True when the board carries a `>=3`-board non-ST leader while broad/tail members still show
+    /// trap/fade divergence — keeps trap flags intact and surfaces both sides honestly.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub high_streak_divergence: bool,
     pub flags: Vec<TrapFlag>,
 }
 
@@ -143,11 +175,31 @@ pub struct ConsecutiveBoardStock {
     pub amount_billion_cny: f64,
     pub concepts: Vec<String>,
     pub is_broken_today: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_one_word: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sw_industry: Option<String>,
     pub dev_10d: Option<f64>,
     pub dev_30d: Option<f64>,
     pub next_day_headroom_10d: Option<f64>,
     pub next_day_headroom_30d: Option<f64>,
     pub anomaly_status: String,
+}
+
+/// Purely factual aggregation of full-market non-ST consecutive-board stocks (`>=2` boards)
+/// grouped by the 31 official Shenwan Level-1 industries into 7 fixed macro camps.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LadderCampSummary {
+    pub camp_name: String,
+    pub count_2plus: usize,
+    pub count_3plus: usize,
+    pub share_2plus: f64,
+    pub share_3plus: Option<f64>,
+    pub max_streak: usize,
+    pub safe_high_count: usize,
+    pub one_word_count: usize,
+    pub total_amount_yi: f64,
+    pub top_leaders: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -198,6 +250,8 @@ pub struct MarketSentiment {
     pub sentiment_stage: String,
     pub sentiment_stage_reason: String,
     pub ladder_stocks: Vec<ConsecutiveBoardStock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ladder_camps: Vec<LadderCampSummary>,
     pub broken_high_stocks: Vec<ConsecutiveBoardStock>,
     pub big_loss_stocks: Vec<BigLossStockItem>,
     pub anomaly_watch: Vec<AnomalyWatchItem>,
@@ -360,6 +414,7 @@ fn round_opt(v: Option<f64>) -> Option<f64> {
 struct StockSnapshot {
     code: String,
     name: String,
+    sw_industry: String,
     is_st: bool,
     close: f64,
     daily_ret: Option<f64>,
@@ -375,6 +430,7 @@ struct StockSnapshot {
     close_pos: Option<f64>,
     is_20d_high: Option<bool>,
     is_limit_up: bool,
+    is_one_word_lu: bool,
     touched_limit_up_broken: bool,
     is_fade_stock: bool,
     is_big_loss: bool,
@@ -394,6 +450,7 @@ struct RawHeatMetrics {
     active_big_cap_count: usize,
     top3_ret_5d: Option<f64>,
     limit_up_strength: f64,
+    streak_strength: f64,
     high_20d_amt_ratio: Option<f64>,
     core_close_pos: Option<f64>,
     high_pos_support_ratio: Option<f64>,
@@ -519,6 +576,11 @@ fn attach_heat_scores(snaps: &mut [BoardLinkageSnapshot], raw: &[RawHeatMetrics]
             .map(|r| Some(r.limit_up_strength))
             .collect::<Vec<_>>(),
     );
+    let p_streak = sparse_positive_percentiles(
+        &raw.iter()
+            .map(|r| Some(r.streak_strength))
+            .collect::<Vec<_>>(),
+    );
     let p_h20 =
         sparse_positive_percentiles(&raw.iter().map(|r| r.high_20d_amt_ratio).collect::<Vec<_>>());
 
@@ -547,8 +609,15 @@ fn attach_heat_scores(snaps: &mut [BoardLinkageSnapshot], raw: &[RawHeatMetrics]
             ],
             50.0,
         );
+        // Bounded 20% share inside leader_score (= 5% of total composite_score) prevents single-stock overfit
+        // while acknowledging consecutive-board height alongside 5d trend and limit-up breadth.
         let leader_base = weighted_observed(
-            &[(p_top3_5d[i], 0.40), (p_lu[i], 0.30), (p_h20[i], 0.30)],
+            &[
+                (p_top3_5d[i], 0.35),
+                (p_lu[i], 0.25),
+                (p_streak[i], 0.20),
+                (p_h20[i], 0.20),
+            ],
             50.0,
         );
         let leader_score = (leader_base - 30.0 * r.big_loss_amt_ratio).clamp(0.0, 100.0);
@@ -813,6 +882,16 @@ pub fn build_daily_linkage_brief(
             }
         }
         let touched_limit_up_broken = touched_limit_up && !is_lu;
+        let is_one_word_lu = is_lu
+            && !is_st
+            && prev_ac.is_some_and(|c0| {
+                open_ret.is_some_and(|o| o >= lim_th - 0.005)
+                    && cur.low.is_finite()
+                    && cur.low > 0.0
+                    && cur.adj_factor.is_finite()
+                    && cur.adj_factor > 0.0
+                    && ((cur.low * cur.adj_factor / c0) - 1.0) >= lim_th - 0.015
+            });
         let is_fade_stock = touched_limit_up_broken
             || intraday_drawdown.is_some_and(|dd| dd <= -0.04)
             || (open_ret.is_some_and(|o| o >= 0.03) && cur.close < cur.open);
@@ -886,6 +965,7 @@ pub fn build_daily_linkage_brief(
             StockSnapshot {
                 code: m.code.clone(),
                 name: m.name.clone(),
+                sw_industry: m.industry.clone(),
                 is_st,
                 close: round6(cur.close),
                 daily_ret,
@@ -901,6 +981,7 @@ pub fn build_daily_linkage_brief(
                 close_pos,
                 is_20d_high,
                 is_limit_up: is_lu,
+                is_one_word_lu,
                 touched_limit_up_broken,
                 is_fade_stock,
                 is_big_loss,
@@ -1101,6 +1182,8 @@ pub fn build_daily_linkage_brief(
                         amount_billion_cny: round6(st.amount_cny / 1e8),
                         concepts: top_concepts_for(&st.code),
                         is_broken_today: false,
+                        is_one_word: st.is_one_word_lu,
+                        sw_industry: (!st.sw_industry.is_empty()).then(|| st.sw_industry.clone()),
                         dev_10d: st.anomaly.dev_10d,
                         dev_30d: st.anomaly.dev_30d,
                         next_day_headroom_10d: st.anomaly.next_day_headroom_10d,
@@ -1166,6 +1249,9 @@ pub fn build_daily_linkage_brief(
                             amount_billion_cny: round6(st.amount_cny / 1e8),
                             concepts: top_concepts_for(&st.code),
                             is_broken_today: true,
+                            is_one_word: false,
+                            sw_industry: (!st.sw_industry.is_empty())
+                                .then(|| st.sw_industry.clone()),
                             dev_10d: st.anomaly.dev_10d,
                             dev_30d: st.anomaly.dev_30d,
                             next_day_headroom_10d: st.anomaly.next_day_headroom_10d,
@@ -1196,6 +1282,74 @@ pub fn build_daily_linkage_brief(
                 .then_with(|| b.amount_billion_cny.total_cmp(&a.amount_billion_cny))
                 .then_with(|| a.security_id.cmp(&b.security_id))
         });
+        // Aggregate ALL full-market non-ST >=2-board stocks into fixed Shenwan L1 macro camps BEFORE truncating.
+        let ladder_camps: Vec<LadderCampSummary> = {
+            let total_2plus = ladder_stocks.len();
+            let total_3plus = ladder_stocks.iter().filter(|s| s.streak_days >= 3).count();
+            let mut by_camp: HashMap<&'static str, Vec<&ConsecutiveBoardStock>> = HashMap::new();
+            for s in &ladder_stocks {
+                let camp = macro_camp_for_sw_industry(s.sw_industry.as_deref().unwrap_or(""));
+                by_camp.entry(camp).or_default().push(s);
+            }
+            let mut camps: Vec<LadderCampSummary> = by_camp
+                .into_iter()
+                .map(|(camp_name, mut items)| {
+                    items.sort_by(|a, b| {
+                        b.streak_days
+                            .cmp(&a.streak_days)
+                            .then_with(|| b.is_one_word.cmp(&a.is_one_word))
+                            .then_with(|| b.amount_billion_cny.total_cmp(&a.amount_billion_cny))
+                            .then_with(|| a.security_id.cmp(&b.security_id))
+                    });
+                    let count_2plus = items.len();
+                    let count_3plus = items.iter().filter(|s| s.streak_days >= 3).count();
+                    let max_streak = items.iter().map(|s| s.streak_days).max().unwrap_or(0);
+                    let safe_high_count = items
+                        .iter()
+                        .filter(|s| s.streak_days >= 3 && s.anomaly_status == "safe")
+                        .count();
+                    let one_word_count = items.iter().filter(|s| s.is_one_word).count();
+                    let total_amount_yi: f64 = items.iter().map(|s| s.amount_billion_cny).sum();
+                    let top_leaders = items
+                        .iter()
+                        .take(4)
+                        .map(|s| {
+                            if s.is_one_word {
+                                format!("{}({}板·一字)", s.security_name, s.streak_days)
+                            } else {
+                                format!("{}({}板)", s.security_name, s.streak_days)
+                            }
+                        })
+                        .collect();
+                    LadderCampSummary {
+                        camp_name: camp_name.into(),
+                        count_2plus,
+                        count_3plus,
+                        share_2plus: if total_2plus > 0 {
+                            round6((count_2plus as f64) / (total_2plus as f64))
+                        } else {
+                            0.0
+                        },
+                        share_3plus: (total_3plus > 0)
+                            .then(|| round6((count_3plus as f64) / (total_3plus as f64))),
+                        max_streak,
+                        safe_high_count,
+                        one_word_count,
+                        total_amount_yi: round6(total_amount_yi),
+                        top_leaders,
+                    }
+                })
+                .collect();
+            camps.sort_by(|a, b| {
+                b.count_3plus
+                    .cmp(&a.count_3plus)
+                    .then_with(|| b.max_streak.cmp(&a.max_streak))
+                    .then_with(|| b.count_2plus.cmp(&a.count_2plus))
+                    .then_with(|| b.total_amount_yi.total_cmp(&a.total_amount_yi))
+                    .then_with(|| a.camp_name.cmp(&b.camp_name))
+            });
+            camps
+        };
         ladder_stocks.truncate(30);
 
         broken_high_stocks.sort_by(|a, b| {
@@ -1361,6 +1515,7 @@ pub fn build_daily_linkage_brief(
             sentiment_stage: stage.into(),
             sentiment_stage_reason: reason,
             ladder_stocks,
+            ladder_camps,
             broken_high_stocks,
             big_loss_stocks,
             anomaly_watch,
@@ -1541,7 +1696,11 @@ pub fn build_daily_linkage_brief(
             let mut up_n = 0usize;
             let mut lu_n = 0usize;
             let mut lu_non_st_n = 0usize;
+            let mut one_word_lu_n = 0usize;
+            let mut cont_lu_non_st_n = 0usize;
+            let mut max_streak_in_board = 0usize;
             let mut lu_amts_yi: Vec<f64> = Vec::new();
+            let mut traded_lu_amts_yi: Vec<f64> = Vec::new();
             let mut broken_lu_n = 0usize;
             let mut s5_n = 0usize;
             let mut amt_sum = 0.0;
@@ -1572,6 +1731,17 @@ pub fn build_daily_linkage_brief(
                     if !st.is_st {
                         lu_non_st_n += 1;
                         lu_amts_yi.push(st.amount_cny / 1e8);
+                        if st.is_one_word_lu {
+                            one_word_lu_n += 1;
+                        } else {
+                            traded_lu_amts_yi.push(st.amount_cny / 1e8);
+                        }
+                        if st.streak_days >= 2 {
+                            cont_lu_non_st_n += 1;
+                        }
+                        if st.streak_days > max_streak_in_board {
+                            max_streak_in_board = st.streak_days;
+                        }
                     }
                 } else if !st.is_st && st.touched_limit_up_broken {
                     broken_lu_n += 1;
@@ -1852,6 +2022,11 @@ pub fn build_daily_linkage_brief(
             r5_vals.sort_by(|a, c| c.total_cmp(a));
             let top3_ret_5d = finite_mean(&r5_vals[..r5_vals.len().min(3)]);
             let limit_up_strength = (lu_n as f64) + 0.25 * (s5_n as f64);
+            let streak_strength = if max_streak_in_board >= 2 {
+                ((max_streak_in_board - 1) as f64) * 1.5 + (cont_lu_non_st_n as f64) * 0.75
+            } else {
+                0.0
+            };
 
             let up_ratio = if cnt_ret > 0 {
                 Some((up_n as f64) / (cnt_ret as f64))
@@ -1926,6 +2101,7 @@ pub fn build_daily_linkage_brief(
                     news_relevance_score: rel.map(|(s, _)| *s),
                     matched_news_title: rel.map(|(_, t)| t.clone()),
                     streak_days: (st.streak_days >= 2).then_some(st.streak_days),
+                    is_one_word: st.is_one_word_lu,
                     touched_limit_up_broken: st.touched_limit_up_broken,
                     anomaly_10d_dev: anom_active.then_some(st.anomaly.dev_10d).flatten(),
                     anomaly_30d_dev: anom_active.then_some(st.anomaly.dev_30d).flatten(),
@@ -2034,7 +2210,11 @@ pub fn build_daily_linkage_brief(
             } else {
                 0.0
             };
-            let limit_up_median_amt_yi = finite_median(&lu_amts_yi);
+            // Exclude one-word sealed limit-ups from microcap turnover median (low volume on a
+            // pinned one-word lock reflects unmet buy queues, not lack of capital interest).
+            let traded_lu_median_amt_yi = finite_median(&traded_lu_amts_yi);
+            let limit_up_median_amt_yi =
+                traded_lu_median_amt_yi.or_else(|| finite_median(&lu_amts_yi));
             let ret_20d_board = if cnt_20d > 0 {
                 Some(sum_20d / (cnt_20d as f64))
             } else {
@@ -2129,16 +2309,17 @@ pub fn build_daily_linkage_brief(
             }
             let board_amt_yi = amt_sum / 1e8;
             if active_big_cap_count == 0
-                && ((lu_non_st_n >= 2 && limit_up_median_amt_yi.is_some_and(|m| m < 3.0))
-                    || (bret >= 0.015 && board_amt_yi < 80.0))
+                && ((traded_lu_amts_yi.len() >= 2
+                    && traded_lu_median_amt_yi.is_some_and(|m| m < 3.0))
+                    || (bret >= 0.015 && board_amt_yi < 80.0 && one_word_lu_n == 0))
             {
                 trap_flags.push(TrapFlag {
                     code: "microcap_only".into(),
                     label: "微盘轮动".into(),
                     severity: "medium".into(),
                     detail: format!(
-                        "缺少≥20亿大票领涨，涨停中位成交额仅{}，大资金未明显切入",
-                        limit_up_median_amt_yi
+                        "缺少≥20亿大票领涨，换手涨停中位成交额仅{}，大资金未明显切入",
+                        traded_lu_median_amt_yi
                             .map(|v| format!("{v:.1}亿"))
                             .unwrap_or_else(|| format!("总成交{board_amt_yi:.0}亿"))
                     ),
@@ -2161,6 +2342,7 @@ pub fn build_daily_linkage_brief(
             } else {
                 ("clean", "承接稳健")
             };
+            let high_streak_divergence = trap_verdict != "clean" && max_streak_in_board >= 3;
             let trap = BoardTrapAnalysis {
                 verdict: trap_verdict.into(),
                 label: trap_label.into(),
@@ -2172,6 +2354,9 @@ pub fn build_daily_linkage_brief(
                 above_ma20_ratio: round_opt(above_ma20_ratio),
                 has_afternoon_surprise_news,
                 soft_news_only,
+                one_word_limit_up_count: one_word_lu_n,
+                max_streak_in_board,
+                high_streak_divergence,
                 flags: trap_flags,
             };
 
@@ -2214,6 +2399,7 @@ pub fn build_daily_linkage_brief(
                 active_big_cap_count,
                 top3_ret_5d,
                 limit_up_strength,
+                streak_strength,
                 high_20d_amt_ratio,
                 core_close_pos,
                 high_pos_support_ratio,
@@ -2531,6 +2717,34 @@ pub fn build_daily_linkage_brief(
         pct(sentiment.prev_limit_up_open_premium),
         pct(sentiment.top30_amount_avg_ret),
     ));
+    if !sentiment.ladder_camps.is_empty() {
+        let total_3p: usize = sentiment.ladder_camps.iter().map(|c| c.count_3plus).sum();
+        let total_2p: usize = sentiment.ladder_camps.iter().map(|c| c.count_2plus).sum();
+        let camp_bits: Vec<String> = sentiment
+            .ladder_camps
+            .iter()
+            .take(4)
+            .map(|c| {
+                if total_3p > 0 && c.count_3plus > 0 {
+                    format!(
+                        "{}（3板+{}家/2板+{}家，最高{}板，无异动高标{}家）",
+                        c.camp_name, c.count_3plus, c.count_2plus, c.max_streak, c.safe_high_count
+                    )
+                } else {
+                    format!(
+                        "{}（2板+{}家，最高{}板）",
+                        c.camp_name, c.count_2plus, c.max_streak
+                    )
+                }
+            })
+            .collect();
+        summary_bullets.push(format!(
+            "连板高标阵营客观分布（申万官方大类，3板+共{}家 / 2板+共{}家）：{}。",
+            total_3p,
+            total_2p,
+            camp_bits.join("；")
+        ));
+    }
 
     let mut brief = DailyLinkageBrief {
         version: DAILY_BRIEF_VERSION.into(),
@@ -3397,6 +3611,7 @@ mod tests {
             news_relevance_score: None,
             matched_news_title: None,
             streak_days: None,
+            is_one_word: false,
             touched_limit_up_broken: false,
             anomaly_10d_dev: None,
             anomaly_30d_dev: None,
@@ -3405,11 +3620,13 @@ mod tests {
         };
         let encoded = serde_json::to_value(&stock_row).unwrap();
         assert!(encoded.get("touched_limit_up_broken").is_none());
+        assert!(encoded.get("is_one_word").is_none());
         assert!(encoded.get("streak_days").is_none());
         assert!(encoded.get("anomaly_status").is_none());
 
         let decoded: BoardStockRankRow = serde_json::from_value(encoded.clone()).unwrap();
         assert!(!decoded.touched_limit_up_broken);
+        assert!(!decoded.is_one_word);
         assert_eq!(serde_json::to_value(&decoded).unwrap(), encoded);
 
         stock_row.touched_limit_up_broken = true;
@@ -3418,5 +3635,205 @@ mod tests {
             encoded_true["touched_limit_up_broken"],
             serde_json::json!(true)
         );
+    }
+
+    #[test]
+    fn one_word_limit_up_exempt_from_microcap_trap_and_ladder_camps_partition_sw_l1() {
+        // Every official Shenwan Level-1 industry must map deterministically into one of the 7 camps.
+        let specs = crate::domain::market_catalog::official_sw_industry_specs();
+        assert_eq!(specs.len(), 31);
+        for (_, ind_name, _) in &specs {
+            assert_ne!(
+                macro_camp_for_sw_industry(ind_name),
+                "其他",
+                "missing SW L1 industry in macro_camp_for_sw_industry: {ind_name}"
+            );
+        }
+
+        // Build 15 trading days with 3 consumption stocks:
+        // - 000721.SZ: 3-board pinned one-word limit-up (0.9亿, open == low == high == close == limit_up)
+        // - 600749.SH: 1-board turnover limit-up (3.2亿)
+        // - 000888.SZ: 1-board turnover limit-up (4.5亿)
+        // Plus 3 microcap turnover stocks in another board (0.8亿, 1.1亿, 1.2亿, non-one-word) -> MUST still trigger microcap_only!
+        let mut days = Vec::new();
+        let mut cur = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        while days.len() < 15 {
+            if cur.weekday().num_days_from_monday() < 5 {
+                days.push(cur);
+            }
+            cur += chrono::Duration::days(1);
+        }
+        let today = *days.last().unwrap();
+        let secs = vec![
+            SecurityMeta {
+                code: "000721.SZ".into(),
+                name: "西安饮食".into(),
+                exchange: "SZSE".into(),
+                industry: "社会服务".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "600749.SH".into(),
+                name: "西藏旅游".into(),
+                exchange: "SSE".into(),
+                industry: "社会服务".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "000888.SZ".into(),
+                name: "峨眉山A".into(),
+                exchange: "SZSE".into(),
+                industry: "社会服务".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "000668.SZ".into(),
+                name: "微盘甲".into(),
+                exchange: "SZSE".into(),
+                industry: "房地产".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "600708.SH".into(),
+                name: "微盘乙".into(),
+                exchange: "SSE".into(),
+                industry: "房地产".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+            SecurityMeta {
+                code: "600510.SH".into(),
+                name: "微盘丙".into(),
+                exchange: "SSE".into(),
+                industry: "房地产".into(),
+                status: "active".into(),
+                list_date: None,
+                delist_date: None,
+            },
+        ];
+
+        let mut bars: HashMap<String, HashMap<NaiveDate, CompactDailyBar>> = HashMap::new();
+        for m in &secs {
+            let mut mp = HashMap::new();
+            let mut px = 10.0_f64;
+            for (idx, &d) in days.iter().enumerate() {
+                let is_last = idx + 1 == days.len();
+                let (open, high, low, close, amt) =
+                    if m.code == "000721.SZ" && idx >= days.len() - 3 {
+                        let lim = (px * 1.10 * 100.0).round() / 100.0;
+                        // Pinned one-word lock with tiny 0.9亿 volume
+                        (lim, lim, lim, lim, 90_000_000.0)
+                    } else if (m.code == "600749.SH" || m.code == "000888.SZ") && is_last {
+                        let lim = (px * 1.10 * 100.0).round() / 100.0;
+                        let amt_v = if m.code == "600749.SH" {
+                            320_000_000.0
+                        } else {
+                            450_000_000.0
+                        };
+                        (px * 1.01, lim, px, lim, amt_v)
+                    } else if m.industry == "房地产" && is_last {
+                        let lim = (px * 1.10 * 100.0).round() / 100.0;
+                        // Normal turnover microcap limit-up (open flat, 1.0亿)
+                        (px, lim, px * 0.99, lim, 100_000_000.0)
+                    } else {
+                        (px, px * 1.01, px * 0.99, px, 200_000_000.0)
+                    };
+                px = close;
+                mp.insert(
+                    d,
+                    CompactDailyBar {
+                        open,
+                        high,
+                        low,
+                        close,
+                        adj_factor: 1.0,
+                        volume: 1_000_000,
+                        amount: amt,
+                        turnover: Some(3.0),
+                    },
+                );
+            }
+            bars.insert(m.code.clone(), mp);
+        }
+        let mut idx_bars = HashMap::new();
+        let mut sh = HashMap::new();
+        for &d in &days {
+            sh.insert(
+                d,
+                IndexDailyBar {
+                    open: 3400.0,
+                    high: 3410.0,
+                    low: 3390.0,
+                    close: 3400.0,
+                    volume: 100_000_000,
+                    amount: 5e11,
+                },
+            );
+        }
+        idx_bars.insert("000001.SH".into(), sh.clone());
+        idx_bars.insert("000985.CSI".into(), sh);
+
+        let as_of = chrono_tz::Asia::Shanghai
+            .from_local_datetime(&today.and_hms_opt(21, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .with_timezone(&Utc);
+        let brief = build_daily_linkage_brief(
+            today,
+            today,
+            as_of,
+            &days,
+            secs,
+            &bars,
+            &idx_bars,
+            vec![],
+            &[],
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let sw_soc = brief
+            .all_sw_industries
+            .iter()
+            .find(|b| b.board_name == "社会服务")
+            .unwrap();
+        let trap_soc = sw_soc.trap.as_ref().unwrap();
+        assert_eq!(trap_soc.one_word_limit_up_count, 1);
+        assert_eq!(trap_soc.max_streak_in_board, 3);
+        assert!(
+            !trap_soc.flags.iter().any(|f| f.code == "microcap_only"),
+            "pinned one-word lock must not trigger microcap_only: {:?}",
+            trap_soc.flags
+        );
+
+        let sw_re = brief
+            .all_sw_industries
+            .iter()
+            .find(|b| b.board_name == "房地产")
+            .unwrap();
+        let trap_re = sw_re.trap.as_ref().unwrap();
+        assert_eq!(trap_re.one_word_limit_up_count, 0);
+        assert!(
+            trap_re.flags.iter().any(|f| f.code == "microcap_only"),
+            "turnover microcap limit-ups must still trigger microcap_only: {:?}",
+            trap_re.flags
+        );
+
+        let sent = brief.sentiment.as_ref().unwrap();
+        assert_eq!(sent.ladder_camps.len(), 1);
+        assert_eq!(sent.ladder_camps[0].camp_name, "大消费");
+        assert_eq!(sent.ladder_camps[0].count_3plus, 1);
+        assert_eq!(sent.ladder_camps[0].one_word_count, 1);
+        assert_eq!(sent.ladder_camps[0].safe_high_count, 1);
+        assert!(sent.ladder_stocks[0].is_one_word);
     }
 }

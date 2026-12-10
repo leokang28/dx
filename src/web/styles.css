@@ -1720,6 +1720,97 @@ html, body {
   text-decoration: underline;
 }
 
+.trap-pill.divergence {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+}
+
+.trap-pill.info {
+  background: rgba(229, 169, 60, 0.12);
+  border: 1px solid rgba(229, 169, 60, 0.35);
+  color: var(--amber-text);
+}
+
+.ladder-camps-box {
+  margin-bottom: 10px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  background: var(--bg-void);
+  border: 1px solid var(--line);
+}
+
+.ladder-camps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ladder-camps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px;
+}
+
+.camp-card {
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  cursor: help;
+}
+
+.camp-card.camp-hot {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.camp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.camp-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.camp-stat {
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+
+.camp-bar-bg {
+  height: 3px;
+  margin: 4px 0;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.camp-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #e5a93c, #ef4444);
+  border-radius: 2px;
+}
+
+.camp-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Graceful fallback ONLY on narrow/mobile screens */
 @media (max-width: 960px) {
   html, body { height: auto; overflow: auto; }
