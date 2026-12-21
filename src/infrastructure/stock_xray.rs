@@ -2,28 +2,40 @@
 //! Recent Authoritative CLS News Timeline, and Mainline Brief Appearances).
 //!
 //! Strictly read-only on upstream `EXTERNAL_DB` (`ifind_db`) and `news-feed-service (18040)`.
-use super::{knowledge_gateway::NewsFeedClient, source_database::market_options, store::PgStore};
+//! Reuses `PgStore`'s shared read-only RDS pool, HTTP keep-alive client, and in-memory
+//! versioned CLS/stock_info catalog caches.
+use super::{
+    cache::CachedHttpBody,
+    store::{
+        CachedClsBoard, CachedClsCatalog, CachedUpstreamStocks, ClsMemberRef, PgStore,
+        UpstreamStockMeta,
+    },
+};
 use crate::{
     application::error::{AppError, Result},
     domain::{
         anomaly::{
             StockAnomalyMonitor, approx_limit_threshold, benchmark_for_stock, compute_stock_anomaly,
         },
+        daily_brief::RecognitionProfile,
         error::DomainError,
         market_catalog::{ConceptMemberInfo, exchange_for_code},
         news_enrichment::is_recap_or_digest_title,
     },
 };
+use axum::body::Bytes;
 use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
 use serde::Serialize;
-use sqlx::{
-    PgPool, Row,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::Row;
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration as StdDuration, Instant},
 };
+
+const CLS_CATALOG_CHECK_TTL: StdDuration = StdDuration::from_secs(30);
+const UPSTREAM_STOCKS_TTL: StdDuration = StdDuration::from_secs(6 * 3600);
+const XRAY_CACHE_TTL: StdDuration = StdDuration::from_secs(300);
 
 fn round6(v: f64) -> f64 {
     if !v.is_finite() {
@@ -36,50 +48,6 @@ fn round6(v: f64) -> f64 {
 
 fn round_opt(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite()).map(round6)
-}
-
-fn resolve_source_env_file() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DX_SOURCE_ENV_FILE") {
-        let pb = PathBuf::from(p.trim());
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    for candidate in ["/run/dx/source.env", ".env"] {
-        let pb = PathBuf::from(candidate);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    None
-}
-
-async fn connect_readonly_xray(options: PgConnectOptions) -> Result<PgPool> {
-    Ok(PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(std::time::Duration::from_secs(8))
-        .after_connect(|connection, _| {
-            Box::pin(async move {
-                sqlx::query("SET default_transaction_read_only=on")
-                    .execute(&mut *connection)
-                    .await?;
-                sqlx::query("SET statement_timeout='15s'")
-                    .execute(&mut *connection)
-                    .await?;
-                sqlx::query("SET lock_timeout='2s'")
-                    .execute(&mut *connection)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(options)
-        .await?)
-}
-
-struct StoredClsBoard {
-    board_code: String,
-    board_name: String,
-    members: Vec<ConceptMemberInfo>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -166,6 +134,8 @@ pub struct StockXrayResponse {
     pub concepts: Vec<StockConceptMembership>,
     pub news_items: Vec<StockNewsItem>,
     pub mainline_hits: Vec<StockMainlineHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recognition_60d: Option<RecognitionProfile>,
 }
 
 fn finite_median(vals: &[f64]) -> Option<f64> {
@@ -182,70 +152,199 @@ fn finite_median(vals: &[f64]) -> Option<f64> {
     })
 }
 
-async fn load_fine_grained_boards(pool: &PgPool) -> Result<Vec<StoredClsBoard>> {
-    let rows = sqlx::query(
-        "SELECT board_code, board_name, members
-         FROM cls_concept_board
-         WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400
-         ORDER BY board_code",
-    )
-    .fetch_all(pool)
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
-            .map_err(|_| {
-                DomainError::new(
-                    "invariant_violation",
-                    "cls_concept_board",
-                    "invalid CLS members JSON",
-                )
-            })?;
-        out.push(StoredClsBoard {
-            board_code: row.try_get("board_code")?,
-            board_name: row.try_get("board_name")?,
-            members,
-        });
-    }
-    Ok(out)
-}
-
-async fn query_upstream_stock_info(
-    env_file: &Path,
-    q_or_code: &str,
-    limit: i64,
-) -> Option<Vec<(String, String, String)>> {
-    let opts = market_options(env_file).ok()?;
-    let mkt = connect_readonly_xray(opts).await.ok()?;
-    let like = format!("%{}%", q_or_code.trim());
-    let rows = sqlx::query(
-        "SELECT code, coalesce(name, '') AS name, coalesce(industry, '') AS industry
-         FROM public.stock_info
-         WHERE code ILIKE $1 OR name ILIKE $1
-         ORDER BY CASE WHEN code = $2 OR name = $2 THEN 0 ELSE 1 END, code
-         LIMIT $3",
-    )
-    .bind(&like)
-    .bind(q_or_code.trim())
-    .bind(limit)
-    .fetch_all(&mkt)
-    .await
-    .ok()?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        let code: String = r.try_get("code").ok()?;
-        if exchange_for_code(&code).is_err() {
-            continue;
-        }
-        let name: String = r.try_get("name").ok()?;
-        let industry: String = r.try_get("industry").ok()?;
-        out.push((code, name, industry));
-    }
-    Some(out)
-}
-
 impl PgStore {
-    /// Search A-share stocks by code prefix or Chinese name (merges CLS concept catalog + read-only stock_info).
+    /// Load and cache the thematic CLS concept catalog + pre-built inverted member index.
+    /// Avoids reloading 5.9 MB of `cls_concept_board.members` JSONB on every keystroke/X-Ray.
+    pub(crate) async fn get_cls_board_catalog(&self) -> Result<Arc<CachedClsCatalog>> {
+        if let Ok(guard) = self.cls_board_catalog_cache.read()
+            && let Some(cat) = guard.as_ref()
+            && cat.checked_at.elapsed() < CLS_CATALOG_CHECK_TTL
+        {
+            return Ok(cat.clone());
+        }
+
+        let _flight = self.singleflight.lock("cls_board_catalog").await;
+        if let Ok(guard) = self.cls_board_catalog_cache.read()
+            && let Some(cat) = guard.as_ref()
+            && cat.checked_at.elapsed() < CLS_CATALOG_CHECK_TTL
+        {
+            return Ok(cat.clone());
+        }
+
+        let meta_row = sqlx::query(
+            "SELECT count(*)::bigint AS cnt, max(updated_at) AS max_upd
+             FROM cls_concept_board
+             WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let version: (i64, Option<DateTime<Utc>>) =
+            (meta_row.try_get("cnt")?, meta_row.try_get("max_upd")?);
+
+        if let Ok(mut guard) = self.cls_board_catalog_cache.write()
+            && let Some(existing) = guard.as_ref()
+            && existing.version == version
+        {
+            let mut refreshed = (**existing).clone();
+            refreshed.checked_at = Instant::now();
+            let arc = Arc::new(refreshed);
+            *guard = Some(arc.clone());
+            return Ok(arc);
+        }
+
+        let rows = sqlx::query(
+            "SELECT board_code, board_name, members
+             FROM cls_concept_board
+             WHERE is_thematic_concept AND member_count BETWEEN 3 AND 400
+             ORDER BY board_code",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let raw_boards: Vec<(String, String, serde_json::Value)> = rows
+            .into_iter()
+            .map(|r| {
+                Ok::<_, sqlx::Error>((
+                    r.try_get("board_code")?,
+                    r.try_get("board_name")?,
+                    r.try_get("members")?,
+                ))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let built = tokio::task::spawn_blocking(move || -> Result<CachedClsCatalog> {
+            let mut boards = Vec::with_capacity(raw_boards.len());
+            let mut by_code: HashMap<String, Vec<ClsMemberRef>> = HashMap::with_capacity(4096);
+            let mut code_by_name: HashMap<String, String> = HashMap::with_capacity(4096);
+            let mut code_by_prefix6: HashMap<String, String> = HashMap::with_capacity(4096);
+            for (board_idx, (board_code, board_name, members_val)) in
+                raw_boards.into_iter().enumerate()
+            {
+                let members: Vec<ConceptMemberInfo> =
+                    serde_json::from_value(members_val).map_err(|_| {
+                        DomainError::new(
+                            "invariant_violation",
+                            "cls_concept_board",
+                            "invalid CLS members JSON",
+                        )
+                    })?;
+                for (member_idx, m) in members.iter().enumerate() {
+                    by_code
+                        .entry(m.code.clone())
+                        .or_default()
+                        .push(ClsMemberRef {
+                            board_idx,
+                            member_idx,
+                        });
+                    if !m.name.is_empty() {
+                        code_by_name
+                            .entry(m.name.clone())
+                            .or_insert_with(|| m.code.clone());
+                    }
+                    if let Some((prefix, _)) = m.code.split_once('.') {
+                        code_by_prefix6
+                            .entry(prefix.to_ascii_uppercase())
+                            .or_insert_with(|| m.code.clone());
+                    }
+                }
+                boards.push(CachedClsBoard {
+                    board_code,
+                    board_name,
+                    members,
+                });
+            }
+            Ok(CachedClsCatalog {
+                version,
+                checked_at: Instant::now(),
+                boards,
+                by_code,
+                code_by_name,
+                code_by_prefix6,
+            })
+        })
+        .await
+        .map_err(|_| {
+            DomainError::new("internal", "cls_concept_board", "catalog build task failed")
+        })??;
+
+        let arc = Arc::new(built);
+        if let Ok(mut guard) = self.cls_board_catalog_cache.write() {
+            *guard = Some(arc.clone());
+        }
+        Ok(arc)
+    }
+
+    fn peek_cached_upstream_stocks(&self) -> Option<Arc<CachedUpstreamStocks>> {
+        self.upstream_stock_info_cache
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().cloned())
+            .filter(|c| c.loaded_at.elapsed() < UPSTREAM_STOCKS_TTL)
+    }
+
+    /// Lazily load and cache the full A-share `public.stock_info` catalog (~5,500 rows, 6h TTL)
+    /// over the shared read-only RDS pool so search and X-Ray symbol resolution run in <1ms RAM.
+    pub(crate) async fn get_upstream_stock_info_catalog(
+        &self,
+    ) -> Option<Arc<CachedUpstreamStocks>> {
+        if let Some(cat) = self.peek_cached_upstream_stocks() {
+            return Some(cat);
+        }
+        let _flight = self.singleflight.lock("upstream_stock_info").await;
+        if let Some(cat) = self.peek_cached_upstream_stocks() {
+            return Some(cat);
+        }
+        let mkt = self.get_market_readonly_pool().await?;
+        let rows = sqlx::query(
+            "SELECT code, coalesce(name, '') AS name, coalesce(industry, '') AS industry
+             FROM public.stock_info
+             ORDER BY code",
+        )
+        .fetch_all(&mkt)
+        .await
+        .ok()?;
+        let mut items = Vec::with_capacity(rows.len());
+        let mut by_code = HashMap::with_capacity(rows.len());
+        let mut by_name = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let Ok(code) = r.try_get::<String, _>("code") else {
+                continue;
+            };
+            if exchange_for_code(&code).is_err() {
+                continue;
+            }
+            let name = r.try_get::<String, _>("name").unwrap_or_default();
+            let industry = r.try_get::<String, _>("industry").unwrap_or_default();
+            let idx = items.len();
+            let code_upper = code.to_ascii_uppercase();
+            by_code.insert(code_upper.clone(), idx);
+            if !name.is_empty() {
+                by_name.entry(name.clone()).or_insert(idx);
+            }
+            items.push(UpstreamStockMeta {
+                code,
+                code_upper,
+                name,
+                industry,
+            });
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let arc = Arc::new(CachedUpstreamStocks {
+            loaded_at: Instant::now(),
+            items,
+            by_code,
+            by_name,
+        });
+        if let Ok(mut guard) = self.upstream_stock_info_cache.write() {
+            *guard = Some(arc.clone());
+        }
+        Some(arc)
+    }
+
+    /// Search A-share stocks by code prefix or Chinese name using cached CLS + `stock_info`
+    /// in-memory indices (<1ms, zero per-keystroke DB/RDS round-trips).
     pub async fn search_stocks(&self, q: &str, limit: usize) -> Result<Vec<StockSearchHit>> {
         let needle = q.trim();
         if needle.is_empty() {
@@ -253,7 +352,7 @@ impl PgStore {
         }
         let cap = limit.clamp(1, 30);
         let needle_upper = needle.to_ascii_uppercase();
-        let boards = load_fine_grained_boards(&self.pool).await?;
+        let cls_cat = self.get_cls_board_catalog().await?;
 
         struct SearchEntry {
             name: String,
@@ -261,41 +360,71 @@ impl PgStore {
             concepts: Vec<(bool, String)>,
         }
 
-        // Index matching stocks from fine-grained CLS concepts first (0ms upstream call).
+        // Scan unique stock keys (~4k) from pre-indexed CLS concept catalog (<0.3ms in RAM).
         let mut by_code: HashMap<String, SearchEntry> = HashMap::new();
-        for b in &boards {
-            for m in &b.members {
-                let code_hit = m.code.to_ascii_uppercase().contains(&needle_upper);
-                let name_hit = m.name.contains(needle);
-                if code_hit || name_hit {
-                    let entry = by_code
-                        .entry(m.code.clone())
-                        .or_insert_with(|| SearchEntry {
-                            name: m.name.clone(),
-                            industry: String::new(),
-                            concepts: Vec::new(),
-                        });
-                    entry.concepts.push((m.is_core, b.board_name.clone()));
+        for (code, refs) in &cls_cat.by_code {
+            let Some(first_ref) = refs.first() else {
+                continue;
+            };
+            let first_m = &cls_cat.boards[first_ref.board_idx].members[first_ref.member_idx];
+            let code_hit = code.to_ascii_uppercase().contains(&needle_upper);
+            let name_hit = first_m.name.contains(needle);
+            if code_hit || name_hit {
+                let mut concepts = Vec::with_capacity(refs.len());
+                for r in refs {
+                    let b = &cls_cat.boards[r.board_idx];
+                    let m = &b.members[r.member_idx];
+                    concepts.push((m.is_core, b.board_name.clone()));
                 }
+                by_code.insert(
+                    code.clone(),
+                    SearchEntry {
+                        name: first_m.name.clone(),
+                        industry: String::new(),
+                        concepts,
+                    },
+                );
             }
         }
 
-        // Only fall back to remote upstream `stock_info` if local CLS catalog has < 3 hits.
-        if by_code.len() < 3
-            && let Some(env_file) = resolve_source_env_file()
-            && let Some(up_rows) = query_upstream_stock_info(&env_file, needle, cap as i64).await
-        {
-            for (code, name, ind) in up_rows {
-                let entry = by_code.entry(code).or_insert_with(|| SearchEntry {
-                    name: name.clone(),
-                    industry: ind.clone(),
-                    concepts: Vec::new(),
-                });
-                if entry.name.is_empty() {
-                    entry.name = name;
+        // Enrich industry and fill non-CLS stocks from cached `stock_info` (zero RDS per keystroke).
+        let up_cat = if let Some(cached) = self.peek_cached_upstream_stocks() {
+            Some(cached)
+        } else if by_code.len() < 3 {
+            self.get_upstream_stock_info_catalog().await
+        } else {
+            None
+        };
+        if let Some(up) = up_cat {
+            for (code, entry) in &mut by_code {
+                if let Some(&idx) = up.by_code.get(&code.to_ascii_uppercase()) {
+                    let meta = &up.items[idx];
+                    if entry.name.is_empty() {
+                        entry.name = meta.name.clone();
+                    }
+                    if entry.industry.is_empty() {
+                        entry.industry = meta.industry.clone();
+                    }
                 }
-                if entry.industry.is_empty() {
-                    entry.industry = ind;
+            }
+            if by_code.len() < cap {
+                for meta in &up.items {
+                    if meta.code_upper.contains(&needle_upper) || meta.name.contains(needle) {
+                        let entry =
+                            by_code
+                                .entry(meta.code.clone())
+                                .or_insert_with(|| SearchEntry {
+                                    name: meta.name.clone(),
+                                    industry: meta.industry.clone(),
+                                    concepts: Vec::new(),
+                                });
+                        if entry.name.is_empty() {
+                            entry.name = meta.name.clone();
+                        }
+                        if entry.industry.is_empty() {
+                            entry.industry = meta.industry.clone();
+                        }
+                    }
                 }
             }
         }
@@ -343,6 +472,47 @@ impl PgStore {
         Ok(hits)
     }
 
+    /// Cached & singleflight-coalesced pre-compressed HTTP payload for `/api/v2/stocks/{symbol}/xray`.
+    pub async fn get_stock_xray_cached_body(
+        &self,
+        symbol_or_name: &str,
+        days: usize,
+    ) -> Result<CachedHttpBody> {
+        let raw = symbol_or_name.trim();
+        if raw.is_empty() {
+            return Err(DomainError::invalid("symbol", "symbol cannot be empty").into());
+        }
+        let window_days = days.clamp(20, 120);
+        let latest_ingested: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT max(ingested_at) FROM daily_brief WHERE is_trading_day = true",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let time_bucket = Utc::now().timestamp() / 300;
+        let cache_key = (
+            raw.to_ascii_uppercase(),
+            window_days,
+            latest_ingested,
+            time_bucket,
+        );
+        if let Some(hit) = self.xray_body_cache.get_within(&cache_key, XRAY_CACHE_TTL) {
+            return Ok(hit);
+        }
+        let flight_key = format!("xray:{}:{window_days}:{time_bucket}", cache_key.0);
+        let _flight = self.singleflight.lock(&flight_key).await;
+        if let Some(hit) = self.xray_body_cache.get_within(&cache_key, XRAY_CACHE_TTL) {
+            return Ok(hit);
+        }
+        let resp = self.get_stock_xray(raw, window_days).await?;
+        let should_cache = resp.kline_available || !self.has_market_source_configured();
+        let plain = Bytes::from(serde_json::to_vec(&resp).unwrap_or_default());
+        let body = CachedHttpBody::from_bytes_async(plain).await;
+        if should_cache {
+            self.xray_body_cache.insert(cache_key, body.clone());
+        }
+        Ok(body)
+    }
+
     /// Single-stock X-Ray: 30-120d live post-close K-lines + fine-grained CLS concepts + recent CLS news + mainline hits.
     pub async fn get_stock_xray(
         &self,
@@ -355,62 +525,52 @@ impl PgStore {
         }
         let window_days = days.clamp(20, 120);
         let raw_upper = raw.to_ascii_uppercase();
-        let boards = load_fine_grained_boards(&self.pool).await?;
 
-        // Resolve canonical `code` + `name` from CLS boards first, then upstream `stock_info`.
+        // Load cached CLS catalog & upstream `stock_info` catalog in parallel (<1ms warm).
+        let (cls_res, up_cat) = tokio::join!(
+            self.get_cls_board_catalog(),
+            self.get_upstream_stock_info_catalog(),
+        );
+        let cls_cat = cls_res?;
+
+        // Resolve canonical `code` + `name` + `industry` purely from RAM catalogs (0ms RDS!).
         let mut resolved_code: Option<String> = None;
         let mut resolved_name = String::new();
         let mut resolved_industry = String::new();
 
-        for b in &boards {
-            for m in &b.members {
-                if m.code.eq_ignore_ascii_case(raw)
-                    || m.code.starts_with(&format!("{raw_upper}."))
-                    || m.name == raw
-                {
-                    resolved_code = Some(m.code.clone());
-                    resolved_name = m.name.clone();
-                    break;
-                }
-            }
-            if resolved_code.is_some() {
-                break;
-            }
+        if cls_cat.by_code.contains_key(&raw_upper) {
+            resolved_code = Some(raw_upper.clone());
+        } else if let Some(c) = cls_cat.code_by_prefix6.get(&raw_upper) {
+            resolved_code = Some(c.clone());
+        } else if let Some(c) = cls_cat.code_by_name.get(raw) {
+            resolved_code = Some(c.clone());
         }
 
-        let env_file = resolve_source_env_file();
-        // Reuse ONE read-only RDS pool for both `stock_info` and `stock_daily`.
-        let mkt_pool = match env_file.as_ref().and_then(|ef| market_options(ef).ok()) {
-            Some(opts) => connect_readonly_xray(opts).await.ok(),
-            None => None,
-        };
-        if let Some(ref mkt) = mkt_pool {
-            let lookup = resolved_code.as_deref().unwrap_or(raw);
-            let like = format!("%{lookup}%");
-            if let Ok(rows) = sqlx::query(
-                "SELECT code, coalesce(name, '') AS name, coalesce(industry, '') AS industry
-                 FROM public.stock_info
-                 WHERE code = $1 OR name = $1 OR code ILIKE $2 OR name ILIKE $2
-                 ORDER BY CASE WHEN code = $1 OR name = $1 THEN 0 ELSE 1 END, code
-                 LIMIT 3",
-            )
-            .bind(lookup)
-            .bind(&like)
-            .fetch_all(mkt)
-            .await
-                && let Some(r) = rows.into_iter().next()
-                && let Ok(code) = r.try_get::<String, _>("code")
-                && exchange_for_code(&code).is_ok()
-            {
+        if let Some(ref up) = up_cat {
+            let meta_opt = resolved_code
+                .as_deref()
+                .and_then(|c| {
+                    up.by_code
+                        .get(&c.to_ascii_uppercase())
+                        .map(|&i| &up.items[i])
+                })
+                .or_else(|| up.by_code.get(&raw_upper).map(|&i| &up.items[i]))
+                .or_else(|| up.by_name.get(raw).map(|&i| &up.items[i]))
+                .or_else(|| {
+                    up.items.iter().find(|m| {
+                        m.code_upper.starts_with(&format!("{raw_upper}."))
+                            || m.code_upper.contains(&raw_upper)
+                            || m.name.contains(raw)
+                    })
+                });
+            if let Some(meta) = meta_opt {
                 if resolved_code.is_none() {
-                    resolved_code = Some(code);
+                    resolved_code = Some(meta.code.clone());
                 }
-                if let Ok(name) = r.try_get::<String, _>("name")
-                    && !name.is_empty()
-                {
-                    resolved_name = name;
+                if !meta.name.is_empty() {
+                    resolved_name = meta.name.clone();
                 }
-                resolved_industry = r.try_get::<String, _>("industry").unwrap_or_default();
+                resolved_industry = meta.industry.clone();
             }
         }
 
@@ -420,10 +580,13 @@ impl PgStore {
             .map(|(_, ex)| ex.to_string())
             .unwrap_or_default();
 
-        // 1. Collect all fine-grained CLS concept memberships for this stock.
+        // 1. Collect all fine-grained CLS concept memberships in O(k) via inverted index.
         let mut concepts = Vec::new();
-        for b in &boards {
-            if let Some(m) = b.members.iter().find(|m| m.code == security_id) {
+        if let Some(refs) = cls_cat.by_code.get(&security_id) {
+            concepts.reserve(refs.len());
+            for r in refs {
+                let b = &cls_cat.boards[r.board_idx];
+                let m = &b.members[r.member_idx];
                 if resolved_name.is_empty() {
                     resolved_name = m.name.clone();
                 }
@@ -445,7 +608,9 @@ impl PgStore {
                 .then_with(|| a.board_name.cmp(&b.board_name))
         });
 
-        // 2-4. Run news-feed-service lookup, RDS single-stock K-lines, and local mainline_hits in PARALLEL!
+        // 2-4. Run news-feed-service lookup, RDS K-line/benchmark/calendar (sharing 8-conn RDS pool!),
+        //      and local mainline_hits TRULY IN PARALLEL!
+        let mkt_pool = self.get_market_readonly_pool().await;
         let now_utc = Utc::now();
         let today_sh = now_utc
             .with_timezone(&chrono_tz::Asia::Shanghai)
@@ -455,7 +620,7 @@ impl PgStore {
         let news_fut = async {
             let mut out = Vec::new();
             if !resolved_name.is_empty()
-                && let Some(feed) = NewsFeedClient::from_env()
+                && let Some(feed) = self.news_feed_client()
                 && let Ok(raw_news) = feed
                     .search_by_keyword(&resolved_name, news_from, now_utc, 50)
                     .await
@@ -473,13 +638,20 @@ impl PgStore {
                     let title_trim: String = art.title.trim().chars().take(160).collect();
                     let excerpt: String = art.content.trim().chars().take(260).collect();
                     let is_recap = is_recap_or_digest_title(&title_trim);
-                    let lvl = if art.level.eq_ignore_ascii_case("A")
-                        || art.level.eq_ignore_ascii_case("B")
-                    {
+                    let lvl = if art.level.eq_ignore_ascii_case("A") {
+                        "A".to_string()
+                    } else if art.level.eq_ignore_ascii_case("B") {
                         "B".to_string()
                     } else {
                         "C".to_string()
                     };
+                    // Guard against generic substring noise on short stock names (e.g. "机器人" / "太平洋")
+                    let is_generic_hit = resolved_name.chars().count() <= 3
+                        && !title_trim.contains(&resolved_name)
+                        && (excerpt.contains("行业") || excerpt.contains("板块") || is_recap);
+                    if is_generic_hit {
+                        continue;
+                    }
                     out.push(StockNewsItem {
                         public_id: art.public_id,
                         published_at: pub_dt,
@@ -531,13 +703,15 @@ impl PgStore {
             .unwrap_or_default()
         };
 
+        let hits_limit = (window_days as i64).clamp(30, 240);
         let hits_fut = async {
             sqlx::query(
                 "WITH latest AS (
-                    SELECT DISTINCT ON (report_date) report_date, rotation_summary
+                    SELECT DISTINCT ON (market_session_date) market_session_date AS report_date, rotation_summary
                     FROM daily_brief
-                    ORDER BY report_date DESC, ingested_at DESC
-                    LIMIT 30
+                    WHERE is_trading_day = true
+                    ORDER BY market_session_date DESC, ingested_at DESC
+                    LIMIT $2
                  )
                  SELECT l.report_date,
                         b->>'board_code' AS board_code,
@@ -555,7 +729,27 @@ impl PgStore {
                  LIMIT 24",
             )
             .bind(&security_id)
+            .bind(hits_limit)
             .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default()
+        };
+
+        let open_days_fut = async {
+            let Some(ref mkt) = mkt_pool else {
+                return Vec::new();
+            };
+            let fetch_calendar_days = (window_days as i64) * 2 + 65;
+            let start_d = today_sh - Duration::days(fetch_calendar_days);
+            let end_d = today_sh + Duration::days(1);
+            sqlx::query_scalar::<_, NaiveDate>(
+                "SELECT days FROM public.tradingdays
+                 WHERE days >= $1 AND days <= $2 AND days = tradingdays
+                 ORDER BY days ASC",
+            )
+            .bind(start_d)
+            .bind(end_d)
+            .fetch_all(mkt)
             .await
             .unwrap_or_default()
         };
@@ -593,8 +787,8 @@ impl PgStore {
             mp
         };
 
-        let (news_items, kline_rows, bench_map, hit_rows) =
-            tokio::join!(news_fut, kline_fut, bench_fut, hits_fut);
+        let (news_items, kline_rows, bench_map, hit_rows, open_days) =
+            tokio::join!(news_fut, kline_fut, bench_fut, hits_fut, open_days_fut);
 
         let mut kline_bars = Vec::new();
         let mut kline_available = false;
@@ -676,6 +870,15 @@ impl PgStore {
                 let total = raw_bars.len();
                 let keep_from = total.saturating_sub(window_days);
                 let mut all_points = Vec::with_capacity(total - keep_from);
+                let last_i = total - 1;
+                let last_af = {
+                    let last_b = &raw_bars[last_i];
+                    if last_b.close > 0.0 && last_b.adj_close > 0.0 {
+                        last_b.adj_close / last_b.close
+                    } else {
+                        1.0
+                    }
+                };
                 for i in keep_from..total {
                     let b = &raw_bars[i];
                     let dret = if i > 0 && raw_bars[i - 1].adj_close > 0.0 {
@@ -688,11 +891,16 @@ impl PgStore {
                     } else {
                         None
                     };
+                    // Compute forward-adjusted (qfq) moving averages aligned to today's price scale
+                    // so ex-dividend / split events never create fake MA jumps.
                     let ma_k = |k: usize| -> Option<f64> {
                         if i + 1 < k {
                             return None;
                         }
-                        let sum: f64 = raw_bars[i + 1 - k..=i].iter().map(|x| x.close).sum();
+                        let sum: f64 = raw_bars[i + 1 - k..=i]
+                            .iter()
+                            .map(|x| x.adj_close / last_af)
+                            .sum();
                         Some(sum / (k as f64))
                     };
                     all_points.push(StockKlinePoint {
@@ -740,19 +948,30 @@ impl PgStore {
                     }
                 }
 
-                // 10-day (+100%) / 30-day (+200%) severe abnormal fluctuation monitor
+                // 10-day (+100%) / 30-day (+200%) severe abnormal fluctuation monitor,
+                // aligned to official exchange trading days (not stock-traded bars, so suspensions
+                // do not shift the regulatory lookback window).
+                let td_last_idx = open_days.iter().position(|&d| d == last.d);
                 let s_at = |k: usize| -> Option<f64> {
-                    if last_i < k {
-                        None
+                    if let Some(ti) = td_last_idx {
+                        let target_d = *open_days.get(ti.checked_sub(k)?)?;
+                        raw_bars
+                            .iter()
+                            .rev()
+                            .find(|rb| rb.d <= target_d)
+                            .map(|rb| rb.adj_close)
                     } else {
-                        Some(raw_bars[last_i - k].adj_close)
+                        last_i.checked_sub(k).map(|idx| raw_bars[idx].adj_close)
                     }
                 };
                 let b_at = |k: usize| -> Option<f64> {
-                    if last_i < k {
-                        None
+                    if let Some(ti) = td_last_idx {
+                        let target_d = *open_days.get(ti.checked_sub(k)?)?;
+                        bench_map.get(&target_d).copied()
                     } else {
-                        bench_map.get(&raw_bars[last_i - k].d).copied()
+                        last_i
+                            .checked_sub(k)
+                            .and_then(|idx| bench_map.get(&raw_bars[idx].d).copied())
                     }
                 };
                 anomaly = Some(compute_stock_anomaly(
@@ -848,6 +1067,49 @@ impl PgStore {
             }
         }
 
+        let recognition_60d = {
+            let today_d = latest_session.unwrap_or(today_sh);
+            let mut hit_days_60 = HashSet::new();
+            let mut hit_days_20 = HashSet::new();
+            for h in &mainline_hits {
+                let age = (today_d - h.report_date).num_days();
+                if age <= 95 {
+                    hit_days_60.insert(h.report_date);
+                }
+                if age <= 32 {
+                    hit_days_20.insert(h.report_date);
+                }
+            }
+            let tail60 = if kline_bars.len() > 60 {
+                &kline_bars[kline_bars.len() - 60..]
+            } else {
+                &kline_bars[..]
+            };
+            let mut lu_days = 0usize;
+            let mut cur_run = 0usize;
+            let mut max_run = 0usize;
+            for b in tail60 {
+                if b.is_limit_up_approx {
+                    lu_days += 1;
+                    cur_run += 1;
+                    if cur_run > max_run {
+                        max_run = cur_run;
+                    }
+                } else {
+                    cur_run = 0;
+                }
+            }
+            (!kline_bars.is_empty() || !mainline_hits.is_empty()).then(|| {
+                RecognitionProfile::from_counts(
+                    security_id.clone(),
+                    hit_days_20.len(),
+                    hit_days_60.len(),
+                    lu_days,
+                    max_run,
+                )
+            })
+        };
+
         Ok(StockXrayResponse {
             security_id,
             security_name: resolved_name,
@@ -869,6 +1131,7 @@ impl PgStore {
             concepts,
             news_items,
             mainline_hits,
+            recognition_60d,
         })
     }
 }

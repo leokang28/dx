@@ -59,7 +59,6 @@ services:
       - "21"
       - --minute
       - "0"
-      - --run-on-start
       - --out-dir
       - /var/lib/dx/briefs
     environment:

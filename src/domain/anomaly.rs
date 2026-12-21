@@ -17,30 +17,96 @@ fn round_opt(v: Option<f64>) -> Option<f64> {
 }
 
 /// Approximate daily limit-up threshold by A-share board & ST status.
+/// - BSE (`.BJ`): 30% (including ST)
+/// - ChiNext (`300/301/302`) & STAR (`688/689`): 20% (including ST post-reform)
+/// - Main board ST (`00/60` with `ST`): 5%
+/// - Main board non-ST: 10%
 pub fn approx_limit_threshold(code: &str, name: &str) -> f64 {
-    if name.contains("ST") {
-        0.047
-    } else if code.ends_with(".BJ") {
+    if code.ends_with(".BJ") {
         0.295
-    } else if code.starts_with("300") || code.starts_with("301") || code.starts_with("688") {
+    } else if code.starts_with("300")
+        || code.starts_with("301")
+        || code.starts_with("302")
+        || code.starts_with("688")
+        || code.starts_with("689")
+    {
         0.195
+    } else if name.contains("ST") {
+        0.047
     } else {
         0.095
     }
 }
 
+/// Official statutory daily price-limit ratio (`0.05` / `0.10` / `0.20` / `0.30`).
+pub fn statutory_limit_ratio(code: &str, name: &str) -> f64 {
+    if code.ends_with(".BJ") {
+        0.30
+    } else if code.starts_with("300")
+        || code.starts_with("301")
+        || code.starts_with("302")
+        || code.starts_with("688")
+        || code.starts_with("689")
+    {
+        0.20
+    } else if name.contains("ST") {
+        0.05
+    } else {
+        0.10
+    }
+}
+
+/// Tick-rounded (0.01 CNY) next-session limit-up and limit-down reference prices.
+pub fn limit_price_band(prev_close: f64, code: &str, name: &str) -> Option<(f64, f64)> {
+    if !prev_close.is_finite() || prev_close <= 0.0 {
+        return None;
+    }
+    let ratio = statutory_limit_ratio(code, name);
+    let up = ((prev_close * (1.0 + ratio)) * 100.0).round() / 100.0;
+    let dn = ((prev_close * (1.0 - ratio)) * 100.0).round() / 100.0;
+    Some((up, dn))
+}
+
+/// Registration-reform IPO exemption: first 5 trading sessions have no daily price limit
+/// (applies to ChiNext/STAR/BSE and main-board IPOs listed on or after 2023-04-10).
+pub fn is_registration_ipo_no_limit(
+    code: &str,
+    list_date: Option<chrono::NaiveDate>,
+    session_date: chrono::NaiveDate,
+    trading_days_since_list: Option<usize>,
+) -> bool {
+    let Some(ld) = list_date else {
+        return false;
+    };
+    let main_reform_date = chrono::NaiveDate::from_ymd_opt(2023, 4, 10).expect("valid date");
+    let is_reg_board = code.starts_with("300")
+        || code.starts_with("301")
+        || code.starts_with("302")
+        || code.starts_with("688")
+        || code.starts_with("689")
+        || code.ends_with(".BJ")
+        || ld >= main_reform_date;
+    if !is_reg_board || session_date < ld {
+        return false;
+    }
+    match trading_days_since_list {
+        Some(n) => (1..=5).contains(&n),
+        None => (session_date - ld).num_days() < 7,
+    }
+}
+
 /// Select the closest available benchmark index in `index_daily` for a given A-share security.
 /// Returns `(benchmark_code, is_approximate)`.
-/// - STAR (`688xxx.SH`): `000680.SH` (科创综指, official SSE STAR composite -> exact!)
+/// - STAR (`688/689xxx.SH`): `000680.SH` (科创综指, official SSE STAR composite -> exact!)
 /// - SH Main (`60xxxx.SH`): `000001.SH` (上证指数, proxy for 上证A指)
-/// - ChiNext (`300/301xxx.SZ`): `399006.SZ` (创业板指, proxy for 创业板综)
+/// - ChiNext (`300/301/302xxx.SZ`): `399006.SZ` (创业板指, proxy for 创业板综)
 /// - SZ Main / BSE: `000985.CSI` (中证全指, proxy for 深证A指 / 北证50)
 pub fn benchmark_for_stock(code: &str) -> (&'static str, bool) {
-    if code.starts_with("688") && code.ends_with(".SH") {
+    if (code.starts_with("688") || code.starts_with("689")) && code.ends_with(".SH") {
         ("000680.SH", false)
     } else if code.ends_with(".SH") {
         ("000001.SH", true)
-    } else if code.starts_with("300") || code.starts_with("301") {
+    } else if code.starts_with("300") || code.starts_with("301") || code.starts_with("302") {
         ("399006.SZ", true)
     } else {
         ("000985.CSI", true)
@@ -326,5 +392,43 @@ mod tests {
             classify_news_catalyst_quality("中共中央政治局：完善资本市场稳市机制", "", "B"),
             "hard"
         );
+    }
+
+    #[test]
+    fn limit_thresholds_cover_302_689_st_20cm_30cm_and_ipo_exemption() {
+        assert_eq!(approx_limit_threshold("302001.SZ", "创业板新股"), 0.195);
+        assert_eq!(approx_limit_threshold("689009.SH", "九号公司-WD"), 0.195);
+        assert_eq!(benchmark_for_stock("689009.SH"), ("000680.SH", false));
+        assert_eq!(benchmark_for_stock("302001.SZ"), ("399006.SZ", true));
+        // Registration-reform ST on ChiNext / STAR / BSE retain 20% / 30% limits!
+        assert_eq!(approx_limit_threshold("300001.SZ", "ST特锐德"), 0.195);
+        assert_eq!(approx_limit_threshold("688001.SH", "*ST华兴"), 0.195);
+        assert_eq!(approx_limit_threshold("920001.BJ", "ST北交"), 0.295);
+        // Main board ST remains 5%
+        assert_eq!(approx_limit_threshold("600001.SH", "*ST样例"), 0.047);
+        assert_eq!(
+            limit_price_band(10.0, "600001.SH", "华胜"),
+            Some((11.0, 9.0))
+        );
+        assert_eq!(
+            limit_price_band(10.0, "300001.SZ", "创例"),
+            Some((12.0, 8.0))
+        );
+        // First 5 trading days of registration IPO are exempt; day 6 is not.
+        let ld = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let d1 = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let d6 = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        assert!(is_registration_ipo_no_limit(
+            "603999.SH",
+            Some(ld),
+            d1,
+            Some(5)
+        ));
+        assert!(!is_registration_ipo_no_limit(
+            "603999.SH",
+            Some(ld),
+            d6,
+            Some(6)
+        ));
     }
 }

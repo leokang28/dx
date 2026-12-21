@@ -135,6 +135,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
             relevance_score: Some(0.88),
             matched_evidence: "rerank=1.99".into(),
         }],
+        signal: None,
         enriched_at: pub_dt,
         content_hash: String::new(),
     };
@@ -239,6 +240,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
                     volume: 1_000_000,
                     amount: amt,
                     turnover: Some(8.5),
+                    float_cap_cny: Some(25_000_000_000.0),
                 },
             );
         }
@@ -313,6 +315,30 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
         store.persist_daily_brief(&brief).await.unwrap();
     }
 
+    // Also persist a non-trading weekend brief reusing `day2` as `market_session_date`
+    // to verify P0-1: `/api/v2/daily-brief/rotation` MUST NOT duplicate `day2`!
+    let weekend_date = day2 + chrono::Duration::days(1);
+    let weekend_as_of = chrono_tz::Asia::Shanghai
+        .from_local_datetime(&weekend_date.and_hms_opt(21, 0, 0).unwrap())
+        .single()
+        .unwrap()
+        .with_timezone(&Utc);
+    let weekend_brief = build_daily_linkage_brief(
+        weekend_date,
+        day2,
+        weekend_as_of,
+        &days,
+        securities.clone(),
+        &bars_by_sec,
+        &index_bars,
+        cls_boards.clone(),
+        &articles,
+        &loaded_enr,
+    )
+    .unwrap();
+    assert!(!weekend_brief.is_trading_day);
+    store.persist_daily_brief(&weekend_brief).await.unwrap();
+
     // 4. Exercise ALL HTTP terminal routes!
     let app = router(store);
 
@@ -334,6 +360,8 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert!(html.contains("情绪·异动"));
     assert!(html.contains("主线轮动"));
     assert!(html.contains("个股透视"));
+    assert!(html.contains("信号后验"));
+    assert!(html.contains("交割体检"));
     assert!(!html.contains("2025实证"));
     assert!(!html.contains("tab-archive"));
 
@@ -346,7 +374,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
         assert_eq!(r.status(), StatusCode::OK);
     }
 
-    // Daily brief list (pure scalar scan)
+    // Daily brief list (pure scalar scan) — MUST exclude non-trading weekend/placeholder briefs!
     let list_json = body_json(
         app.clone()
             .oneshot(
@@ -362,7 +390,39 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     let items = list_json["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["report_date"], day2.to_string());
+    assert_eq!(items[0]["is_trading_day"], true);
     assert_eq!(items[0]["top_concept"], "华为昇腾");
+    assert_eq!(items[1]["report_date"], day1.to_string());
+    assert_eq!(items[1]["is_trading_day"], true);
+
+    // Default latest brief (no ?date=) MUST return `day2`, NOT the newer non-trading `weekend_date`!
+    let default_latest_json = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/daily-brief/latest")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(default_latest_json["report_date"], day2.to_string());
+    assert_eq!(default_latest_json["is_trading_day"], true);
+
+    // Explicitly querying a non-trading weekend brief date returns 404 NotFound.
+    let weekend_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v2/daily-brief/latest?date={weekend_date}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(weekend_resp.status(), StatusCode::NOT_FOUND);
 
     // Latest daily brief (hash verified on read)
     let latest_json = body_json(
@@ -381,7 +441,22 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert_eq!(latest_json["top_hot_concepts"][0]["board_name"], "华为昇腾");
     assert!(latest_json["sentiment"]["sentiment_stage"].is_string());
     assert_eq!(latest_json["sentiment"]["max_limit_up_streak"], 2);
+    assert!(latest_json["sentiment"]["style_split"]["style_regime"].is_string());
+    assert!(
+        !latest_json["sentiment"]["top30_clusters"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !latest_json["mainline_families"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert!(latest_json["top_hot_concepts"][0]["trap"]["verdict"].is_string());
+    assert!(latest_json["top_hot_concepts"][0]["top_stocks"][0]["float_cap_yi"].is_number());
+    assert!(latest_json["top_hot_concepts"][0]["top_stocks"][0]["turnover_pct"].is_number());
 
     // Markdown export
     let md_resp = app
@@ -424,6 +499,59 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert_eq!(rot_boards[0]["active_days"], 2);
     assert_eq!(rot_boards[0]["one_day_trip_count"], 0);
 
+    // P1-5 Rolling PIT signal post-hoc scorecard (excludes weekend non-trading brief!)
+    let sc_json = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/daily-brief/scorecard?days=25")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sc_json["evaluated_sessions"], 1);
+    let m_buckets = sc_json["mainline_buckets"].as_array().unwrap();
+    let m_all = m_buckets
+        .iter()
+        .find(|b| b["key"] == "mainline_all")
+        .unwrap();
+    assert_eq!(m_all["sample_count"], 2);
+    assert_eq!(m_all["upgrade_or_retain_rate_1d"], 1.0);
+    assert!(!sc_json["recent_cases"].as_array().unwrap().is_empty());
+
+    // 2-year window (?days=500) works & returns consistent cached result from inline scorecard summary.
+    let sc_500 = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/daily-brief/scorecard?days=500")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sc_500["window_days"], 500);
+    assert_eq!(sc_500["evaluated_sessions"], 1);
+    assert_eq!(sc_500["minute_sessions"], 0);
+    let sc_500_cached = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/daily-brief/scorecard?days=500")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sc_500, sc_500_cached);
+
     // Stock search (local cls_concept_board)
     let search_json = body_json(
         app.clone()
@@ -458,6 +586,36 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert_eq!(xray_json["security_id"], "000158.SZ");
     assert_eq!(xray_json["concepts"][0]["board_name"], "华为昇腾");
     assert_eq!(xray_json["mainline_hits"].as_array().unwrap().len(), 2);
+
+    // Trading Charter v1.0 stateless ledger audit endpoint
+    let ledger_sample = "成交日期\t成交时间\t证券代码\t证券名称\t操作\t成交数量\t成交编号\t成交均价\t成交金额\t余额\t股票余额\t发生金额\t手续费\t印花税\t其他杂费\t资金余额\t合同编号\t市场名称\n\
+20261216\t09:33:02\t603728\t鸣志电器\t证券买入\t1000\t1\t60.000\t60000.000\t1000\t1000\t-60006.000\t6.000\t0.000\t0.000\t40000\tC1\t沪Ａ\n\
+20261217\t09:36:00\t603728\t鸣志电器\t证券卖出\t1000\t2\t66.000\t66000.000\t0\t0\t65960.000\t7.000\t33.000\t0.000\t105000\tC2\t沪Ａ\n";
+    let audit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v2/charter/audit-ledger")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "ledger_text": ledger_sample,
+                        "stage": 1,
+                        "capital": 200000.0,
+                        "enrich_market": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_resp.status(), StatusCode::OK);
+    let audit_json = body_json(audit_resp).await;
+    assert_eq!(audit_json["closed_trade_count"], 1);
+    assert_eq!(audit_json["severe_violation_trades"], 0);
+    assert_eq!(audit_json["trades"][0]["compliant"], true);
 
     // Similar news rejects empty query with 400
     let bad_rag = app

@@ -31,6 +31,19 @@ enum Command {
         #[arg(long)]
         markdown: bool,
     },
+    /// 批量分块回填历史交易日盘后联动复盘（复用行情/新闻分块连接，避免逐日重复全表拉取）。
+    DailyBriefBackfill {
+        #[arg(long, default_value = ".env")]
+        env_file: std::path::PathBuf,
+        #[arg(long)]
+        from: chrono::NaiveDate,
+        #[arg(long)]
+        to: chrono::NaiveDate,
+        #[arg(long)]
+        skip_existing: bool,
+        #[arg(long)]
+        out_dir: Option<std::path::PathBuf>,
+    },
     /// 常驻定时任务：每天北京时间 21:00 自动执行盘后个股·板块·消息联动复盘。
     DailyBriefDaemon {
         #[arg(long, default_value = ".env")]
@@ -124,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
             let listener = tokio::net::TcpListener::bind(bind).await?;
             let mut stop = shutdown_channel();
             let store = PgStore::new(pool);
+            dx::api::spawn_startup_warmup(store.clone());
             axum::serve(listener, dx::api::router(store))
                 .with_graceful_shutdown(async move {
                     while !*stop.borrow() {
@@ -152,6 +166,19 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 println!("{}", serde_json::to_string_pretty(&brief)?);
             }
+        }
+        Command::DailyBriefBackfill {
+            env_file,
+            from,
+            to,
+            skip_existing,
+            out_dir,
+        } => {
+            let store = PgStore::new(pool);
+            let report = store
+                .run_daily_brief_backfill(&env_file, from, to, skip_existing, out_dir.as_deref())
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::DailyBriefDaemon {
             env_file,

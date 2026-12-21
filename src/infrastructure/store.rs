@@ -1,23 +1,162 @@
-//! Lean PostgreSQL store wrapper for DX post-close review terminal.
+//! Lean PostgreSQL store wrapper & shared resource manager for DX post-close review terminal.
+//!
+//! Owns all process-wide shared pools, HTTP clients, bounded true-LRU caches, singleflight
+//! coalescers, and versioned/TTL catalog caches so HTTP handlers never create throwaway
+//! connections or repeat expensive JSONB/RDS work.
 use crate::{
     application::error::Result,
-    domain::{market_catalog::ConceptMemberInfo, policy::content_hash},
+    domain::{
+        ledger_audit::BriefDayContext, market_catalog::ConceptMemberInfo, policy::content_hash,
+        scorecard::SignalScorecardResponse,
+    },
+    infrastructure::{
+        cache::{CachedHttpBody, LruCache, SingleFlight},
+        daily_brief::MainlineRotationResponse,
+        knowledge_gateway::{KnowledgeGateway, NewsFeedClient},
+    },
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::Instant,
+};
+use uuid::Uuid;
+
+pub(crate) type ScorecardCacheKey = (usize, Option<DateTime<Utc>>);
+pub(crate) type RotationCacheKey = (usize, Option<NaiveDate>, Option<DateTime<Utc>>);
+pub(crate) type BriefResponseCacheKey = (String, Option<String>, Option<DateTime<Utc>>);
+pub(crate) type XrayCacheKey = (String, usize, Option<DateTime<Utc>>, i64);
+pub(crate) type SimilarNewsCacheKey = (String, i64, usize, Option<String>);
+
+/// Compact cached fallback metadata extracted once per immutable legacy `daily_brief` row
+/// (`daily_brief_append_only` guarantees an `id` never mutates).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyRotationBoardExtra {
+    pub broken_limit_up_count: Option<usize>,
+    pub broken_board_rate: Option<f64>,
+    pub max_streak: Option<usize>,
+    pub up_count: Option<usize>,
+    pub traded_members: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyRotationExtras {
+    pub limit_down_count: Option<usize>,
+    pub boards: HashMap<String, LegacyRotationBoardExtra>,
+}
+
+/// Cached thematic CLS concept board + pre-indexed member lookup for <1ms stock search & X-Ray.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedClsBoard {
+    pub board_code: String,
+    pub board_name: String,
+    pub members: Vec<ConceptMemberInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ClsMemberRef {
+    pub board_idx: usize,
+    pub member_idx: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedClsCatalog {
+    pub version: (i64, Option<DateTime<Utc>>),
+    pub checked_at: Instant,
+    pub boards: Vec<CachedClsBoard>,
+    pub by_code: HashMap<String, Vec<ClsMemberRef>>,
+    pub code_by_name: HashMap<String, String>,
+    pub code_by_prefix6: HashMap<String, String>,
+}
+
+/// Cached full A-share `public.stock_info` catalog (~5,500 rows, ~600 KB in RAM).
+#[derive(Clone, Debug)]
+pub(crate) struct UpstreamStockMeta {
+    pub code: String,
+    pub code_upper: String,
+    pub name: String,
+    pub industry: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedUpstreamStocks {
+    pub loaded_at: Instant,
+    pub items: Vec<UpstreamStockMeta>,
+    pub by_code: HashMap<String, usize>,
+    pub by_name: HashMap<String, usize>,
+}
 
 #[derive(Clone)]
 pub struct PgStore {
     pub(crate) pool: PgPool,
+    pub(crate) scorecard_cache: Arc<LruCache<ScorecardCacheKey, SignalScorecardResponse>>,
+    pub(crate) scorecard_body_cache: Arc<LruCache<ScorecardCacheKey, CachedHttpBody>>,
+    pub(crate) rotation_cache: Arc<LruCache<RotationCacheKey, MainlineRotationResponse>>,
+    pub(crate) rotation_body_cache: Arc<LruCache<RotationCacheKey, CachedHttpBody>>,
+    pub(crate) brief_response_cache: Arc<LruCache<BriefResponseCacheKey, CachedHttpBody>>,
+    pub(crate) markdown_cache: Arc<LruCache<String, CachedHttpBody>>,
+    pub(crate) xray_body_cache: Arc<LruCache<XrayCacheKey, CachedHttpBody>>,
+    pub(crate) similar_news_cache: Arc<LruCache<SimilarNewsCacheKey, CachedHttpBody>>,
+    pub(crate) audit_brief_ctx_cache: Arc<LruCache<String, BriefDayContext>>,
+    pub(crate) legacy_rot_meta_cache: Arc<RwLock<HashMap<Uuid, LegacyRotationExtras>>>,
+    pub(crate) cls_board_catalog_cache: Arc<RwLock<Option<Arc<CachedClsCatalog>>>>,
+    pub(crate) upstream_stock_info_cache: Arc<RwLock<Option<Arc<CachedUpstreamStocks>>>>,
+    pub(crate) singleflight: Arc<SingleFlight>,
+    pub(crate) market_readonly_pool: Arc<tokio::sync::Mutex<Option<PgPool>>>,
+    pub(crate) news_feed_client: Option<NewsFeedClient>,
+    pub(crate) knowledge_gateway: Option<KnowledgeGateway>,
 }
 
 impl PgStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            scorecard_cache: Arc::new(LruCache::new(16)),
+            scorecard_body_cache: Arc::new(LruCache::new(16)),
+            rotation_cache: Arc::new(LruCache::new(32)),
+            rotation_body_cache: Arc::new(LruCache::new(32)),
+            brief_response_cache: Arc::new(LruCache::new(32)),
+            markdown_cache: Arc::new(LruCache::new(48)),
+            xray_body_cache: Arc::new(LruCache::new(64)),
+            similar_news_cache: Arc::new(LruCache::new(64)),
+            audit_brief_ctx_cache: Arc::new(LruCache::new(128)),
+            legacy_rot_meta_cache: Arc::new(RwLock::new(HashMap::new())),
+            cls_board_catalog_cache: Arc::new(RwLock::new(None)),
+            upstream_stock_info_cache: Arc::new(RwLock::new(None)),
+            singleflight: Arc::new(SingleFlight::new()),
+            market_readonly_pool: Arc::new(tokio::sync::Mutex::new(None)),
+            news_feed_client: NewsFeedClient::from_env(),
+            knowledge_gateway: KnowledgeGateway::from_env(),
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub(crate) fn news_feed_client(&self) -> Option<&NewsFeedClient> {
+        self.news_feed_client.as_ref()
+    }
+
+    pub(crate) fn knowledge_gateway(&self) -> Option<&KnowledgeGateway> {
+        self.knowledge_gateway.as_ref()
+    }
+
+    pub(crate) fn get_cached_brief_response(
+        &self,
+        key: &BriefResponseCacheKey,
+    ) -> Option<CachedHttpBody> {
+        self.brief_response_cache.get(key)
+    }
+
+    pub(crate) fn put_cached_brief_response(
+        &self,
+        key: BriefResponseCacheKey,
+        body: CachedHttpBody,
+    ) {
+        self.brief_response_cache.insert(key, body);
     }
 
     /// Idempotent upsert for a fine-grained CLS concept board & constituent list.
@@ -63,6 +202,10 @@ impl PgStore {
         .bind(captured_at)
         .execute(&self.pool)
         .await?;
+        // Invalidate local CLS catalog snapshot immediately so callers observe updates at once.
+        if let Ok(mut guard) = self.cls_board_catalog_cache.write() {
+            *guard = None;
+        }
         Ok(())
     }
 }

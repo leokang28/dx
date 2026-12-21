@@ -23,6 +23,8 @@
         <button class="nav-tab" data-tab="sentiment" role="tab" aria-selected="false">情绪·异动</button>
         <button class="nav-tab" data-tab="rotation" role="tab" aria-selected="false">主线轮动</button>
         <button class="nav-tab" data-tab="xray" role="tab" aria-selected="false">个股透视</button>
+        <button class="nav-tab" data-tab="scorecard" role="tab" aria-selected="false">信号后验</button>
+        <button class="nav-tab" data-tab="audit" role="tab" aria-selected="false">交割体检</button>
       </nav>
     </div>
 
@@ -30,6 +32,7 @@
       <span class="asof-label num" id="global-asof-meta"></span>
       <div class="ctrl-group" id="daily-topbar-ctrls">
         <select id="brief-date-select" class="ctrl-select" aria-label="复盘日期"></select>
+        <button id="btn-open-watchlist" class="ctrl-btn ctrl-btn-accent" title="基于3灯相对体制与真主线门禁提炼明日重点盯盘（最多 2 条主线 · 6 只强封核心；无主线/防守日 0 只可买，仅留风向锚观察）">明日盯盘</button>
         <button id="btn-open-md" class="ctrl-btn" title="查看或复制今日 Markdown 复盘简报">简报</button>
       </div>
       <button id="btn-refresh" class="ctrl-btn" title="刷新当前数据">刷新</button>
@@ -62,7 +65,16 @@
             <span class="kbd-hint" title="支持键盘上下方向键快速切换概念">↑↓ 切换</span>
           </div>
 
+          <div class="pane-subbar visual-mode-bar">
+            <div class="seg-track seg-compact" id="overview-chart-tabs">
+              <button class="seg active" data-vmode="trend" title="选中主线近12个交易日的成交额、热度、封板、炸板与连板高度走势">主线趋势</button>
+              <button class="seg" data-vmode="market" title="全市场近12个交易日的两市成交额、涨停、炸板与跌停走势">全市场</button>
+              <button class="seg" data-vmode="scatter" title="当日板块近3日涨幅 × 今日涨幅四象限点阵图">点阵图</button>
+            </div>
+            <span class="pane-meta num" id="overview-chart-meta"></span>
+          </div>
           <div class="pane-scatter" id="chart-concept-scatter"></div>
+          <div class="family-strip hidden" id="mainline-family-strip"></div>
 
           <div class="pane-subbar">
             <span class="subbar-title" id="rank-list-label">概念强度排名</span>
@@ -92,6 +104,7 @@
           <div class="concept-kpi-bar" id="drill-kpi-bar"></div>
           <div class="heat-strip hidden" id="drill-heat-strip"></div>
           <div class="trap-strip hidden" id="drill-trap-strip"></div>
+          <div class="ignite-timeline hidden" id="drill-ignite-timeline"></div>
           <div class="pane-scroll news-stream" id="drill-news-list"></div>
         </section>
 
@@ -103,7 +116,8 @@
               <span class="pane-meta num" id="drill-stocks-meta"></span>
             </div>
             <div class="seg-track seg-compact" id="stock-sort-tabs">
-              <button class="seg active" data-sort="ret">涨幅</button>
+              <button class="seg active" data-sort="echelon" title="游资梯队排序：连板高度→20/30cm涨停→10cm早封→成交额">梯队</button>
+              <button class="seg" data-sort="ret">涨幅</button>
               <button class="seg" data-sort="ret5d" title="按近5日累计涨幅排序，直达板块趋势主升真龙">5日</button>
               <button class="seg" data-sort="amt" title="按当日成交额排序，直达百亿容量中军">成交</button>
               <button class="seg" data-sort="rel" title="优先展示与今日催化消息业务逻辑最契合的核心标的">契合</button>
@@ -111,6 +125,7 @@
             </div>
           </div>
 
+          <div class="watchlist-strip hidden" id="drill-watchlist-strip"></div>
           <div class="pane-echelon" id="chart-board-stocks"></div>
           <div class="pane-scroll" id="drill-stocks-table"></div>
         </section>
@@ -131,7 +146,7 @@
           <section class="pane pane-sent-top">
             <div class="pane-head">
               <div class="head-title-wrap">
-                <span class="pane-title">近一月短线情绪周期与赚钱效应</span>
+                <span class="pane-title" id="sent-cycle-title">近一月短线情绪周期与赚钱效应</span>
                 <span class="pane-meta">柱: 涨停/大面 · 红线: 昨涨停次日溢价 · 金线: 连板高度</span>
               </div>
               <span class="pane-meta num" id="sent-cycle-meta"></span>
@@ -139,6 +154,7 @@
             <div class="sent-cycle-wrap" id="sent-cycle-chart">
               <div class="empty-hint">加载近一月情绪周期曲线...</div>
             </div>
+            <div class="top30-strip hidden" id="sent-top30-strip"></div>
           </section>
 
           <section class="pane pane-sent-bot">
@@ -207,6 +223,10 @@
           <span><i class="sq" style="background:rgba(229,169,60,0.55);"></i>发酵 60-75</span>
           <span><i class="sq" style="background:rgba(255,255,255,0.06);"></i>未进前25</span>
         </div>
+      </div>
+
+      <div class="rot-overview-strip" id="rot-market-timeline">
+        <div class="empty-hint">加载全市场多日趋势时间轴...</div>
       </div>
 
       <div class="cockpit-2-rotation">
@@ -293,8 +313,187 @@
           </div>
           <div class="xray-mainline-strip hidden" id="xray-mainline-hits"></div>
           <div class="pane-scroll news-stream" id="xray-news-list">
-            <div class="empty-hint">选择个股后展示近 90 天财联社权威新闻时间轴</div>
+            <div class="empty-hint">选择个股后展示近 120–240 天财联社权威新闻时间轴</div>
           </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: 信号后验 (P1-5 Rolling PIT Out-of-Sample Scorecard) ==================== -->
+    <section id="tab-scorecard" class="view-pane">
+      <div class="ribbon scorecard-ribbon">
+        <div class="ctrl-group">
+          <div class="seg-track seg-compact" id="scorecard-days-tabs">
+            <button class="seg" data-days="25">近一月</button>
+            <button class="seg" data-days="60">近一季</button>
+            <button class="seg" data-days="230">2026全年</button>
+            <button class="seg" data-days="500">近两年</button>
+            <button class="seg active" data-days="1000">近四年(牛熊)</button>
+          </div>
+          <span class="pane-meta num" id="sc-range-meta"></span>
+        </div>
+        <div class="sc-verdict-strip" id="sc-ribbon-kpis"></div>
+        <span class="pane-meta" id="sc-disclosure-note">严格PIT回放 · 保留失败样本</span>
+      </div>
+
+      <div class="cockpit-2-scorecard">
+        <!-- Left: Focused Rule Selector (3 clean groups, click any row to inspect proof on the right) -->
+        <section class="pane">
+          <div class="pane-head">
+            <div class="seg-track seg-compact" id="sc-group-tabs">
+              <button class="seg active" data-scgroup="carrier">交易载体</button>
+              <button class="seg" data-scgroup="mainline">主线方向</button>
+              <button class="seg" data-scgroup="evening">晚间催化</button>
+            </div>
+            <span class="pane-meta">点击任意规则行，右侧展开对应历史实盘证据 →</span>
+          </div>
+          <div class="pane-scroll" id="sc-rule-table">
+            <div class="empty-hint">加载信号后验记分卡...</div>
+          </div>
+        </section>
+
+        <!-- Right: Linked Proof Panel for the Currently Selected Rule -->
+        <section class="pane">
+          <div class="pane-head">
+            <div class="head-title-wrap" id="sc-proof-title">
+              <span class="pane-title">实盘证据样本</span>
+            </div>
+            <div class="seg-track seg-compact" id="sc-verdict-filter">
+              <button class="seg active" data-svf="all">全部</button>
+              <button class="seg" data-svf="兑现">兑现</button>
+              <button class="seg" data-svf="证伪">证伪</button>
+            </div>
+          </div>
+          <div class="sc-proof-bar hidden" id="sc-proof-bar"></div>
+          <div class="pane-scroll" id="sc-cases-table">
+            <div class="empty-hint">点选左侧任意一条规则，查看产生该胜率的真实历史标的与次日/3日走势</div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: 交割体检 (Trading Charter v1.0 Ledger Audit) ==================== -->
+    <section id="tab-audit" class="view-pane">
+      <div class="ribbon audit-ribbon">
+        <div class="ctrl-group audit-ctrl-left">
+          <input type="file" id="audit-file-input" class="hidden" accept=".xls,.tsv,.csv,.txt" />
+          <button id="btn-audit-upload" class="ctrl-btn ctrl-btn-accent" title="支持券商导出的 GB18030/GBK/UTF-8 编码 .xls/.tsv/.csv 交割单">上传交割单</button>
+          <span class="pane-meta num" id="audit-file-meta">未加载文件（支持拖拽上传）</span>
+        </div>
+
+        <div class="ctrl-group audit-ctrl-mid">
+          <div class="seg-track seg-compact" id="audit-stage-tabs">
+            <button class="seg active" data-stage="1" title="验证期：30%进攻 / 10%温度计 / 0%空仓">Stage 1(3成)</button>
+            <button class="seg" data-stage="2" title="扩仓期：60%进攻 / 单票≤50%">Stage 2(6成)</button>
+            <button class="seg" data-stage="3" title="成熟期：主升80-100% / 单票≤50%">Stage 3(满仓)</button>
+          </div>
+
+          <div class="seg-track seg-compact" id="audit-range-presets">
+            <button class="seg active" data-preset="all">全部</button>
+            <button class="seg" data-preset="90d">近三月</button>
+            <button class="seg" data-preset="charter">宪章起跑</button>
+          </div>
+
+          <label class="audit-inline-field" title="仅统计首次买入日期 >= 该日期的闭环交易">
+            <span>起</span>
+            <input type="date" id="audit-since-input" class="ctrl-input audit-date-input num" />
+          </label>
+          <label class="audit-inline-field" title="可选：填入阶段初始本金(万元)，精确核算回撤与利润垫；留空则按单笔峰值÷3成估算">
+            <span>本金(万)</span>
+            <input type="number" id="audit-capital-input" class="ctrl-input audit-cap-input num" min="1" step="1" placeholder="自动" />
+          </label>
+          <button id="btn-audit-run" class="ctrl-btn" title="按当前参数重新评测已加载的交割单">重算</button>
+        </div>
+
+        <span class="pane-meta" id="audit-privacy-meta">纯内存实时评测 · 零落盘入库</span>
+      </div>
+
+      <!-- Empty / Dropzone State (hidden once a report is loaded) -->
+      <div class="audit-empty-wrap" id="audit-empty-state">
+        <div class="audit-dropzone" id="audit-dropzone">
+          <div class="audit-drop-badge">交易宪章 v1.0 · 交割单自动体检</div>
+          <h2 class="audit-drop-title">拖拽券商交割单到此处，或点击上传开始体检</h2>
+          <p class="audit-drop-sub">自动识别同花顺 / 东方财富 / 华泰等券商导出的 <b>GB18030 / GBK / UTF-8</b> 编码 <code>.xls</code> / <code>.tsv</code> / <code>.csv</code> 文件；后端只读对接行情库还原精确交易日、打板/半路买点与近 5 日涨幅事实，<b>原始流水纯内存计算、绝不落盘入库</b>。</p>
+          <button id="btn-audit-drop-pick" class="ctrl-btn ctrl-btn-accent audit-drop-btn">选择本地交割单文件</button>
+          <div class="audit-charter-ref">
+            <div class="audit-ref-card">
+              <div class="audit-ref-title">四条零容忍负面禁令</div>
+              <ul>
+                <li>严禁下跌补仓 / 摊平成本（仅允许顺势加仓）</li>
+                <li>严禁持仓反复做 T 与亏损扛单超过 2 个交易日</li>
+                <li>严禁卖后 5 分钟内无缝急换（强制冷静 ≥60 分钟）</li>
+                <li>单笔一次建仓，杜绝 &lt;5,000 元低消碎单与 -10% 熔断击穿</li>
+              </ul>
+            </div>
+            <div class="audit-ref-card">
+              <div class="audit-ref-title">三级扩仓晋级门槛（缺一不可）</div>
+              <ul>
+                <li><b>Stage 1 → 2（3成→6成）</b>：≥30 笔闭环 · 严重破戒 ≤5% · 合规 PF ≥1.30 · 回撤 &lt;10%</li>
+                <li><b>Stage 2 → 3（6成→主升满仓）</b>：再满 30 笔 · 安全利润垫 ≥+10% · 合规 PF ≥1.40 · 回撤 &lt;8%</li>
+                <li><b>时间围栏</b>：仅 09:30–10:00 开仓，10:30–14:30 只卖不买；严格以 DX 体系逻辑为主判断依据，不从历史无模式流水中拟合指标</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Loaded 2-Pane Cockpit -->
+      <div class="cockpit-2-audit hidden" id="audit-cockpit">
+        <!-- Left Pane: Promotion Gates + Equity Curve + Multi-Dim Breakdown -->
+        <section class="pane audit-left-pane">
+          <div class="pane-head">
+            <div class="head-title-wrap">
+              <span class="pane-title" id="audit-stage-title">宪章晋级闸门</span>
+              <span class="pane-meta num" id="audit-range-meta"></span>
+            </div>
+            <span class="tag tag-muted" id="audit-mkt-badge">行情核对</span>
+          </div>
+
+          <div class="audit-verdict-bar" id="audit-verdict-bar"></div>
+          <div class="audit-gates-grid" id="audit-gates-grid"></div>
+
+          <div class="pane-subbar">
+            <span class="subbar-title">累计净利曲线对照（实盘全部 vs 仅做完全合规单）</span>
+            <span class="subbar-legend">
+              <span><i class="dot dot-ivory"></i>实盘全部</span>
+              <span><i class="dot dot-cyan"></i>完全合规单</span>
+            </span>
+          </div>
+          <div class="audit-equity-wrap" id="audit-equity-chart"></div>
+
+          <div class="pane-head audit-sub-head">
+            <div class="seg-track seg-compact" id="audit-dim-tabs">
+              <button class="seg active" data-adim="compliance">合规对照</button>
+              <button class="seg" data-adim="focus">聚焦度</button>
+              <button class="seg" data-adim="violations">破戒频次</button>
+              <button class="seg" data-adim="time">时段·板块</button>
+              <button class="seg" data-adim="style">买点·建仓</button>
+            </div>
+            <span class="pane-meta num" id="audit-friction-meta"></span>
+          </div>
+          <div class="pane-scroll" id="audit-dim-table"></div>
+        </section>
+
+        <!-- Right Pane: Per-Trade Audited Ledger + Open Position Reminders -->
+        <section class="pane audit-right-pane">
+          <div class="pane-head">
+            <div class="seg-track seg-compact" id="audit-trade-filter">
+              <button class="seg active" data-atf="all">全部</button>
+              <button class="seg" data-atf="violated">仅破戒</button>
+              <button class="seg" data-atf="severe">严重破戒</button>
+              <button class="seg" data-atf="compliant">完全合规</button>
+            </div>
+            <div class="ctrl-group">
+              <div class="seg-track seg-compact" id="audit-trade-sort">
+                <button class="seg active" data-ats="loss">按亏损</button>
+                <button class="seg" data-ats="date">按时间</button>
+                <button class="seg" data-ats="profit">按盈利</button>
+              </div>
+              <span class="pane-meta num" id="audit-trade-count"></span>
+            </div>
+          </div>
+          <div class="pane-scroll" id="audit-trades-table"></div>
+          <div class="audit-open-strip hidden" id="audit-open-strip"></div>
         </section>
       </div>
     </section>
@@ -311,6 +510,25 @@
         </div>
       </div>
       <pre id="modal-body" class="modal-pre"></pre>
+    </div>
+  </div>
+
+  <!-- Modal for Next-Day Focused Watchlist (5-8 Core Stocks, 1-Click Code Copy) -->
+  <div id="watchlist-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-sheet-wl">
+      <div class="modal-head">
+        <div class="head-title-wrap">
+          <span class="pane-title" id="wl-modal-title">明日重点盯盘清单</span>
+          <span class="pane-meta num" id="wl-modal-sub"></span>
+        </div>
+        <div class="head-actions">
+          <button id="btn-wl-copy-primary" class="ctrl-btn ctrl-btn-accent" title="仅复制可参与的主力盯盘与弹性/中军 6 位代码（不含风向锚）">复制主力代码</button>
+          <button id="btn-wl-copy-all" class="ctrl-btn" title="复制含风向锚在内的全部 6 位股票代码，可直接粘贴至同花顺/东方财富自选">复制全部代码</button>
+          <button id="btn-wl-close" class="ctrl-btn">关闭</button>
+        </div>
+      </div>
+      <div class="wl-gate-bar" id="wl-modal-gate"></div>
+      <div class="wl-modal-body" id="wl-modal-body"></div>
     </div>
   </div>
 

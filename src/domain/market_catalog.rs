@@ -45,6 +45,8 @@ pub struct CompactDailyBar {
     pub volume: i64,
     pub amount: f64,
     pub turnover: Option<f64>,
+    /// Circulating market capitalization in CNY (`floatcapital` from `stock_daily`), when observed.
+    pub float_cap_cny: Option<f64>,
 }
 
 impl CompactDailyBar {
@@ -838,15 +840,8 @@ fn extra_cls_aliases(board_name: &str) -> &'static [&'static str] {
         "CPO" => &["光模块", "共封装光学", "800G", "1.6T"],
         "液冷IDC" => &["液冷", "液冷服务器", "浸没式液冷"],
         "低空经济" => &["eVTOL", "飞行汽车", "低空"],
-        "AI模型" => &[
-            "大模型",
-            "DeepSeek",
-            "GPT",
-            "Claude",
-            "Gemini",
-            "通义千问",
-            "豆包",
-        ],
+        "AI模型" => &["大模型", "GPT", "Claude", "Gemini", "通义千问", "豆包"],
+        "DeepSeek概念" => &["深度求索", "DeepSeek-R1", "DeepSeek-V3"],
         "AI智能体" => &["Agent", "智能体", "AI Agent"],
         "可控核聚变" => &["核聚变", "人造太阳", "托卡马克"],
         "商业航天" => &["商业火箭", "星链", "千帆星座", "卫星互联网"],
@@ -1154,5 +1149,35 @@ mod tests {
         assert_eq!(hits.len(), 2);
         let no_sub = idx.match_text("ACPOWORD should not match XCPO1");
         assert!(no_sub.is_empty());
+    }
+
+    #[test]
+    fn deepseek_concept_matches_dedicated_board_without_stealing_from_ai_model() {
+        let idx = BoardKeywordIndex::build(
+            vec![
+                ConceptBoardDef {
+                    board_code: "cls81957".into(),
+                    board_name: "AI模型".into(),
+                    track: SectorTrack::ClsConcept,
+                    members: vec![],
+                    official_index_code: None,
+                },
+                ConceptBoardDef {
+                    board_code: "cls82571".into(),
+                    board_name: "DeepSeek概念".into(),
+                    track: SectorTrack::ClsConcept,
+                    members: vec![],
+                    official_index_code: None,
+                },
+            ],
+            None,
+        );
+        let hits = idx.match_text("DeepSeek概念震荡拉升 浙大网新等多股涨停");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(idx.boards[hits[0].0].board_code, "cls82571");
+
+        let hits2 = idx.match_text("公司与深度求索无任何业务往来");
+        assert_eq!(hits2.len(), 1);
+        assert_eq!(idx.boards[hits2[0].0].board_code, "cls82571");
     }
 }

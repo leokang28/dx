@@ -34,6 +34,7 @@ EXTRA_ALIASES = {
     "创新药": ["GLP-1", "ADC药物", "双抗", "出海BD"],
     "存储芯片": ["HBM", "DRAM", "NAND", "闪存", "存储模组"],
     "光刻机": ["EUV", "DUV", "光刻胶", "半导体设备"],
+    "海南": ["海南自贸港", "海南自贸", "海南封关", "离岛免税", "海南免签"],
 }
 
 
@@ -271,10 +272,35 @@ def sync_corpus(base_url: str, corpus: str, docs: list[tuple[str, dict]], worker
     ensure_vector_index_ready(base_url, corpus)
 
 
+def delete_board_members(base_url: str, board_code: str, keep_doc_ids: set[str] | None = None) -> int:
+    """Remove stale `cn_theme_members` documents for a removed or modified board via public search."""
+    url = f"{base_url}/v1/corpora/cn_theme_members/search"
+    deleted = 0
+    code, body = http_json(
+        "POST",
+        url,
+        {"query": board_code, "limit": 200, "filters": {"source": board_code}},
+    )
+    if code != 200:
+        return 0
+    hits = body.get("results") or body.get("hits") or []
+    for h in hits:
+        doc_id = h.get("document_id") or h.get("id")
+        if not doc_id or not doc_id.startswith(f"{board_code}__"):
+            continue
+        if keep_doc_ids is not None and doc_id in keep_doc_ids:
+            continue
+        if delete_document_if_present(base_url, "cn_theme_members", doc_id):
+            deleted += 1
+    return deleted
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kp-url", default="http://127.0.0.1:18090")
     ap.add_argument("--concepts-file", default=".local/cls_concepts.json")
+    ap.add_argument("--diff-file", default=".local/cls_concepts_diff.json")
+    ap.add_argument("--changed-only", action="store_true", help="Only sync newly added/changed/removed boards from diff file")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--only", choices=["all", "themes", "members"], default="all")
     args = ap.parse_args()
@@ -282,17 +308,57 @@ def main() -> None:
     with open(args.concepts_file, encoding="utf-8") as f:
         boards = json.load(f)["boards"]
 
+    target_boards = boards
+    removed_codes: list[str] = []
+    if args.changed_only:
+        try:
+            with open(args.diff_file, encoding="utf-8") as df:
+                diff = json.load(df)
+            changed_set = {b["board_code"] for b in (diff.get("added_boards") or [])} | set(
+                diff.get("changed_codes") or []
+            )
+            removed_codes = [b["board_code"] for b in (diff.get("removed_boards") or []) if b.get("board_code")]
+            if not changed_set and not removed_codes:
+                print("[kp-sync] --changed-only: no added/changed/removed concept boards, skipping KP sync.", flush=True)
+                return
+            target_boards = [b for b in boards if b.get("board_code") in changed_set]
+            print(
+                f"[kp-sync] --changed-only: syncing {len(target_boards)} added/changed boards "
+                f"and deleting {len(removed_codes)} removed boards in KP.",
+                flush=True,
+            )
+        except FileNotFoundError:
+            print(f"[kp-sync] diff file {args.diff_file} not found; falling back to full sync.", flush=True)
+
     base = args.kp_url.rstrip("/")
-    excluded = [b for b in boards if not is_fine_grained_board(b)]
+    excluded = [b for b in target_boards if not is_fine_grained_board(b)]
+    excluded_codes = [b["board_code"] for b in excluded] + removed_codes
     if args.only in ("all", "themes"):
         deleted = 0
-        for b in excluded:
-            if delete_document_if_present(base, "cn_themes", b["board_code"]):
+        for bcode in dict.fromkeys(excluded_codes):
+            if delete_document_if_present(base, "cn_themes", bcode):
                 deleted += 1
-        print(f"[kp-sync] deleted {deleted} oversized mega-bucket boards from cn_themes", flush=True)
-        sync_corpus(base, "cn_themes", build_theme_docs(boards), args.workers)
+        print(f"[kp-sync] deleted {deleted} excluded/removed boards from cn_themes", flush=True)
+        theme_docs = build_theme_docs(target_boards)
+        if theme_docs:
+            sync_corpus(base, "cn_themes", theme_docs, args.workers)
     if args.only in ("all", "members"):
-        sync_corpus(base, "cn_theme_members", build_member_docs(boards), args.workers)
+        member_docs = build_member_docs(target_boards)
+        keep_by_board: dict[str, set[str]] = {}
+        for doc_id, _ in member_docs:
+            bcode = doc_id.split("__", 1)[0]
+            keep_by_board.setdefault(bcode, set()).add(doc_id)
+        del_members = 0
+        for bcode in dict.fromkeys(excluded_codes):
+            del_members += delete_board_members(base, bcode, keep_doc_ids=None)
+        for b in target_boards:
+            if is_fine_grained_board(b):
+                bcode = b["board_code"]
+                del_members += delete_board_members(base, bcode, keep_doc_ids=keep_by_board.get(bcode, set()))
+        if del_members:
+            print(f"[kp-sync] deleted {del_members} stale docs from cn_theme_members", flush=True)
+        if member_docs:
+            sync_corpus(base, "cn_theme_members", member_docs, args.workers)
 
 
 if __name__ == "__main__":

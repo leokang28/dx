@@ -21,6 +21,11 @@ use crate::{
             NewsEnrichmentRecord, compute_enrichment_hash, should_run_semantic_enrichment,
             sigmoid_score,
         },
+        news_scoring::{
+            L2_EXTRACT_RUBRIC, L2_EXTRACT_TASK_ID, apply_historical_novelty_check,
+            classify_news_signal, l2_extract_output_schema, merge_l2_signal_profile,
+            should_run_l2_signal_extraction,
+        },
     },
 };
 use chrono::{DateTime, Duration, Utc};
@@ -47,6 +52,8 @@ pub struct EnrichmentRunStats {
     pub persisted: usize,
     pub semantic_enriched: usize,
     pub semantic_failures: usize,
+    pub l2_enriched: usize,
+    pub l2_failures: usize,
     pub theme_links_added: usize,
     pub stock_links_added: usize,
 }
@@ -131,13 +138,14 @@ impl PgStore {
 
     /// Load pre-computed async enrichment records in a strict PIT window `[from, to]`.
     /// Called by `daily_brief` at read time (0ms synchronous RAG overhead!).
+    /// Verifies both column `content_hash` and recomputed record hash on read.
     pub async fn load_news_enrichments_in_window(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<HashMap<String, NewsEnrichmentRecord>> {
         let rows = sqlx::query(
-            "SELECT enrichment_json
+            "SELECT content_hash, enrichment_json
              FROM news_enrichment
              WHERE published_at >= $1 AND published_at <= $2
              ORDER BY published_at, public_id",
@@ -149,9 +157,20 @@ impl PgStore {
 
         let mut out = HashMap::with_capacity(rows.len());
         for row in rows {
+            let stored_hash: String = row.try_get("content_hash")?;
             if let Ok(rec) =
                 serde_json::from_value::<NewsEnrichmentRecord>(row.try_get("enrichment_json")?)
             {
+                let recomputed = compute_enrichment_hash(&rec).ok();
+                if rec.content_hash != stored_hash
+                    || recomputed.as_deref() != Some(stored_hash.as_str())
+                {
+                    tracing::warn!(
+                        public_id = %rec.public_id,
+                        "skipping news_enrichment row with content_hash mismatch"
+                    );
+                    continue;
+                }
                 out.insert(rec.public_id.clone(), rec);
             }
         }
@@ -199,7 +218,9 @@ impl PgStore {
         semantic_lookback_hours: i64,
         mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
-        let catalog = self.load_enrichment_catalog().await?;
+        let mut catalog = self.load_enrichment_catalog().await?;
+        let mut catalog_loaded_at = std::time::Instant::now();
+        let catalog_refresh_interval = std::time::Duration::from_secs(600);
         let feed = NewsFeedClient::from_url(news_feed_url)?;
         let gateway = KnowledgeGateway::from_url(knowledge_url)?;
         let poll_dur = std::time::Duration::from_secs(poll_interval_secs.clamp(3, 120));
@@ -217,6 +238,20 @@ impl PgStore {
             if *stop.borrow() {
                 tracing::info!("news-enrichment-daemon stopping gracefully");
                 return Ok(());
+            }
+            if catalog_loaded_at.elapsed() >= catalog_refresh_interval {
+                match self.load_enrichment_catalog().await {
+                    Ok(fresh) => {
+                        let boards = fresh.board_names.len();
+                        catalog = fresh;
+                        catalog_loaded_at = std::time::Instant::now();
+                        tracing::debug!(boards, "reloaded cls_concept_board enrichment catalog");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "failed to reload concept catalog; keeping previous snapshot");
+                        catalog_loaded_at = std::time::Instant::now();
+                    }
+                }
             }
             match self
                 .drain_cdc_batches(
@@ -240,6 +275,8 @@ impl PgStore {
                             persisted = stats.persisted,
                             semantic_enriched = stats.semantic_enriched,
                             semantic_failures = stats.semantic_failures,
+                            l2_enriched = stats.l2_enriched,
+                            l2_failures = stats.l2_failures,
                             theme_links = stats.theme_links_added,
                             stock_links = stats.stock_links_added,
                             "news enrichment CDC cycle completed"
@@ -294,28 +331,50 @@ impl PgStore {
             }
 
             let mut batch_last_seq = cursor;
+            let mut blocked_by_semantic_error = false;
             for item in batch.items {
                 if stop.is_some_and(|s| *s.borrow()) {
                     break;
                 }
-                batch_last_seq = item.seq;
                 stats.processed += 1;
 
                 if item.op != "upsert" {
+                    batch_last_seq = item.seq;
                     continue;
                 }
                 let Some(art) = item.article else {
+                    batch_last_seq = item.seq;
                     continue;
                 };
                 let allow_semantic = stats.semantic_enriched < max_semantic_calls;
-                let (rec, used_semantic, semantic_failed) = self
+                let Some((rec, used_semantic, semantic_failed, used_l2, l2_failed)) = self
                     .enrich_single_article(catalog, gateway, &art, semantic_cutoff, allow_semantic)
-                    .await;
+                    .await
+                else {
+                    // Unparseable timestamp: skip without fabricating Utc::now().
+                    batch_last_seq = item.seq;
+                    continue;
+                };
                 if used_semantic {
                     stats.semantic_enriched += 1;
                 }
                 if semantic_failed {
                     stats.semantic_failures += 1;
+                    // Do NOT advance CDC cursor past a failed semantic enrichment item so it
+                    // retries cleanly once knowledge-platform recovers.
+                    tracing::warn!(
+                        seq = item.seq,
+                        public_id = %art.public_id,
+                        "halting CDC cursor advancement due to knowledge-platform semantic failure"
+                    );
+                    blocked_by_semantic_error = true;
+                    break;
+                }
+                if used_l2 {
+                    stats.l2_enriched += 1;
+                }
+                if l2_failed {
+                    stats.l2_failures += 1;
                 }
                 if !rec.theme_links.is_empty() || !rec.stock_links.is_empty() {
                     stats.theme_links_added += rec.theme_links.len();
@@ -323,6 +382,7 @@ impl PgStore {
                     self.persist_enrichment_record(&rec).await?;
                     stats.persisted += 1;
                 }
+                batch_last_seq = item.seq;
             }
 
             if batch_last_seq > cursor {
@@ -330,7 +390,7 @@ impl PgStore {
                 cursor = batch_last_seq;
                 stats.end_seq = cursor;
             }
-            if !batch.has_more {
+            if blocked_by_semantic_error || !batch.has_more {
                 break;
             }
         }
@@ -344,11 +404,15 @@ impl PgStore {
         art: &CdcNewsArticle,
         semantic_cutoff: DateTime<Utc>,
         allow_semantic: bool,
-    ) -> (NewsEnrichmentRecord, bool, bool) {
-        let published_at = art
-            .published_at
-            .parse::<DateTime<Utc>>()
-            .unwrap_or_else(|_| Utc::now());
+    ) -> Option<(NewsEnrichmentRecord, bool, bool, bool, bool)> {
+        let Ok(published_at) = art.published_at.parse::<DateTime<Utc>>() else {
+            tracing::warn!(
+                public_id = %art.public_id,
+                raw_published_at = %art.published_at,
+                "skipping CDC article with unparseable published_at (refusing to fabricate Utc::now())"
+            );
+            return None;
+        };
         let is_ab = art.level.eq_ignore_ascii_case("A") || art.level.eq_ignore_ascii_case("B");
         let scan_text = if is_ab {
             format!(
@@ -451,14 +515,30 @@ impl PgStore {
                 }
             }
 
-            // Stage 2b: For top <= 2 matched concepts, find most business-relevant core stocks via `cn_theme_members`!
+            // Stage 2b: For top <= 2 matched concepts, find most business-relevant core stocks in parallel!
             if !semantic_failed && !theme_links.is_empty() {
                 let mut seen_sec = HashSet::new();
-                for tl in theme_links.iter().take(2) {
-                    match gateway
-                        .search_theme_members(&tl.board_code, &query, 3)
-                        .await
-                    {
+                let top_codes: Vec<String> = theme_links
+                    .iter()
+                    .take(2)
+                    .map(|tl| tl.board_code.clone())
+                    .collect();
+                let member_results = match top_codes.as_slice() {
+                    [b0] => vec![(
+                        b0.as_str(),
+                        gateway.search_theme_members(b0, &query, 3).await,
+                    )],
+                    [b0, b1] => {
+                        let (r0, r1) = tokio::join!(
+                            gateway.search_theme_members(b0, &query, 3),
+                            gateway.search_theme_members(b1, &query, 3),
+                        );
+                        vec![(b0.as_str(), r0), (b1.as_str(), r1)]
+                    }
+                    _ => Vec::new(),
+                };
+                for (b_code, res) in member_results {
+                    match res {
                         Ok(mhits) => {
                             for mh in mhits {
                                 let Some(logit) = mh.rerank_score else {
@@ -490,11 +570,110 @@ impl PgStore {
                         Err(e) => {
                             tracing::debug!(
                                 public_id = %art.public_id,
-                                board_code = %tl.board_code,
+                                board_code = %b_code,
                                 error = %e,
                                 "cn_theme_members search skipped"
                             );
                         }
+                    }
+                }
+            }
+        }
+
+        let mut signal = classify_news_signal(&art.title, &art.content, &art.level, &art.source);
+        let mut used_l2 = false;
+        let mut l2_failed = false;
+
+        // Stage 2c: PIT-safe 30-day novelty check + gated L2 structured extraction via
+        // `knowledge-platform` `POST /v2/extract` (gracefully degrades to L1 on any error).
+        let l2_enabled = std::env::var("DX_L2_EXTRACT_ENABLED")
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true);
+        let run_l2 = allow_semantic
+            && !semantic_failed
+            && published_at >= semantic_cutoff
+            && (!theme_links.is_empty() || !stock_links.is_empty())
+            && should_run_l2_signal_extraction(
+                &signal,
+                &art.level,
+                published_at,
+                &art.title,
+                art.content.chars().count(),
+            );
+        if run_l2 {
+            let query_short: String = art.title.trim().chars().take(68).collect();
+            let pit_before = published_at - Duration::seconds(1);
+            let similar_hits = gateway
+                .search_similar_news(&query_short, pit_before, 3, Some(&art.public_id))
+                .await
+                .unwrap_or_default();
+            apply_historical_novelty_check(&mut signal, &similar_hits, published_at, &art.level);
+
+            if l2_enabled {
+                let context_lines: Vec<String> = similar_hits
+                    .iter()
+                    .take(3)
+                    .map(|h| {
+                        let date_tag = h
+                            .published_at
+                            .map(|dt| {
+                                dt.with_timezone(&chrono_tz::Asia::Shanghai)
+                                    .format("%Y-%m-%d")
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| "历史".into());
+                        format!(
+                            "[{date_tag}] {}",
+                            h.title.chars().take(120).collect::<String>()
+                        )
+                    })
+                    .collect();
+                let extract_text = format!(
+                    "标题：{}\n等级：{}\n来源：{}\n正文：{}",
+                    art.title.trim().chars().take(180).collect::<String>(),
+                    art.level.trim(),
+                    art.source.trim(),
+                    art.content.trim().chars().take(600).collect::<String>(),
+                );
+                let schema = l2_extract_output_schema();
+                match gateway
+                    .extract_structured(
+                        L2_EXTRACT_TASK_ID,
+                        &extract_text,
+                        &context_lines,
+                        L2_EXTRACT_RUBRIC,
+                        &schema,
+                        256,
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        if let Some(merged) =
+                            merge_l2_signal_profile(&signal, &res.data, &art.level, &res.model)
+                        {
+                            signal = merged;
+                            used_l2 = true;
+                        } else {
+                            l2_failed = true;
+                            tracing::warn!(
+                                public_id = %art.public_id,
+                                "L2 extract payload failed domain merge; retaining L1 signal"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        l2_failed = true;
+                        tracing::debug!(
+                            public_id = %art.public_id,
+                            error = %e,
+                            "L2 extract unavailable; gracefully retaining L1 signal"
+                        );
                     }
                 }
             }
@@ -514,10 +693,11 @@ impl PgStore {
             semantic_provider,
             theme_links,
             stock_links,
+            signal: Some(signal),
             enriched_at,
             content_hash: String::new(),
         };
         rec.content_hash = compute_enrichment_hash(&rec).unwrap_or_default();
-        (rec, used_semantic, semantic_failed)
+        Some((rec, used_semantic, semantic_failed, used_l2, l2_failed))
     }
 }

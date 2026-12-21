@@ -1,10 +1,12 @@
 # A股市场资金共识与题材生命周期识别系统
 
-> 完整设计方案 · v2.0 · 2026-12-07（盘后分析范围 + v2 精简架构重构生效）  
-> 文档性质：研究设计 + 产品需求 + 技术架构 + 验证规范  
-> 状态：v2 精简重构已启动（v1 基线锁定于 `v1-pre-refactor-baseline`，旧生产 M2 / schema 22 保持不动）。v2 采用 40 表清晰关系模型、写时哈希/读时直读信任边界、`Decimal`（账务）+ `f64`（统计）分层数值、先交付 M5 盘后工作台再交付轻量 M4 与简化 M4-D，详见 [v2 架构与数据库蓝图](docs/v2-architecture.md)。真实来源与研究资格限制仍单独保留；所有研究阈值、权重、概率均不代表已证实的交易规律。  
-> 技术栈：Rust + PostgreSQL + Docker；首期不引入 Redis。  
-> 实施入口：[实施计划](docs/implementation-plan.md)、[数据源接入契约](docs/data-source-contract.md)、[M0 任务清单](openspec/changes/build-point-in-time-foundation/tasks.md)。
+> **历史第一性研究设计原稿（2026-11 ~ 2026-12-07）**  
+> **现行系统状态说明（2026-12-21 更新）**：本文档保留项目早期第一性研究设计思想与 M0–M5 理论蓝图（其中“不把概念标签当唯一真相、严格时点安全、保留失败与未知样本、不把未校准分数包装为确定规律”等底层原则在现行系统中完整沿用）。工程落地已于 2026-12-08 起从早期 40 表 M0–M5 方案进一步收敛为 **4 表精简盘后短线复盘终端（`schema_version = 3.0.0`）**，并在严格盘后边界内引入了有界 `stock_minute` 收盘后微结构分析。  
+> **现行架构、API、CLI 与交易执行逻辑请以以下文档为准**：
+> * 项目总览与使用指南：[README.md](README.md)
+> * 工程边界与质量门禁：[AGENTS.md](AGENTS.md)
+> * 现行 4 表架构与执行逻辑：[docs/v2-architecture.md](docs/v2-architecture.md)
+> * 个人交易宪章与交割纪律体检：[docs/trading-charter-v1.md](docs/trading-charter-v1.md)
 
 ## 0. 执行摘要
 

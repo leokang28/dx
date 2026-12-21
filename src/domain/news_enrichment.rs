@@ -4,7 +4,11 @@
 //! Strictly separates deterministic rule links from semantic RAG retrieval links with explicit
 //! provenance (`match_method`, `relevance_score`, `semantic_provider`, `content_hash`) and
 //! point-in-time `published_at`. Zero HTTP or external wire schemas live in this module.
-use super::{error::Result, policy::content_hash};
+use super::{
+    error::Result,
+    news_scoring::{NewsSignalProfile, is_digest_or_recap_title},
+    policy::content_hash,
+};
 use chrono::{DateTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +64,8 @@ pub struct NewsEnrichmentRecord {
     pub semantic_provider: Option<String>,
     pub theme_links: Vec<EnrichedThemeLink>,
     pub stock_links: Vec<EnrichedStockLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<NewsSignalProfile>,
     pub enriched_at: DateTime<Utc>,
     pub content_hash: String,
 }
@@ -105,25 +111,7 @@ pub fn compute_enrichment_hash(rec: &NewsEnrichmentRecord) -> Result<String> {
 
 /// Detect generic omnibus recaps/digests that should not trigger expensive semantic linking.
 pub fn is_recap_or_digest_title(title: &str) -> bool {
-    const RECAP_PATTERNS: &[&str] = &[
-        "涨停分析",
-        "涨停复盘",
-        "连板股分析",
-        "竞价看龙头",
-        "收评",
-        "午评",
-        "龙虎榜",
-        "新闻精选",
-        "早报",
-        "晚报",
-        "盘前必读",
-        "投资日历",
-        "收盘播报",
-        "早盘必读",
-        "财联社早知道",
-        "舆情热点",
-    ];
-    RECAP_PATTERNS.iter().any(|p| title.contains(p))
+    is_digest_or_recap_title(title)
 }
 
 /// Decide whether an incoming CDC news article warrants semantic RAG enrichment via
@@ -258,6 +246,7 @@ mod tests {
                 matched_evidence: "rerank=1.52".into(),
             }],
             stock_links: Vec::new(),
+            signal: None,
             enriched_at: now,
             content_hash: String::new(),
         };
