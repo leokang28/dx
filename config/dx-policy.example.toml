@@ -1,0 +1,75 @@
+# DX Declarative Strategy Policy Template (RFC-0006)
+# Pure business rules — contains ZERO secrets and is safe to version-control.
+policy_version = "dx-policy-v1"
+charter_start_date = "2026-12-22"
+
+[macro_lights]
+volume_expand_ratio = 1.15
+volume_shrink_ratio = 0.85
+emotion_low_pct = 0.30
+emotion_high_pct = 0.70
+mainline_min_limit_up = 5
+mainline_min_board_ret = 0.025
+mainline_min_mkt_share = 0.010
+
+[heat_weights]
+weighted_excess = 0.25
+volume_liquidity = 0.25
+leader_echelon = 0.25
+close_resilience = 0.15
+news_catalyst = 0.10
+capacity_floor_share = 0.020
+capacity_min_damper = 0.76
+
+[watchlist]
+max_families = 2
+max_total_stocks = 6
+min_board_mkt_share = 0.020
+early_seal_cutoff = "10:00"
+late_raid_cutoff = "14:15"
+max_open_board_count = 2
+min_primary_amount_yi = 2.0
+
+[charter_audit]
+buy_window_start = "09:30"
+buy_window_end = "10:00"
+forbid_window_start = "10:30"
+forbid_window_end = "14:30"
+min_order_amount_cny = 5000.0
+quick_switch_secs = 300
+cooldown_secs = 3600
+max_loss_hold_days = 2
+hard_stop_loss_pct = 0.10
+
+[[charter_audit.stages]]
+stage = 1
+name = "Stage 1 · 验证期"
+attack_cap_pct = 30
+thermo_cap_pct = 10
+defense_cap_pct = 0
+min_closed_trades = 30
+min_compliant_pf = 1.30
+max_severe_rate = 0.05
+max_drawdown_pct = 0.10
+
+[[charter_audit.stages]]
+stage = 2
+name = "Stage 2 · 扩仓期"
+attack_cap_pct = 60
+thermo_cap_pct = 10
+defense_cap_pct = 0
+min_closed_trades = 30
+min_compliant_pf = 1.40
+max_severe_rate = 0.03
+max_drawdown_pct = 0.08
+
+[[charter_audit.stages]]
+stage = 3
+name = "Stage 3 · 成熟进攻期"
+attack_cap_pct = 100
+thermo_cap_pct = 20
+defense_cap_pct = 0
+min_closed_trades = 30
+min_compliant_pf = 1.40
+max_severe_rate = 0.02
+max_drawdown_pct = 0.10

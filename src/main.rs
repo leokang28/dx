@@ -123,6 +123,13 @@ enum Command {
         #[arg(long, default_value_t = true)]
         synthetic: bool,
     },
+    /// 离线静态校验业务策略配置 (dx-policy.toml) 与部署拓扑配置 (dx-deploy.toml)。
+    PolicyCheck {
+        #[arg(long)]
+        policy_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        deploy_file: Option<std::path::PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -145,12 +152,35 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Command::PolicyCheck {
+        policy_file,
+        deploy_file,
+    } = args.command
+    {
+        let policy = dx::domain::policy_config::LoadedPolicy::load(policy_file.as_deref())?;
+        let deploy =
+            dx::infrastructure::deploy_config::DxDeployConfig::load(deploy_file.as_deref())?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "ok",
+                "policy_source": policy.source,
+                "policy_version": policy.policy_version,
+                "policy_hash": policy.policy_hash,
+                "deploy_profile": deploy.deploy_profile.as_str(),
+                "capabilities_configured": deploy.capabilities.len(),
+                "open_api_local_only": deploy.open_api.local_only,
+                "notification_channels": deploy.notifications.len(),
+            }))?
+        );
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
     let pool = database::connect(&database_url).await?;
     match args.command {
-        Command::AuditPit { .. } => unreachable!(),
+        Command::AuditPit { .. } | Command::PolicyCheck { .. } => unreachable!(),
         Command::Migrate => database::MIGRATOR.run(&pool).await?,
         Command::Serve { bind } => {
             let listener = tokio::net::TcpListener::bind(bind).await?;

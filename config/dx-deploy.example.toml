@@ -1,0 +1,45 @@
+# DX Deployment Topology & Capability Binding Template (RFC-0006 & RFC-0007)
+# References secrets ONLY via *_env variable names — never commit plaintext credentials.
+deploy_profile = "L2" # "L0" | "L1" | "L2" | "custom"
+
+[open_api]
+local_only = true
+rate_limit_per_min = 120
+# tokens_file = ".local/api_tokens.json"
+
+[capabilities.market_daily]
+mode = "external"
+provider = "sql_view"
+timeout_secs = 15
+
+[capabilities.post_close_minute]
+mode = "external"
+provider = "sql_view"
+timeout_secs = 20
+
+[capabilities.concept_catalog]
+mode = "managed"
+provider = "local_catalog"
+stale_after_hours = 96
+
+[capabilities.news_feed_window]
+mode = "managed"
+provider = "news_feed_v1"
+url = "http://127.0.0.1:18040"
+fallback_news_db = true
+timeout_secs = 15
+
+[capabilities.rag_similar_news]
+mode = "managed"
+provider = "knowledge_platform_v2"
+url = "http://127.0.0.1:18090"
+timeout_secs = 20
+
+# Example external notification channel (disabled by default):
+# [[notifications]]
+# kind = "feishu"
+# name = "post-close-room"
+# enabled = true
+# url_env = "DX_NOTIFY_FEISHU_WEBHOOK"
+# secret_env = "DX_NOTIFY_FEISHU_SECRET"
+# cooldown_secs = 1800
