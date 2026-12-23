@@ -59,6 +59,14 @@ pub(crate) struct LegacyRotationExtras {
     pub boards: HashMap<String, LegacyRotationBoardExtra>,
 }
 
+/// Immutable per-row scorecard summary + derived macro regime cached by `daily_brief.id`
+/// so window/regime switches and incremental daily updates skip PG TOAST decompression.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedScorecardDay {
+    pub summary: ScorecardDaySummary,
+    pub regime: &'static str,
+}
+
 /// Cached thematic CLS concept board + pre-indexed member lookup for <1ms stock search & X-Ray.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedClsBoard {
@@ -114,7 +122,7 @@ pub struct PgStore {
     pub(crate) similar_news_cache: Arc<LruCache<SimilarNewsCacheKey, CachedHttpBody>>,
     pub(crate) audit_brief_ctx_cache: Arc<LruCache<String, BriefDayContext>>,
     pub(crate) legacy_rot_meta_cache: Arc<LruCache<Uuid, LegacyRotationExtras>>,
-    pub(crate) legacy_scorecard_day_cache: Arc<LruCache<Uuid, ScorecardDaySummary>>,
+    pub(crate) scorecard_day_cache: Arc<LruCache<Uuid, CachedScorecardDay>>,
     pub(crate) scorecard_bars_cache: Arc<LruCache<ScorecardBarsCacheKey, Arc<ScorecardBarsMap>>>,
     pub(crate) cls_board_catalog_cache: Arc<RwLock<Option<Arc<CachedClsCatalog>>>>,
     pub(crate) upstream_stock_info_cache: Arc<RwLock<Option<Arc<CachedUpstreamStocks>>>>,
@@ -170,8 +178,8 @@ impl PgStore {
             xray_body_cache: Arc::new(LruCache::new(64)),
             similar_news_cache: Arc::new(LruCache::new(64)),
             audit_brief_ctx_cache: Arc::new(LruCache::new(128)),
-            legacy_rot_meta_cache: Arc::new(LruCache::new(2000)),
-            legacy_scorecard_day_cache: Arc::new(LruCache::new(2000)),
+            legacy_rot_meta_cache: Arc::new(LruCache::new(3000)),
+            scorecard_day_cache: Arc::new(LruCache::new(3000)),
             scorecard_bars_cache: Arc::new(LruCache::new(8)),
             cls_board_catalog_cache: Arc::new(RwLock::new(None)),
             upstream_stock_info_cache: Arc::new(RwLock::new(None)),

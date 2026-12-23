@@ -152,13 +152,16 @@ pub fn spawn_startup_warmup(store: PgStore) {
             rot60_warmed = rot60_res.is_ok(),
             "startup cache warmup completed"
         );
-        // Phase 3: asynchronously pre-warm default Tab 5 scorecard (1000d) + immutable legacy day
-        // cache & bar map so first visit and regime switches hit RAM in ~2-15ms.
+        // Phase 3: asynchronously pre-warm default Tab 5 full-history scorecard (2020-02+ / up to
+        // 2500d) + immutable per-day summary cache & superset bar map so first visit, sub-window
+        // changes, and regime switches hit RAM in milliseconds without touching PG TOAST or RDS.
         let sc_started = Instant::now();
-        let sc_res = store.get_signal_scorecard_cached_body(1000).await;
+        let sc_days = crate::infrastructure::daily_brief::DEFAULT_FULL_SCORECARD_DAYS;
+        let sc_res = store.get_signal_scorecard_cached_body(sc_days).await;
         tracing::info!(
             elapsed_ms = sc_started.elapsed().as_millis() as u64,
-            scorecard1000_warmed = sc_res.is_ok(),
+            window_days = sc_days,
+            scorecard_full_warmed = sc_res.is_ok(),
             "startup scorecard warmup completed"
         );
     });

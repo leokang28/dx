@@ -37,7 +37,7 @@ async function loadDailyTab(forceDate, opts = {}) {
     if (needList) {
       // Boot / manual refresh: fetch date catalog and target brief IN PARALLEL (eliminates 1 full RTT).
       const [listRes, latestRes] = await Promise.all([
-        apiJson("/api/v2/daily-brief/list?limit=1100", { signal: ctrl.signal }),
+        apiJson("/api/v2/daily-brief/list?limit=2500", { signal: ctrl.signal }),
         apiJson(latestUrl, { signal: ctrl.signal }).catch((e) => {
           if (e && e.name === "AbortError") throw e;
           return null;

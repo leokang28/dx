@@ -8,7 +8,8 @@ async function loadScorecardTab() {
   const ctrl = new AbortController();
   scorecardAbortCtrl = ctrl;
   state.scorecardLoaded = true;
-  $("#sc-rule-table").innerHTML = `<div class="empty-hint">正在严格时点回放近 ${state.scorecardDays} 日信号兑现...</div>`;
+  const winLabel = state.scorecardDays >= 2000 ? "全量历史（2020至今）" : `近 ${state.scorecardDays} 日`;
+  $("#sc-rule-table").innerHTML = `<div class="empty-hint">正在严格时点回放${winLabel}信号兑现...</div>`;
   $("#sc-cases-table").innerHTML = `<div class="empty-hint">加载实盘证据样本...</div>`;
   try {
     const regQ = state.scorecardRegime && state.scorecardRegime !== "all"

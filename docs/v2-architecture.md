@@ -55,8 +55,8 @@ DX 采用六角防腐架构，将全部外部依赖收敛至 **11 项原子能�
    * **零 TOAST 读路径与多层缓存（`src/infrastructure/cache.rs`）**：
      - 响应级有界真 LRU 缓存（预编码 `plain + gzip` 字节 + 按 key 单飞去重 `singleflight`，绝不缓存降级值）；
      - 区间感知版本探针 `max_ingested_through(end_date)`，避免非当日写入击穿历史区间缓存；
-     - 针对 `sentiment_summary` 缺失的历史旧行，按不可变 `daily_brief.id` 缓存一次性派生标量（`legacy_scorecard_day_cache`），并在 `regime` 切片切换间共享上游行情窗口缓存（`scorecard_bars_cache`）；
-     - 服务启动后异步执行 3 阶段预热（Phase 1：股票目录与列表；Phase 2：最新复盘、25 日轮动与默认记分卡；Phase 3：1000 日全量记分卡），将全量冷读从 30s+ 压至毫秒级热命中与亚秒级 regime 切换。
+     - 按不可变 `daily_brief.id` 缓存每交易日的记分卡摘要与环境分类（`scorecard_day_cache`，容量 `3000`），配合零磁盘溢出的纯标量 Stage 1 查询，并在窗口与 `regime` 切换间复用全量行情超集缓存（`scorecard_bars_cache`）；
+     - 服务启动后异步执行 3 阶段预热（Phase 1：股票目录与列表；Phase 2：最新复盘、25 日轮动与默认记分卡；Phase 3：全量历史记分卡，最大 `2500` 日，覆盖 2020-02 至今），消除首次访问冷毛刺并实现跨窗口/跨体制毫秒级响应。
 
 ---
 

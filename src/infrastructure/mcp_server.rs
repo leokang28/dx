@@ -163,7 +163,7 @@ pub fn mcp_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "days": { "type": "integer", "minimum": 10, "maximum": 500, "default": 60 },
+                    "days": { "type": "integer", "minimum": 10, "maximum": 2500, "default": 60 },
                     "regime": { "type": "string", "enum": ["all", "attack", "thermometer", "defense"], "default": "all" }
                 }
             }
@@ -361,7 +361,7 @@ impl McpBridge {
                     .get("days")
                     .and_then(Value::as_u64)
                     .unwrap_or(60)
-                    .clamp(10, 500);
+                    .clamp(10, 2500);
                 let mut path = format!("/api/v2/daily-brief/scorecard?days={days}");
                 if let Some(reg) = args
                     .get("regime")

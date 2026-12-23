@@ -48,7 +48,7 @@ DX 通过双边界架构与外部依赖解耦，支持按需启用 **11 项原�
 2. **情绪·异动**：6 阶段短线情绪周期与 2 日确认提示、15 日情绪走势、连板动态题材/申万阵营、10 日/30 日严重异动偏离与明日安全空间雷达、炸板与大面参照。
 3. **主线轮动**：多日主线热度矩阵、天数加权一日游与电风扇识别、全市场成交/封板/炸板/跌停时间轴。
 4. **个股透视**：支持滚轮缩放、拖拽平移与十字准星悬停的交互式 60 日 K 线、所属细粒度概念与关联逻辑、近期权威催化时间轴、历史上榜主线记录。
-5. **信号后验**：滚动严格 PIT 样本外记分卡（支持近一月 / 一季 / 全年 / 两年 / 四年牛熊窗口 + 3 灯环境切片 + 风格退化守卫灯），完整保留失败样本。
+5. **信号后验**：滚动严格 PIT 样本外记分卡（支持近一月 / 一季 / 一年 / 两年 / 四年 / 2020 至今全量牛熊窗口 + 3 灯环境切片 + 风格退化守卫灯），完整保留失败样本。
 6. **交割体检**：纯内存无状态交割单审计（支持 GB18030/GBK/UTF-8 `.xls`/`.tsv`/`.csv`，绝不落盘入库），对齐只读行情还原买点与交易日持仓，输出 Stage 1/2/3 晋级闸门、实盘 vs 合规双线净值对照，并支持经非对称确认令牌（HITL）按需触发 AI 纪律复盘教练。
 
 ---
@@ -65,7 +65,7 @@ DX 通过双边界架构与外部依赖解耦，支持按需启用 **11 项原�
   * `GET /api/v2/daily-brief/compact[?date=YYYY-MM-DD]`（面向外部程序/LLM 的精简稳定摘要 DTO）
   * `GET /api/v2/daily-brief/markdown[?date=YYYY-MM-DD]`
   * `GET /api/v2/daily-brief/rotation?days=25[&end_date=YYYY-MM-DD]`
-  * `GET /api/v2/daily-brief/scorecard?days=25[&regime=all|attack|thermometer|defense]`（最大 `1000`）
+  * `GET /api/v2/daily-brief/scorecard?days=25[&regime=all|attack|thermometer|defense]`（最大 `2500`）
 * **个股与催化检索**：
   * `GET /api/v2/stocks/search?q=<关键词或代码>&limit=15`
   * `GET /api/v2/stocks/{symbol}/xray?days=60`
