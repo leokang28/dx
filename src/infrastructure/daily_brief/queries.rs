@@ -710,25 +710,24 @@ impl PgStore {
         if let Some(hit) = self.scorecard_body_cache.get(&cache_key) {
             return Ok(hit);
         }
-        let resp = self.get_signal_scorecard_with_regime(cap, regime).await?;
-        let should_cache = !self.has_market_source_configured()
-            || resp.evaluated_sessions < 2
-            || resp.price_outcomes_available;
+        let (resp, cacheable) = self
+            .get_signal_scorecard_with_regime_inner(cap, regime)
+            .await?;
         let body = tokio::task::spawn_blocking(move || {
             let plain = Bytes::from(serde_json::to_vec(&resp).unwrap_or_default());
             CachedHttpBody::from_bytes(plain)
         })
         .await
         .map_err(|_| DomainError::new("internal", "scorecard", "scorecard encode task failed"))?;
-        if should_cache {
+        if cacheable {
             self.scorecard_body_cache.insert(cache_key, body.clone());
         }
         Ok(body)
     }
 
     /// P1-5: Rolling strictly-PIT out-of-sample post-hoc scorecard across recent trading-day briefs.
-    /// Reads compact inline `sentiment_summary->'scorecard'` (~5 KB/day, zero TOAST decompression),
-    /// fetches exact `(date, code)` outcomes via the shared read-only RDS pool, offloads 973-day
+    /// Reads compact inline `sentiment_summary->'scorecard'` via immutable `id` cache,
+    /// fetches exact `(date, code)` outcomes via bounded-concurrency read-only RDS pool, offloads
     /// aggregation to `spawn_blocking`, and caches by `(days, regime, max_ingested_at)`.
     pub async fn get_signal_scorecard(&self, days: usize) -> Result<SignalScorecardResponse> {
         self.get_signal_scorecard_with_regime(days, ScorecardRegimeFilter::All)
@@ -740,6 +739,16 @@ impl PgStore {
         days: usize,
         regime: ScorecardRegimeFilter,
     ) -> Result<SignalScorecardResponse> {
+        self.get_signal_scorecard_with_regime_inner(days, regime)
+            .await
+            .map(|(resp, _)| resp)
+    }
+
+    async fn get_signal_scorecard_with_regime_inner(
+        &self,
+        days: usize,
+        regime: ScorecardRegimeFilter,
+    ) -> Result<(SignalScorecardResponse, bool)> {
         let cap = days.clamp(5, MAX_SCORECARD_WINDOW_DAYS);
         let latest_ingested: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT max(ingested_at) FROM daily_brief WHERE is_trading_day = true",
@@ -749,12 +758,12 @@ impl PgStore {
         let reg_str = regime.as_str().to_string();
         let cache_key = (cap, reg_str.clone(), latest_ingested);
         if let Some(hit) = self.scorecard_cache.get(&cache_key) {
-            return Ok(hit);
+            return Ok((hit, true));
         }
         let flight_key = format!("sc:{cap}:{reg_str}:{latest_ingested:?}");
         let _flight = self.singleflight.lock(&flight_key).await;
         if let Some(hit) = self.scorecard_cache.get(&cache_key) {
-            return Ok(hit);
+            return Ok((hit, true));
         }
 
         // Stage 1: Pure scalar scan (id, market_session_date, content_hash) — ZERO JSONB/TOAST
@@ -1044,14 +1053,20 @@ impl PgStore {
                     let bar_keys = collect_scorecard_bar_keys(&days_asc);
                     if !bar_keys.is_empty() {
                         let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
+                        // Bound SQL batch concurrency to 4 (< pool max_connections = 8) so
+                        // multi-year windows (1,674+ days / ~14 batches) never starve the pool
+                        // or trigger `acquire_timeout` while leaving half the pool free for live API.
+                        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
                         let mut join_set = tokio::task::JoinSet::new();
-                        for chunk in bar_keys.chunks(65_000) {
+                        for chunk in bar_keys.chunks(50_000) {
                             let pool_c = mkt_pool.clone();
+                            let sem_c = sem.clone();
                             let d_min = chunk.first().expect("nonempty").0;
                             let d_max = chunk.last().expect("nonempty").0;
                             let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
                             let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
                             join_set.spawn(async move {
+                                let _permit = sem_c.acquire_owned().await;
                                 sqlx::query(batch_sql)
                                     .bind(dates)
                                     .bind(codes)
@@ -1147,7 +1162,7 @@ impl PgStore {
         if should_cache {
             self.scorecard_cache.insert(cache_key, resp.clone());
         }
-        Ok(resp)
+        Ok((resp, should_cache))
     }
 
     /// Cached & pre-compressed Markdown payload for `/api/v2/daily-brief/markdown` (<1ms warm).
