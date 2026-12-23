@@ -9,5 +9,6 @@ pub mod market_catalog;
 pub mod microstructure;
 pub mod news_enrichment;
 pub mod news_scoring;
+pub mod pit_audit;
 pub mod policy;
 pub mod scorecard;

@@ -114,6 +114,15 @@ enum Command {
         #[arg(long, default_value_t = 48)]
         semantic_lookback_hours: i64,
     },
+    /// 运行时 PIT 因果自审计（通过未来截断 + 未来扰动 + 重复性对照验证盘后复盘零未来函数泄漏）。
+    AuditPit {
+        /// 截断点数量（默认 3）。
+        #[arg(long, default_value_t = 3)]
+        cutoffs: usize,
+        /// 使用内置自包含多日基准集执行离线审计（默认 true，无需外部数据库）。
+        #[arg(long, default_value_t = true)]
+        synthetic: bool,
+    },
 }
 
 #[tokio::main]
@@ -127,11 +136,21 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    if let Command::AuditPit { cutoffs, synthetic } = args.command {
+        let _ = synthetic;
+        let report = dx::domain::pit_audit::run_synthetic_pit_audit(cutoffs)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report.verdict != dx::domain::pit_audit::PitAuditVerdict::Clean {
+            anyhow::bail!("{}", report.summary);
+        }
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
     let pool = database::connect(&database_url).await?;
     match args.command {
+        Command::AuditPit { .. } => unreachable!(),
         Command::Migrate => database::MIGRATOR.run(&pool).await?,
         Command::Serve { bind } => {
             let listener = tokio::net::TcpListener::bind(bind).await?;
