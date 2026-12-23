@@ -474,6 +474,7 @@ impl PgStore {
             load_day_microstructures(
                 &mkt_pool,
                 mkt_profile,
+                self.market_read_http_client(),
                 market_session_date,
                 prev_session,
                 &securities,
@@ -827,6 +828,7 @@ impl PgStore {
                     let ms = load_day_microstructures(
                         &mkt_pool,
                         mkt_profile,
+                        self.market_read_http_client(),
                         target_day,
                         prev_day,
                         &securities,

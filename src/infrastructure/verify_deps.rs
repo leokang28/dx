@@ -8,8 +8,8 @@ use crate::{
     infrastructure::{
         deploy_config::{CapabilityBinding, CapabilityMode, DxDeployConfig},
         http_client::{OutboundHttpClient, OutboundRetryPolicy, redact_secrets},
-        market_provider::MarketSqlProfile,
-        ports::CapabilityId,
+        market_provider::{MarketReadHttpClient, MarketSqlProfile},
+        ports::{CapabilityId, CapabilityProvider},
         source_database::{connect_readonly, market_options_with_escape},
     },
 };
@@ -960,6 +960,45 @@ pub async fn run_verify_deps(
     let market_fut = async {
         if mkt_binding.mode == CapabilityMode::Disabled {
             return None;
+        }
+        if mkt_binding.provider == CapabilityProvider::MarketReadV1 {
+            let Some(client) = MarketReadHttpClient::from_binding(&mkt_binding) else {
+                return Some(VerifyCheckItem {
+                    domain: "market_contract".into(),
+                    capability: CapabilityId::MarketDaily.as_str().into(),
+                    status: VerifyCheckStatus::Fail,
+                    detail: "market_read_v1 binding missing valid url or required token_env".into(),
+                });
+            };
+            let to = Utc::now().date_naive();
+            let from = to - ChronoDuration::days(30);
+            return Some(match client.fetch_trading_days(from, to).await {
+                Ok(days) if !days.is_empty() => VerifyCheckItem {
+                    domain: "market_contract".into(),
+                    capability: CapabilityId::MarketDaily.as_str().into(),
+                    status: VerifyCheckStatus::Pass,
+                    detail: format!(
+                        "market_read_v1 HTTP contract ok: {} trading days in last 30d (latest={:?})",
+                        days.len(),
+                        days.last()
+                    ),
+                },
+                Ok(_) => VerifyCheckItem {
+                    domain: "market_contract".into(),
+                    capability: CapabilityId::MarketDaily.as_str().into(),
+                    status: VerifyCheckStatus::Fail,
+                    detail: "market_read_v1 returned 0 trading days in last 30d".into(),
+                },
+                Err(e) => VerifyCheckItem {
+                    domain: "market_contract".into(),
+                    capability: CapabilityId::MarketDaily.as_str().into(),
+                    status: VerifyCheckStatus::Fail,
+                    detail: format!(
+                        "market_read_v1 probe failed: {}",
+                        redact_secrets(&e.to_string())
+                    ),
+                },
+            });
         }
         let Some(ef) = env_file.filter(|p| p.is_file()) else {
             return Some(VerifyCheckItem {

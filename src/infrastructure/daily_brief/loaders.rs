@@ -9,7 +9,7 @@ use crate::{
         },
         microstructure::{MinuteBar, StockMicrostructure, compute_stock_microstructure},
     },
-    infrastructure::market_provider::MarketSqlProfile,
+    infrastructure::market_provider::{MarketReadHttpClient, MarketSqlProfile},
 };
 use chrono::{Duration, NaiveDate};
 use sqlx::{PgPool, Row};
@@ -166,6 +166,7 @@ pub(super) async fn load_stock_daily_range(
 pub(super) async fn load_day_microstructures(
     mkt_pool: &PgPool,
     profile: MarketSqlProfile,
+    http_client: Option<&MarketReadHttpClient>,
     market_session_date: NaiveDate,
     prev_session: NaiveDate,
     securities: &[SecurityMeta],
@@ -280,6 +281,66 @@ pub(super) async fn load_day_microstructures(
         .expect("valid end");
     let mut total_extracted = 0usize;
     let sem = Arc::new(Semaphore::new(4));
+    if let Some(http) = http_client {
+        let mut join_set = tokio::task::JoinSet::new();
+        for chunk in cand_codes.chunks(240) {
+            let http_c = http.clone();
+            let sem_c = sem.clone();
+            let chunk_vec: Vec<String> = chunk.to_vec();
+            let batch_len = chunk_vec.len();
+            join_set.spawn(async move {
+                let _permit = sem_c.acquire_owned().await;
+                let res = http_c
+                    .fetch_minute_bars(market_session_date, &chunk_vec)
+                    .await;
+                (batch_len, res)
+            });
+        }
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok((_, Ok(by_code))) => {
+                    for (code, mbars) in by_code {
+                        if let Some(cm) = cand_meta.get(&code)
+                            && let Some(ms) = compute_stock_microstructure(
+                                &mbars,
+                                cm.adj_factor,
+                                cm.prev_ac,
+                                cm.lim_th,
+                                cm.is_lu,
+                                cm.is_one_word,
+                            )
+                        {
+                            out.insert(code, ms);
+                            total_extracted += 1;
+                        }
+                    }
+                }
+                Ok((batch_len, Err(e))) => {
+                    tracing::warn!(
+                        session = %market_session_date,
+                        batch_len,
+                        error = %e,
+                        "HTTP MarketRead v1 minute batch lookup failed; continuing remaining batches"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        session = %market_session_date,
+                        error = %e,
+                        "HTTP MarketRead v1 minute task failed"
+                    );
+                }
+            }
+        }
+        tracing::debug!(
+            session = %market_session_date,
+            candidates = cand_codes.len(),
+            extracted = total_extracted,
+            "extracted post-close MarketRead v1 microstructure"
+        );
+        return out;
+    }
+
     let mut join_set = tokio::task::JoinSet::new();
     for chunk in cand_codes.chunks(240) {
         let pool_c = mkt_pool.clone();

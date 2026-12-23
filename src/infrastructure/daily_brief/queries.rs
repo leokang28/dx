@@ -819,80 +819,144 @@ impl PgStore {
         let mut had_error = false;
         let has_mkt = self.has_market_source_configured();
         let mut bars_by_sec: HashMap<String, HashMap<NaiveDate, ScorecardBar>> = HashMap::new();
-        if days_asc.len() >= 2
-            && has_mkt
-            && let Some(mkt_pool) = self.get_market_readonly_pool().await
-        {
-            let bar_keys = collect_scorecard_bar_keys(&days_asc);
-            if !bar_keys.is_empty() {
-                let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
-                let mut join_set = tokio::task::JoinSet::new();
-                for chunk in bar_keys.chunks(65_000) {
-                    let pool_c = mkt_pool.clone();
-                    let d_min = chunk.first().expect("nonempty").0;
-                    let d_max = chunk.last().expect("nonempty").0;
-                    let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
-                    let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
-                    join_set.spawn(async move {
-                        sqlx::query(batch_sql)
-                            .bind(dates)
-                            .bind(codes)
-                            .bind(d_min)
-                            .bind(d_max)
-                            .fetch_all(&pool_c)
-                            .await
-                    });
-                }
-
-                while let Some(res) = join_set.join_next().await {
-                    match res {
-                        Ok(Ok(bar_rows)) => {
-                            for r in bar_rows {
-                                if let (Ok(code), Ok(d), Ok(open), Ok(high), Ok(close), Ok(adj)) = (
-                                    r.try_get::<String, _>("code"),
-                                    r.try_get::<NaiveDate, _>("d"),
-                                    r.try_get::<f64, _>("open"),
-                                    r.try_get::<f64, _>("high"),
-                                    r.try_get::<f64, _>("close"),
-                                    r.try_get::<f64, _>("adj_factor"),
-                                ) && close > 0.0
-                                {
-                                    bars_by_sec.entry(code).or_default().insert(
-                                        d,
-                                        ScorecardBar {
-                                            open,
-                                            high,
-                                            close,
-                                            adj_factor: if adj.is_finite() && adj > 0.0 {
-                                                adj
-                                            } else {
-                                                1.0
-                                            },
-                                        },
-                                    );
+        if days_asc.len() >= 2 && has_mkt {
+            if let Some(http) = self.market_read_http_client() {
+                let bar_keys = collect_scorecard_bar_keys(&days_asc);
+                if !bar_keys.is_empty() {
+                    let d_min = bar_keys.iter().map(|(d, _)| *d).min().expect("nonempty");
+                    let d_max = bar_keys.iter().map(|(d, _)| *d).max().expect("nonempty");
+                    let uniq_codes: Vec<String> = bar_keys
+                        .iter()
+                        .map(|(_, c)| c.clone())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                    let mut join_set = tokio::task::JoinSet::new();
+                    for chunk in uniq_codes.chunks(120) {
+                        let http_c = http.clone();
+                        let sem_c = sem.clone();
+                        let codes_v: Vec<String> = chunk.to_vec();
+                        join_set.spawn(async move {
+                            let _permit = sem_c.acquire_owned().await;
+                            http_c.fetch_daily_bars(&codes_v, d_min, d_max).await
+                        });
+                    }
+                    while let Some(res) = join_set.join_next().await {
+                        match res {
+                            Ok(Ok(batch_map)) => {
+                                for (code, day_map) in batch_map {
+                                    let dst = bars_by_sec.entry(code).or_default();
+                                    for (d, b) in day_map {
+                                        if b.close > 0.0 {
+                                            dst.insert(
+                                                d,
+                                                ScorecardBar {
+                                                    open: b.open,
+                                                    high: b.high,
+                                                    close: b.close,
+                                                    adj_factor: if b.adj_factor.is_finite()
+                                                        && b.adj_factor > 0.0
+                                                    {
+                                                        b.adj_factor
+                                                    } else {
+                                                        1.0
+                                                    },
+                                                },
+                                            );
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        Ok(Err(e)) => {
-                            had_error = true;
-                            tracing::warn!(
-                                error = %e,
-                                "scorecard upstream stock_daily batch read failed"
-                            );
-                        }
-                        Err(e) => {
-                            had_error = true;
-                            tracing::warn!(
-                                error = %e,
-                                "scorecard upstream stock_daily batch task failed"
-                            );
+                            Ok(Err(e)) => {
+                                had_error = true;
+                                tracing::warn!(
+                                    error = %e,
+                                    "scorecard HTTP MarketRead v1 batch read failed"
+                                );
+                            }
+                            Err(e) => {
+                                had_error = true;
+                                tracing::warn!(
+                                    error = %e,
+                                    "scorecard HTTP MarketRead v1 batch task failed"
+                                );
+                            }
                         }
                     }
                 }
-                if had_error && bars_by_sec.is_empty() {
-                    tracing::warn!(
-                        "all scorecard stock_daily batches failed; returning retention-only scorecard"
-                    );
+            } else if let Some(mkt_pool) = self.get_market_readonly_pool().await {
+                let bar_keys = collect_scorecard_bar_keys(&days_asc);
+                if !bar_keys.is_empty() {
+                    let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
+                    let mut join_set = tokio::task::JoinSet::new();
+                    for chunk in bar_keys.chunks(65_000) {
+                        let pool_c = mkt_pool.clone();
+                        let d_min = chunk.first().expect("nonempty").0;
+                        let d_max = chunk.last().expect("nonempty").0;
+                        let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
+                        let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
+                        join_set.spawn(async move {
+                            sqlx::query(batch_sql)
+                                .bind(dates)
+                                .bind(codes)
+                                .bind(d_min)
+                                .bind(d_max)
+                                .fetch_all(&pool_c)
+                                .await
+                        });
+                    }
+
+                    while let Some(res) = join_set.join_next().await {
+                        match res {
+                            Ok(Ok(bar_rows)) => {
+                                for r in bar_rows {
+                                    if let (Ok(code), Ok(d), Ok(open), Ok(high), Ok(close), Ok(adj)) = (
+                                        r.try_get::<String, _>("code"),
+                                        r.try_get::<NaiveDate, _>("d"),
+                                        r.try_get::<f64, _>("open"),
+                                        r.try_get::<f64, _>("high"),
+                                        r.try_get::<f64, _>("close"),
+                                        r.try_get::<f64, _>("adj_factor"),
+                                    ) && close > 0.0
+                                    {
+                                        bars_by_sec.entry(code).or_default().insert(
+                                            d,
+                                            ScorecardBar {
+                                                open,
+                                                high,
+                                                close,
+                                                adj_factor: if adj.is_finite() && adj > 0.0 {
+                                                    adj
+                                                } else {
+                                                    1.0
+                                                },
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                had_error = true;
+                                tracing::warn!(
+                                    error = %e,
+                                    "scorecard upstream stock_daily batch read failed"
+                                );
+                            }
+                            Err(e) => {
+                                had_error = true;
+                                tracing::warn!(
+                                    error = %e,
+                                    "scorecard upstream stock_daily batch task failed"
+                                );
+                            }
+                        }
+                    }
+                    if had_error && bars_by_sec.is_empty() {
+                        tracing::warn!(
+                            "all scorecard stock_daily batches failed; returning retention-only scorecard"
+                        );
+                    }
                 }
             }
         }
@@ -1115,31 +1179,51 @@ impl PgStore {
         if codes.is_empty() {
             return out;
         }
-        let Some(mkt_pool) = self.get_market_readonly_pool().await else {
-            return out;
-        };
         let start_d = session_date - Duration::days(15);
         let end_d = session_date + Duration::days(1);
-        let rows = sqlx::query(self.market_sql_profile().session_quotes_range_sql())
-            .bind(codes)
-            .bind(start_d)
-            .bind(end_d)
-            .fetch_all(&mkt_pool)
-            .await
-            .unwrap_or_default();
-
         let mut by_code: HashMap<String, Vec<(NaiveDate, f64, f64, f64)>> = HashMap::new();
-        for r in rows {
-            if let (Ok(code), Ok(d), Ok(open), Ok(close), Ok(af)) = (
-                r.try_get::<String, _>("code"),
-                r.try_get::<NaiveDate, _>("d"),
-                r.try_get::<f64, _>("open"),
-                r.try_get::<f64, _>("close"),
-                r.try_get::<f64, _>("adj_factor"),
-            ) && close > 0.0
-            {
-                let af = if af.is_finite() && af > 0.0 { af } else { 1.0 };
-                by_code.entry(code).or_default().push((d, open, close, af));
+        if let Some(http) = self.market_read_http_client() {
+            if let Ok(bars_map) = http.fetch_daily_bars(codes, start_d, session_date).await {
+                for (code, day_map) in bars_map {
+                    let mut v: Vec<(NaiveDate, f64, f64, f64)> = day_map
+                        .into_iter()
+                        .filter(|(_, b)| b.close > 0.0)
+                        .map(|(d, b)| {
+                            let af = if b.adj_factor.is_finite() && b.adj_factor > 0.0 {
+                                b.adj_factor
+                            } else {
+                                1.0
+                            };
+                            (d, b.open, b.close, af)
+                        })
+                        .collect();
+                    v.sort_by_key(|(d, _, _, _)| *d);
+                    by_code.insert(code, v);
+                }
+            }
+        } else {
+            let Some(mkt_pool) = self.get_market_readonly_pool().await else {
+                return out;
+            };
+            let rows = sqlx::query(self.market_sql_profile().session_quotes_range_sql())
+                .bind(codes)
+                .bind(start_d)
+                .bind(end_d)
+                .fetch_all(&mkt_pool)
+                .await
+                .unwrap_or_default();
+            for r in rows {
+                if let (Ok(code), Ok(d), Ok(open), Ok(close), Ok(af)) = (
+                    r.try_get::<String, _>("code"),
+                    r.try_get::<NaiveDate, _>("d"),
+                    r.try_get::<f64, _>("open"),
+                    r.try_get::<f64, _>("close"),
+                    r.try_get::<f64, _>("adj_factor"),
+                ) && close > 0.0
+                {
+                    let af = if af.is_finite() && af > 0.0 { af } else { 1.0 };
+                    by_code.entry(code).or_default().push((d, open, close, af));
+                }
             }
         }
         for (code, bars) in by_code {
@@ -1175,31 +1259,51 @@ impl PgStore {
         if codes.is_empty() {
             return out;
         }
-        let Some(mkt_pool) = self.get_market_readonly_pool().await else {
-            return out;
-        };
         let start_d = session_date - Duration::days(20);
         let end_d = session_date + Duration::days(1);
-        let rows = sqlx::query(self.market_sql_profile().execution_anchors_range_sql())
-            .bind(codes)
-            .bind(start_d)
-            .bind(end_d)
-            .fetch_all(&mkt_pool)
-            .await
-            .unwrap_or_default();
-
         let mut by_code: HashMap<String, Vec<(NaiveDate, f64, f64, f64)>> = HashMap::new();
-        for r in rows {
-            if let (Ok(code), Ok(d), Ok(low), Ok(close), Ok(af)) = (
-                r.try_get::<String, _>("code"),
-                r.try_get::<NaiveDate, _>("d"),
-                r.try_get::<f64, _>("low"),
-                r.try_get::<f64, _>("close"),
-                r.try_get::<f64, _>("adj_factor"),
-            ) && close > 0.0
-            {
-                let af = if af.is_finite() && af > 0.0 { af } else { 1.0 };
-                by_code.entry(code).or_default().push((d, low, close, af));
+        if let Some(http) = self.market_read_http_client() {
+            if let Ok(bars_map) = http.fetch_daily_bars(codes, start_d, session_date).await {
+                for (code, day_map) in bars_map {
+                    let mut v: Vec<(NaiveDate, f64, f64, f64)> = day_map
+                        .into_iter()
+                        .filter(|(_, b)| b.close > 0.0)
+                        .map(|(d, b)| {
+                            let af = if b.adj_factor.is_finite() && b.adj_factor > 0.0 {
+                                b.adj_factor
+                            } else {
+                                1.0
+                            };
+                            (d, b.low, b.close, af)
+                        })
+                        .collect();
+                    v.sort_by_key(|(d, _, _, _)| *d);
+                    by_code.insert(code, v);
+                }
+            }
+        } else {
+            let Some(mkt_pool) = self.get_market_readonly_pool().await else {
+                return out;
+            };
+            let rows = sqlx::query(self.market_sql_profile().execution_anchors_range_sql())
+                .bind(codes)
+                .bind(start_d)
+                .bind(end_d)
+                .fetch_all(&mkt_pool)
+                .await
+                .unwrap_or_default();
+            for r in rows {
+                if let (Ok(code), Ok(d), Ok(low), Ok(close), Ok(af)) = (
+                    r.try_get::<String, _>("code"),
+                    r.try_get::<NaiveDate, _>("d"),
+                    r.try_get::<f64, _>("low"),
+                    r.try_get::<f64, _>("close"),
+                    r.try_get::<f64, _>("adj_factor"),
+                ) && close > 0.0
+                {
+                    let af = if af.is_finite() && af > 0.0 { af } else { 1.0 };
+                    by_code.entry(code).or_default().push((d, low, close, af));
+                }
             }
         }
         for (code, bars) in by_code {

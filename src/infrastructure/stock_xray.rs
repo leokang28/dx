@@ -19,7 +19,9 @@ use crate::{
         },
         daily_brief::RecognitionProfile,
         error::DomainError,
-        market_catalog::{StoredConceptMember, exchange_for_code, filter_active_members},
+        market_catalog::{
+            CompactDailyBar, StoredConceptMember, exchange_for_code, filter_active_members,
+        },
         news_enrichment::is_recap_or_digest_title,
     },
 };
@@ -672,19 +674,59 @@ impl PgStore {
         };
 
         let kline_fut = async {
-            let Some(ref mkt) = mkt_pool else {
-                return Vec::new();
-            };
             let fetch_calendar_days = (window_days as i64) * 2 + 50;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
-            sqlx::query(self.market_sql_profile().single_stock_daily_sql())
+            if let Some(http) = self.market_read_http_client() {
+                let mut pairs: Vec<(NaiveDate, CompactDailyBar)> = http
+                    .fetch_daily_bars(std::slice::from_ref(&security_id), start_d, today_sh)
+                    .await
+                    .ok()
+                    .and_then(|mut mp| mp.remove(&security_id))
+                    .map(|m| m.into_iter().collect())
+                    .unwrap_or_default();
+                pairs.sort_by_key(|(d, _)| *d);
+                return pairs;
+            }
+            let Some(ref mkt) = mkt_pool else {
+                return Vec::new();
+            };
+            let rows = sqlx::query(self.market_sql_profile().single_stock_daily_sql())
                 .bind(&security_id)
                 .bind(start_d)
                 .bind(end_d)
                 .fetch_all(mkt)
                 .await
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let mut pairs = Vec::with_capacity(rows.len());
+            for r in rows {
+                if let (Ok(d), Ok(open), Ok(high), Ok(low), Ok(close), Ok(af), Ok(vol), Ok(amt)) = (
+                    r.try_get::<NaiveDate, _>("d"),
+                    r.try_get::<f64, _>("open"),
+                    r.try_get::<f64, _>("high"),
+                    r.try_get::<f64, _>("low"),
+                    r.try_get::<f64, _>("close"),
+                    r.try_get::<f64, _>("adj_factor"),
+                    r.try_get::<i64, _>("volume"),
+                    r.try_get::<f64, _>("amount"),
+                ) {
+                    pairs.push((
+                        d,
+                        CompactDailyBar {
+                            open,
+                            high,
+                            low,
+                            close,
+                            adj_factor: af,
+                            volume: vol,
+                            amount: amt,
+                            turnover: r.try_get::<Option<f64>, _>("turnover").ok().flatten(),
+                            float_cap_cny: None,
+                        },
+                    ));
+                }
+            }
+            pairs
         };
 
         let hits_limit = (window_days as i64).clamp(30, 240);
@@ -720,12 +762,18 @@ impl PgStore {
         };
 
         let open_days_fut = async {
-            let Some(ref mkt) = mkt_pool else {
-                return Vec::new();
-            };
             let fetch_calendar_days = (window_days as i64) * 2 + 65;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
+            if let Some(http) = self.market_read_http_client() {
+                return http
+                    .fetch_trading_days(start_d, today_sh)
+                    .await
+                    .unwrap_or_default();
+            }
+            let Some(ref mkt) = mkt_pool else {
+                return Vec::new();
+            };
             sqlx::query_scalar::<_, NaiveDate>(self.market_sql_profile().trading_days_range_sql())
                 .bind(start_d)
                 .bind(end_d)
@@ -736,12 +784,15 @@ impl PgStore {
 
         let (bench_code, _) = benchmark_for_stock(&security_id);
         let bench_fut = async {
-            let Some(ref mkt) = mkt_pool else {
-                return HashMap::new();
-            };
             let fetch_calendar_days = (window_days as i64) * 2 + 65;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
+            if let Some(http) = self.market_read_http_client() {
+                return http.fetch_index_closes(bench_code, start_d, today_sh).await;
+            }
+            let Some(ref mkt) = mkt_pool else {
+                return HashMap::new();
+            };
             let rows = sqlx::query(self.market_sql_profile().single_index_close_sql())
                 .bind(bench_code)
                 .bind(start_d)
@@ -792,24 +843,23 @@ impl PgStore {
                 turnover: Option<f64>,
             }
             let mut raw_bars = Vec::with_capacity(kline_rows.len());
-            for r in kline_rows {
-                let d: NaiveDate = r.try_get("d")?;
-                let close: f64 = r.try_get("close")?;
-                let volume: i64 = r.try_get("volume")?;
+            for (d, bar) in kline_rows {
+                let close = bar.close;
+                let volume = bar.volume;
                 if !close.is_finite() || close <= 0.0 || volume <= 0 {
                     continue;
                 }
-                let af: f64 = r.try_get("adj_factor")?;
+                let af = bar.adj_factor;
                 let adj_close = if af.is_finite() && af > 0.0 {
                     close * af
                 } else {
                     close
                 };
-                let open: f64 = r.try_get("open")?;
-                let high: f64 = r.try_get("high")?;
-                let low: f64 = r.try_get("low")?;
-                let amount: f64 = r.try_get("amount")?;
-                let turnover: Option<f64> = r.try_get("turnover")?;
+                let open = bar.open;
+                let high = bar.high;
+                let low = bar.low;
+                let amount = bar.amount;
+                let turnover = bar.turnover;
                 raw_bars.push(RawBar {
                     d,
                     open: if open.is_finite() && open > 0.0 {

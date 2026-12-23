@@ -658,6 +658,53 @@ impl MarketReadHttpClient {
         }
         Ok(out)
     }
+
+    /// Fetch index close history via optional `POST /v1/market/index-bars` (gracefully degrades
+    /// to empty map when provider doesn't implement index bars).
+    pub async fn fetch_index_closes(
+        &self,
+        index_code: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> HashMap<NaiveDate, f64> {
+        let Ok(body) = serde_json::to_vec(&serde_json::json!({
+            "codes": [index_code],
+            "from": from,
+            "to": to,
+        })) else {
+            return HashMap::new();
+        };
+        let Ok(resp) = self
+            .client
+            .request("POST", "/v1/market/index-bars", Some(&body), &[])
+            .await
+        else {
+            return HashMap::new();
+        };
+        if resp.status != 200 {
+            return HashMap::new();
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            trade_date: NaiveDate,
+            close: f64,
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            items: Vec<Item>,
+        }
+        let Ok(parsed) = serde_json::from_slice::<Resp>(&resp.body) else {
+            return HashMap::new();
+        };
+        let mut mp = HashMap::with_capacity(parsed.items.len());
+        for it in parsed.items {
+            if it.close.is_finite() && it.close > 0.0 {
+                mp.insert(it.trade_date, it.close);
+            }
+        }
+        mp
+    }
 }
 
 #[cfg(test)]

@@ -57,6 +57,50 @@ async fn load_market_context(
     min_date: NaiveDate,
     max_date: NaiveDate,
 ) -> Option<LedgerMarketContext> {
+    let start = min_date - Duration::days(45);
+    let end = max_date + Duration::days(15);
+
+    // Fast path: external HTTP `MarketRead v1` provider (zero SQL pool required).
+    if let Some(http) = store.and_then(PgStore::market_read_http_client) {
+        let (days_res, bars_res) = tokio::join!(
+            http.fetch_trading_days(start, end),
+            http.fetch_daily_bars(codes, start, end),
+        );
+        let open_days = days_res.ok()?;
+        let bars_raw = bars_res.ok()?;
+        let mut bars_by_code: HashMap<String, HashMap<NaiveDate, LedgerMarketBar>> =
+            HashMap::with_capacity(bars_raw.len());
+        for (code, day_map) in bars_raw {
+            let mut inner: HashMap<NaiveDate, LedgerMarketBar> =
+                HashMap::with_capacity(day_map.len());
+            for (date, b) in day_map {
+                if b.close > 0.0 {
+                    let adj_factor = if b.adj_factor.is_finite() && b.adj_factor > 0.0 {
+                        b.adj_factor
+                    } else {
+                        1.0
+                    };
+                    inner.insert(
+                        date,
+                        LedgerMarketBar {
+                            open: b.open,
+                            high: b.high,
+                            low: b.low,
+                            close: b.close,
+                            adj_factor,
+                        },
+                    );
+                }
+            }
+            bars_by_code.insert(code, inner);
+        }
+        return Some(LedgerMarketContext {
+            open_days,
+            bars_by_code,
+            brief_by_buy_date: HashMap::new(),
+        });
+    }
+
     // Reuse shared read-only RDS pool when invoked from the web server; only open a temporary
     // standalone pool when called offline without `PgStore`.
     let (pool, should_close) = if let Some(st) = store {
@@ -72,9 +116,6 @@ async fn load_market_context(
             }
         }
     };
-
-    let start = min_date - Duration::days(45);
-    let end = max_date + Duration::days(15);
 
     let profile = store
         .map(PgStore::market_sql_profile)
