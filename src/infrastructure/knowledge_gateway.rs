@@ -1,444 +1,29 @@
-//! Anti-corruption HTTP/1.1 service adapters for:
-//!   1. `knowledge-platform` (`127.0.0.1:18090`, public V2 hybrid retrieval contract ONLY;
-//!      never accesses private TEI/Qdrant/search-engine internal ports).
-//!   2. `news-feed-service` (`127.0.0.1:18040`, official CDC Outbox & consumer cursor API).
+//! Anti-corruption HTTP/HTTPS service adapters for:
+//!   1. Semantic retrieval & structured event extraction (`knowledge-platform` V2 & `wire_v1`).
+//!   2. Authoritative news feed & CDC outbox (`news-feed-service` & `wire_v1`).
 //!
-//! Uses pure `tokio::net::TcpStream` with strict timeouts, bounded `409 Conflict` retries,
-//! and zero extra third-party crates (`Cargo.lock` stays completely untouched).
+//! Delegates all transport (HTTP/HTTPS TLS, Keep-Alive pooling, Auth headers, circuit breaking,
+//! and secret redaction) to the unified `OutboundHttpClient` (RFC-0007 §2).
 use crate::{
-    application::error::{AppError, Result},
+    application::error::Result,
     domain::{
         error::DomainError,
         news_enrichment::{
             SemanticMemberHit, SemanticThemeHit, SimilarNewsHit, parse_member_doc_id,
         },
     },
+    infrastructure::{
+        deploy_config::{CapabilityBinding, CapabilityMode},
+        http_client::{OutboundAuth, OutboundHttpClient, OutboundRetryPolicy},
+        ports::{NormalizedMemberHit, NormalizedThemeHit, normalize_logit_to_unit_score},
+    },
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
-    time::timeout,
-};
+use std::time::Duration;
 
 pub const DEFAULT_KNOWLEDGE_URL: &str = "http://127.0.0.1:18090";
 pub const DEFAULT_NEWS_FEED_URL: &str = "http://127.0.0.1:18040";
-const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_IDLE_CONNS: usize = 8;
-const IDLE_CONN_TTL: Duration = Duration::from_secs(45);
-
-#[derive(Clone, Debug)]
-struct ParsedHttpUrl {
-    host: String,
-    port: u16,
-    base_path: String,
-}
-
-struct PooledConn {
-    reader: BufReader<TcpStream>,
-    idle_since: Instant,
-}
-
-/// Pure-Tokio bounded HTTP/1.1 Keep-Alive connection pool (zero extra crates).
-#[derive(Default)]
-struct HttpConnPool {
-    idle: Mutex<Vec<PooledConn>>,
-}
-
-impl std::fmt::Debug for HttpConnPool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let len = self.idle.lock().map(|g| g.len()).unwrap_or(0);
-        f.debug_struct("HttpConnPool")
-            .field("idle_conns", &len)
-            .finish()
-    }
-}
-
-impl HttpConnPool {
-    fn take(&self) -> Option<BufReader<TcpStream>> {
-        let mut guard = self.idle.lock().ok()?;
-        while let Some(conn) = guard.pop() {
-            if conn.idle_since.elapsed() < IDLE_CONN_TTL {
-                return Some(conn.reader);
-            }
-        }
-        None
-    }
-
-    fn put(&self, reader: BufReader<TcpStream>) {
-        if let Ok(mut guard) = self.idle.lock() {
-            guard.retain(|c| c.idle_since.elapsed() < IDLE_CONN_TTL);
-            if guard.len() < MAX_IDLE_CONNS {
-                guard.push(PooledConn {
-                    reader,
-                    idle_since: Instant::now(),
-                });
-            }
-        }
-    }
-}
-
-fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .ok_or_else(|| DomainError::invalid("service_url", "only http:// local URLs supported"))?;
-    let (host_port, base_path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, String::new()),
-    };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => {
-            let port: u16 = p
-                .parse()
-                .map_err(|_| DomainError::invalid("service_url", "invalid port"))?;
-            (h.to_string(), port)
-        }
-        None => (host_port.to_string(), 80),
-    };
-    if host.is_empty() {
-        return Err(DomainError::invalid("service_url", "missing host").into());
-    }
-    Ok(ParsedHttpUrl {
-        host,
-        port,
-        base_path,
-    })
-}
-
-#[cfg(test)]
-fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let Some(crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return Err(
-                DomainError::new("http_client", "chunked", "malformed chunk header").into(),
-            );
-        };
-        let len_str = std::str::from_utf8(&raw[pos..pos + crlf])
-            .map_err(|_| DomainError::new("http_client", "chunked", "invalid chunk utf8"))?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_len = usize::from_str_radix(len_str, 16)
-            .map_err(|_| DomainError::new("http_client", "chunked", "invalid chunk hex len"))?;
-        pos += crlf + 2;
-        if chunk_len == 0 {
-            break;
-        }
-        if pos + chunk_len > raw.len() {
-            return Err(DomainError::new("http_client", "chunked", "truncated chunk body").into());
-        }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len;
-        if pos + 2 <= raw.len() && &raw[pos..pos + 2] == b"\r\n" {
-            pos += 2;
-        }
-    }
-    Ok(out)
-}
-
-enum RoundTripOutcome {
-    Response {
-        status: u16,
-        body: Vec<u8>,
-        reusable: Option<BufReader<TcpStream>>,
-    },
-    /// Server cleanly closed a previously idle keep-alive socket before replying.
-    StaleIdleClosed,
-}
-
-async fn send_and_read_once(
-    mut reader: BufReader<TcpStream>,
-    req_header: &[u8],
-    body: &[u8],
-    method: &str,
-    from_pool: bool,
-) -> Result<RoundTripOutcome> {
-    if let Err(e) = reader.get_mut().write_all(req_header).await {
-        if from_pool {
-            return Ok(RoundTripOutcome::StaleIdleClosed);
-        }
-        tracing::debug!(error = %e, "upstream write header failed");
-        return Err(DomainError::new("upstream_io", "write", "failed to write HTTP header").into());
-    }
-    if !body.is_empty()
-        && let Err(e) = reader.get_mut().write_all(body).await
-    {
-        if from_pool {
-            return Ok(RoundTripOutcome::StaleIdleClosed);
-        }
-        tracing::debug!(error = %e, "upstream write body failed");
-        return Err(DomainError::new("upstream_io", "write", "failed to write HTTP body").into());
-    }
-
-    let mut status_line = String::new();
-    match reader.read_line(&mut status_line).await {
-        Ok(0) if from_pool => return Ok(RoundTripOutcome::StaleIdleClosed),
-        Ok(0) => {
-            return Err(DomainError::new(
-                "upstream_io",
-                "http",
-                "empty HTTP response from upstream",
-            )
-            .into());
-        }
-        Ok(_) => {}
-        Err(e) if from_pool => {
-            tracing::debug!(error = %e, "pooled keep-alive socket reset; reconnecting");
-            return Ok(RoundTripOutcome::StaleIdleClosed);
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, "upstream read status failed");
-            return Err(
-                DomainError::new("upstream_io", "read", "failed to read HTTP status").into(),
-            );
-        }
-    }
-
-    let mut parts = status_line.split_whitespace();
-    let http_ver = parts.next().unwrap_or("");
-    let status: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| DomainError::new("upstream_io", "http", "missing HTTP status code"))?;
-
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    let mut conn_close = http_ver.eq_ignore_ascii_case("HTTP/1.0");
-    let mut conn_keep_alive = false;
-    let mut header_bytes = status_line.len();
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await.map_err(|e| {
-            tracing::debug!(error = %e, "upstream read header line failed");
-            DomainError::new("upstream_io", "read", "failed to read HTTP headers")
-        })?;
-        if n == 0 {
-            return Err(
-                DomainError::new("upstream_io", "http", "truncated HTTP response headers").into(),
-            );
-        }
-        header_bytes += n;
-        if header_bytes > MAX_HEADER_BYTES {
-            return Err(DomainError::new(
-                "upstream_io",
-                "http",
-                "upstream HTTP headers exceed 64 KiB limit",
-            )
-            .into());
-        }
-        if line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let k_low = k.trim().to_ascii_lowercase();
-            let v_low = v.trim().to_ascii_lowercase();
-            match k_low.as_str() {
-                "content-length" => {
-                    content_length = v.trim().parse::<usize>().ok();
-                }
-                "transfer-encoding" if v_low.contains("chunked") => {
-                    is_chunked = true;
-                }
-                "connection" => {
-                    if v_low.contains("close") {
-                        conn_close = true;
-                    } else if v_low.contains("keep-alive") {
-                        conn_keep_alive = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let keep_alive_ok = !conn_close || conn_keep_alive;
-
-    let (body_bytes, can_reuse) = if matches!(status, 100..=199 | 204 | 304) || method == "HEAD" {
-        (Vec::new(), keep_alive_ok)
-    } else if is_chunked {
-        let mut out = Vec::new();
-        loop {
-            let mut sz_line = String::new();
-            let n = reader.read_line(&mut sz_line).await.map_err(|_| {
-                DomainError::new("http_client", "chunked", "failed reading chunk size")
-            })?;
-            if n == 0 {
-                return Err(DomainError::new(
-                    "http_client",
-                    "chunked",
-                    "unexpected EOF in chunked body",
-                )
-                .into());
-            }
-            let len_str = sz_line.split(';').next().unwrap_or("").trim();
-            let chunk_len = usize::from_str_radix(len_str, 16)
-                .map_err(|_| DomainError::new("http_client", "chunked", "invalid chunk hex len"))?;
-            if chunk_len == 0 {
-                // Drain trailing headers until terminating empty line.
-                loop {
-                    let mut trail = String::new();
-                    let tn = reader.read_line(&mut trail).await.map_err(|_| {
-                        DomainError::new("http_client", "chunked", "failed reading chunk trailer")
-                    })?;
-                    if tn == 0 || trail == "\r\n" || trail == "\n" {
-                        break;
-                    }
-                }
-                break;
-            }
-            if out.len() + chunk_len > MAX_RESPONSE_BYTES {
-                return Err(DomainError::new(
-                    "upstream_io",
-                    "limit",
-                    "upstream HTTP response exceeds 4 MiB limit",
-                )
-                .into());
-            }
-            let start = out.len();
-            out.resize(start + chunk_len, 0);
-            reader
-                .read_exact(&mut out[start..])
-                .await
-                .map_err(|_| DomainError::new("http_client", "chunked", "truncated chunk body"))?;
-            let mut crlf = [0u8; 2];
-            reader
-                .read_exact(&mut crlf)
-                .await
-                .map_err(|_| DomainError::new("http_client", "chunked", "missing chunk CRLF"))?;
-        }
-        (out, keep_alive_ok)
-    } else if let Some(len) = content_length {
-        if len > MAX_RESPONSE_BYTES {
-            return Err(DomainError::new(
-                "upstream_io",
-                "limit",
-                "upstream HTTP response exceeds 4 MiB limit",
-            )
-            .into());
-        }
-        let mut out = vec![0u8; len];
-        if len > 0 {
-            reader.read_exact(&mut out).await.map_err(|e| {
-                tracing::debug!(error = %e, "upstream read fixed body failed");
-                DomainError::new("upstream_io", "read", "truncated HTTP body")
-            })?;
-        }
-        (out, keep_alive_ok)
-    } else {
-        // Unframed HTTP body: read until EOF; connection cannot be reused.
-        let mut out = Vec::with_capacity(8192);
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = reader.read(&mut chunk).await.map_err(|e| {
-                tracing::debug!(error = %e, "upstream read eof body failed");
-                DomainError::new("upstream_io", "read", "failed to read HTTP response")
-            })?;
-            if n == 0 {
-                break;
-            }
-            if out.len() + n > MAX_RESPONSE_BYTES {
-                return Err(DomainError::new(
-                    "upstream_io",
-                    "limit",
-                    "upstream HTTP response exceeds 4 MiB limit",
-                )
-                .into());
-            }
-            out.extend_from_slice(&chunk[..n]);
-        }
-        (out, false)
-    };
-
-    Ok(RoundTripOutcome::Response {
-        status,
-        body: body_bytes,
-        reusable: can_reuse.then_some(reader),
-    })
-}
-
-async fn http_request(
-    base: &ParsedHttpUrl,
-    pool: &HttpConnPool,
-    method: &str,
-    path_and_query: &str,
-    json_body: Option<&[u8]>,
-    req_timeout: Duration,
-) -> Result<(u16, Vec<u8>)> {
-    let addr = format!("{}:{}", base.host, base.port);
-    let full_path = format!("{}{}", base.base_path, path_and_query);
-    let body = json_body.unwrap_or(&[]);
-
-    let mut req = format!(
-        "{method} {full_path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json\r\nConnection: keep-alive\r\n"
-    );
-    if json_body.is_some() {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    }
-    req.push_str("\r\n");
-
-    let fut = async move {
-        // Attempt 0 may reuse a pooled keep-alive socket; if stale, retry once on a fresh TCP socket.
-        for attempt in 0..2u8 {
-            let (reader, from_pool) = if attempt == 0
-                && let Some(pooled) = pool.take()
-            {
-                (pooled, true)
-            } else {
-                let stream = TcpStream::connect(&addr).await.map_err(|e| {
-                    tracing::debug!(addr = %addr, error = %e, "upstream tcp connect failed");
-                    DomainError::new(
-                        "upstream_unavailable",
-                        "tcp",
-                        "upstream service unreachable",
-                    )
-                })?;
-                let _ = stream.set_nodelay(true);
-                (BufReader::new(stream), false)
-            };
-
-            match send_and_read_once(reader, req.as_bytes(), body, method, from_pool).await? {
-                RoundTripOutcome::Response {
-                    status,
-                    body,
-                    reusable,
-                } => {
-                    if let Some(conn) = reusable {
-                        pool.put(conn);
-                    }
-                    return Ok::<(u16, Vec<u8>), AppError>((status, body));
-                }
-                RoundTripOutcome::StaleIdleClosed if attempt == 0 => continue,
-                RoundTripOutcome::StaleIdleClosed => {
-                    return Err(DomainError::new(
-                        "upstream_io",
-                        "http",
-                        "upstream closed connection unexpectedly",
-                    )
-                    .into());
-                }
-            }
-        }
-        Err(DomainError::new("upstream_io", "http", "HTTP retry exhausted").into())
-    };
-
-    timeout(req_timeout, fut).await.map_err(|_| {
-        DomainError::new(
-            "upstream_timeout",
-            "http",
-            "upstream HTTP request timed out",
-        )
-    })?
-}
 
 // ==================== knowledge-platform V2 Public Contract Adapter ====================
 
@@ -527,17 +112,83 @@ pub struct StructuredExtractResult {
 /// backed by a shared HTTP/1.1 Keep-Alive connection pool.
 #[derive(Clone, Debug)]
 pub struct KnowledgeGateway {
-    base: ParsedHttpUrl,
-    timeout: Duration,
-    pool: Arc<HttpConnPool>,
+    client: OutboundHttpClient,
+    protocol: String,
+}
+
+fn auth_from_binding(binding: &CapabilityBinding) -> OutboundAuth {
+    let Some(token) = binding.resolved_token() else {
+        return OutboundAuth::None;
+    };
+    let hdr = binding
+        .auth_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Authorization");
+    if hdr.eq_ignore_ascii_case("Authorization") {
+        OutboundAuth::Bearer(token)
+    } else {
+        OutboundAuth::ApiKey {
+            header: hdr.to_string(),
+            value: token,
+        }
+    }
+}
+
+fn retry_policy_from_binding(binding: &CapabilityBinding) -> OutboundRetryPolicy {
+    OutboundRetryPolicy {
+        timeout: Duration::from_secs(binding.timeout_secs.clamp(1, 120)),
+        max_retries: binding.max_retries.min(5),
+        base_backoff: Duration::from_millis(200),
+        cb_threshold: binding.circuit_breaker_threshold.clamp(1, 50),
+        cb_cooldown: Duration::from_secs(binding.circuit_breaker_cooldown_secs.clamp(5, 600)),
+    }
 }
 
 impl KnowledgeGateway {
     pub fn from_url(raw_url: &str) -> Result<Self> {
+        let client = OutboundHttpClient::new(
+            raw_url,
+            OutboundAuth::None,
+            OutboundRetryPolicy {
+                timeout: Duration::from_secs(20),
+                max_retries: 0,
+                ..OutboundRetryPolicy::default()
+            },
+        )?;
         Ok(Self {
-            base: parse_http_url(raw_url)?,
-            timeout: Duration::from_secs(20),
-            pool: Arc::new(HttpConnPool::default()),
+            client,
+            protocol: "knowledge_platform_v2".into(),
+        })
+    }
+
+    /// Construct from a `CapabilityBinding` enforcing Tombstone semantics (returns `None` when
+    /// disabled or when an explicit `external` binding lacks URL or required `token_env`).
+    pub fn from_binding(binding: &CapabilityBinding) -> Option<Self> {
+        if binding.mode == CapabilityMode::Disabled {
+            return None;
+        }
+        let url = binding
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if let Some(ref tok_env) = binding.token_env
+            && !tok_env.trim().is_empty()
+            && binding.resolved_token().is_none()
+        {
+            return None;
+        }
+        let client = OutboundHttpClient::new(
+            url,
+            auth_from_binding(binding),
+            retry_policy_from_binding(binding),
+        )
+        .ok()?;
+        Some(Self {
+            client,
+            protocol: binding.provider.clone(),
         })
     }
 
@@ -549,21 +200,18 @@ impl KnowledgeGateway {
         Self::from_url(&raw).ok()
     }
 
+    pub fn protocol(&self) -> &str {
+        &self.protocol
+    }
+
     async fn search_v2(&self, corpus: &str, req: &KpHybridSearchReq) -> Result<KpHybridSearchResp> {
         let body = serde_json::to_vec(req)
             .map_err(|_| DomainError::invalid("search_req", "failed to serialize search req"))?;
         let path = format!("/v2/corpora/{corpus}/search");
         // Bounded retry on HTTP 409 Conflict (live CDC source revision moved during query).
         for attempt in 0..3u8 {
-            let (status, resp_bytes) = http_request(
-                &self.base,
-                &self.pool,
-                "POST",
-                &path,
-                Some(&body),
-                self.timeout,
-            )
-            .await?;
+            let resp = self.client.request("POST", &path, Some(&body), &[]).await?;
+            let (status, resp_bytes) = (resp.status, resp.body);
             if status == 200 {
                 let parsed: KpHybridSearchResp =
                     serde_json::from_slice(&resp_bytes).map_err(|e| {
@@ -598,6 +246,123 @@ impl KnowledgeGateway {
             "exceeded 409 conflict retries",
         )
         .into())
+    }
+
+    /// Port-normalized theme search (`relevance_score ∈ [0.0, 1.0]`, RFC-0007 §3 & RFC-0008 §3.3).
+    /// Supports both `wire_v1` (`POST /v1/search/themes`) and `knowledge_platform_v2`.
+    pub async fn search_themes_normalized(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<NormalizedThemeHit>> {
+        if self.protocol == "wire_v1" {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "query": query.trim(),
+                "limit": limit.clamp(1, 10),
+            }))
+            .expect("valid json");
+            let resp = self
+                .client
+                .request("POST", "/v1/search/themes", Some(&body), &[])
+                .await?;
+            if resp.status != 200 {
+                return Err(DomainError::new(
+                    "upstream_error",
+                    "semantic_search",
+                    "wire_v1 search/themes returned non-200 status",
+                )
+                .into());
+            }
+            #[derive(Deserialize)]
+            struct WireResp {
+                #[serde(default)]
+                items: Vec<NormalizedThemeHit>,
+            }
+            let parsed: WireResp = serde_json::from_slice(&resp.body).map_err(|_| {
+                DomainError::new("upstream_decode", "semantic_search", "invalid wire_v1 json")
+            })?;
+            return Ok(parsed
+                .items
+                .into_iter()
+                .filter(|h| h.relevance_score.is_finite())
+                .map(|mut h| {
+                    h.relevance_score = h.relevance_score.clamp(0.0, 1.0);
+                    h
+                })
+                .collect());
+        }
+        let raw = self.search_themes(query, limit).await?;
+        Ok(raw
+            .into_iter()
+            .filter_map(|h| {
+                let logit = h.rerank_score?;
+                Some(NormalizedThemeHit {
+                    board_code: h.board_code,
+                    board_name: h.title,
+                    relevance_score: normalize_logit_to_unit_score(logit),
+                    evidence: format!("rerank={logit:.2}"),
+                })
+            })
+            .collect())
+    }
+
+    /// Port-normalized theme-member search (`relevance_score ∈ [0.0, 1.0]`, RFC-0007 §3).
+    pub async fn search_theme_members_normalized(
+        &self,
+        board_code: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<NormalizedMemberHit>> {
+        if self.protocol == "wire_v1" {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "board_code": board_code.trim(),
+                "query": query.trim(),
+                "limit": limit.clamp(1, 10),
+            }))
+            .expect("valid json");
+            let resp = self
+                .client
+                .request("POST", "/v1/search/theme-members", Some(&body), &[])
+                .await?;
+            if resp.status != 200 {
+                return Err(DomainError::new(
+                    "upstream_error",
+                    "semantic_search",
+                    "wire_v1 search/theme-members returned non-200 status",
+                )
+                .into());
+            }
+            #[derive(Deserialize)]
+            struct WireResp {
+                #[serde(default)]
+                items: Vec<NormalizedMemberHit>,
+            }
+            let parsed: WireResp = serde_json::from_slice(&resp.body).map_err(|_| {
+                DomainError::new("upstream_decode", "semantic_search", "invalid wire_v1 json")
+            })?;
+            return Ok(parsed
+                .items
+                .into_iter()
+                .filter(|h| h.relevance_score.is_finite())
+                .map(|mut h| {
+                    h.relevance_score = h.relevance_score.clamp(0.0, 1.0);
+                    h
+                })
+                .collect());
+        }
+        let raw = self.search_theme_members(board_code, query, limit).await?;
+        Ok(raw
+            .into_iter()
+            .filter_map(|h| {
+                let logit = h.rerank_score?;
+                Some(NormalizedMemberHit {
+                    board_code: h.board_code,
+                    security_id: h.security_id,
+                    relevance_score: normalize_logit_to_unit_score(logit),
+                    evidence: format!("rerank={logit:.2}"),
+                })
+            })
+            .collect())
     }
 
     /// Match a news query against the `cn_themes` corpus (398 CLS concept profiles).
@@ -698,7 +463,7 @@ impl KnowledgeGateway {
     }
 
     /// Search historical similar news strictly BEFORE `before` (point-in-time safe!).
-    /// Uses fast `hybrid-v2` (~100ms) for interactive Web UI lookups.
+    /// Supports both `wire_v1` (`POST /v1/search/similar-news`) and `knowledge_platform_v2`.
     pub async fn search_similar_news(
         &self,
         query: &str,
@@ -706,11 +471,82 @@ impl KnowledgeGateway {
         limit: usize,
         exclude_public_id: Option<&str>,
     ) -> Result<Vec<SimilarNewsHit>> {
+        let lim = limit.clamp(1, 15);
+        if self.protocol == "wire_v1" {
+            let q = query.trim();
+            if q.is_empty() {
+                return Ok(Vec::new());
+            }
+            let body = serde_json::to_vec(&serde_json::json!({
+                "query": q,
+                "before": before.to_rfc3339(),
+                "exclude_public_id": exclude_public_id,
+                "limit": lim,
+            }))
+            .expect("valid json");
+            let resp = self
+                .client
+                .request("POST", "/v1/search/similar-news", Some(&body), &[])
+                .await?;
+            if resp.status != 200 {
+                return Err(DomainError::new(
+                    "upstream_error",
+                    "semantic_search",
+                    "wire_v1 search/similar-news returned non-200 status",
+                )
+                .into());
+            }
+            #[derive(Deserialize)]
+            struct WireItem {
+                public_id: String,
+                published_at: Option<String>,
+                title: String,
+                #[serde(default)]
+                snippet: String,
+                #[serde(default)]
+                similarity_score: Option<f64>,
+            }
+            #[derive(Deserialize)]
+            struct WireResp {
+                #[serde(default)]
+                items: Vec<WireItem>,
+            }
+            let parsed: WireResp = serde_json::from_slice(&resp.body).map_err(|_| {
+                DomainError::new("upstream_decode", "semantic_search", "invalid wire_v1 json")
+            })?;
+            let mut out = Vec::new();
+            for it in parsed.items {
+                if exclude_public_id.is_some_and(|ex| ex == it.public_id) {
+                    continue;
+                }
+                let parsed_pub = it
+                    .published_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                // Enforce client-side PIT boundary even against untrusted external wire_v1 servers.
+                if parsed_pub.is_some_and(|dt| dt >= before) {
+                    continue;
+                }
+                out.push(SimilarNewsHit {
+                    public_id: it.public_id,
+                    published_at: parsed_pub,
+                    title: it.title,
+                    snippet: it.snippet.chars().take(200).collect(),
+                    rerank_score: None,
+                    fusion_score: None,
+                    vector_similarity: it.similarity_score,
+                });
+                if out.len() >= lim {
+                    break;
+                }
+            }
+            return Ok(out);
+        }
         let q: String = query.trim().chars().take(68).collect();
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        let lim = limit.clamp(1, 15);
         let req = KpHybridSearchReq {
             query: q,
             profile: "hybrid-v2".into(),
@@ -751,7 +587,7 @@ impl KnowledgeGateway {
     }
 
     /// Call `knowledge-platform`'s domain-agnostic `POST /v2/extract` endpoint with a
-    /// caller-declared rubric and JSON Schema (strictly over local HTTP, zero extra crates).
+    /// caller-declared rubric and JSON Schema (over unified TLS/Auth OutboundHttpClient).
     pub async fn extract_structured(
         &self,
         task_id: &str,
@@ -771,15 +607,11 @@ impl KnowledgeGateway {
         };
         let body = serde_json::to_vec(&req)
             .map_err(|_| DomainError::invalid("extract_req", "failed to serialize extract req"))?;
-        let (status, resp_bytes) = http_request(
-            &self.base,
-            &self.pool,
-            "POST",
-            "/v2/extract",
-            Some(&body),
-            Duration::from_secs(30),
-        )
-        .await?;
+        let resp = self
+            .client
+            .request("POST", "/v2/extract", Some(&body), &[])
+            .await?;
+        let (status, resp_bytes) = (resp.status, resp.body);
         if status != 200 {
             let snippet: String = String::from_utf8_lossy(&resp_bytes)
                 .chars()
@@ -880,24 +712,63 @@ fn percent_encode_rfc3339(s: &str) -> String {
 
 #[derive(Clone, Debug)]
 pub struct NewsFeedClient {
-    base: ParsedHttpUrl,
-    timeout: Duration,
-    pool: Arc<HttpConnPool>,
+    client: OutboundHttpClient,
+    protocol: String,
 }
 
 impl NewsFeedClient {
     pub fn from_url(raw_url: &str) -> Result<Self> {
+        let client = OutboundHttpClient::new(
+            raw_url,
+            OutboundAuth::None,
+            OutboundRetryPolicy {
+                timeout: Duration::from_secs(15),
+                max_retries: 1,
+                ..OutboundRetryPolicy::default()
+            },
+        )?;
         Ok(Self {
-            base: parse_http_url(raw_url)?,
-            timeout: Duration::from_secs(15),
-            pool: Arc::new(HttpConnPool::default()),
+            client,
+            protocol: "news_feed_v1".into(),
         })
+    }
+
+    /// Construct from a `CapabilityBinding` honoring Tombstone semantics.
+    pub fn from_binding(binding: &CapabilityBinding) -> Option<Self> {
+        if binding.mode == CapabilityMode::Disabled {
+            return None;
+        }
+        let url = binding
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if let Some(ref tok_env) = binding.token_env
+            && !tok_env.trim().is_empty()
+            && binding.resolved_token().is_none()
+        {
+            return None;
+        }
+        let client = OutboundHttpClient::new(
+            url,
+            auth_from_binding(binding),
+            retry_policy_from_binding(binding),
+        )
+        .ok()?;
+        Some(Self {
+            client,
+            protocol: binding.provider.clone(),
+        })
+    }
+
+    pub fn protocol(&self) -> &str {
+        &self.protocol
     }
 
     pub async fn get_cursor(&self, consumer_id: &str) -> Result<i64> {
         let path = format!("/v1/news/cdc-cursors/{consumer_id}");
-        let (status, bytes) =
-            http_request(&self.base, &self.pool, "GET", &path, None, self.timeout).await?;
+        let resp = self.client.request("GET", &path, None, &[]).await?;
+        let (status, bytes) = (resp.status, resp.body);
         if status == 404 {
             return Ok(0);
         }
@@ -924,15 +795,8 @@ impl NewsFeedClient {
         let path = format!("/v1/news/cdc-cursors/{consumer_id}");
         let body =
             serde_json::to_vec(&serde_json::json!({ "lastSeq": last_seq })).expect("valid json");
-        let (status, bytes) = http_request(
-            &self.base,
-            &self.pool,
-            "PUT",
-            &path,
-            Some(&body),
-            self.timeout,
-        )
-        .await?;
+        let resp = self.client.request("PUT", &path, Some(&body), &[]).await?;
+        let (status, bytes) = (resp.status, resp.body);
         if status != 200 && status != 204 {
             let msg: String = String::from_utf8_lossy(&bytes).chars().take(160).collect();
             tracing::warn!(status, consumer_id, body = %msg, "news-feed-service put_cursor non-200");
@@ -949,8 +813,8 @@ impl NewsFeedClient {
     pub async fn fetch_cdc_outbox(&self, after_seq: i64, limit: usize) -> Result<CdcOutboxBatch> {
         let lim = limit.clamp(1, 200);
         let path = format!("/v1/news/cdc-outbox?after_seq={after_seq}&limit={lim}");
-        let (status, bytes) =
-            http_request(&self.base, &self.pool, "GET", &path, None, self.timeout).await?;
+        let resp = self.client.request("GET", &path, None, &[]).await?;
+        let (status, bytes) = (resp.status, resp.body);
         if status != 200 {
             tracing::warn!(
                 status,
@@ -1000,8 +864,8 @@ impl NewsFeedClient {
                 let path = format!(
                     "/v1/news/page?page={page}&pageSize={PAGE_SIZE}&from={from_enc}&to={to_enc}"
                 );
-                let (status, bytes) =
-                    http_request(&self.base, &self.pool, "GET", &path, None, self.timeout).await?;
+                let resp = self.client.request("GET", &path, None, &[]).await?;
+                let (status, bytes) = (resp.status, resp.body);
                 if status != 200 {
                     tracing::warn!(
                         status,
@@ -1100,8 +964,8 @@ impl NewsFeedClient {
         let path = format!(
             "/v1/news/page?page=1&pageSize={lim}&keyword={kw_enc}&from={from_enc}&to={to_enc}"
         );
-        let (status, bytes) =
-            http_request(&self.base, &self.pool, "GET", &path, None, self.timeout).await?;
+        let resp = self.client.request("GET", &path, None, &[]).await?;
+        let (status, bytes) = (resp.status, resp.body);
         if status != 200 {
             tracing::warn!(status, keyword = %kw, "news-feed-service search_by_keyword non-200");
             return Err(DomainError::new(
@@ -1121,8 +985,8 @@ impl NewsFeedClient {
     pub async fn fetch_recent_page(&self, limit: usize) -> Result<Vec<CdcNewsArticle>> {
         let lim = limit.clamp(1, 200);
         let path = format!("/v1/news/page?limit={lim}");
-        let (status, bytes) =
-            http_request(&self.base, &self.pool, "GET", &path, None, self.timeout).await?;
+        let resp = self.client.request("GET", &path, None, &[]).await?;
+        let (status, bytes) = (resp.status, resp.body);
         if status != 200 {
             tracing::warn!(status, "news-feed-service fetch_recent_page non-200");
             return Err(DomainError::new(
@@ -1155,20 +1019,56 @@ fn percent_encode_utf8(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[test]
-    fn parses_local_http_urls() {
-        let u = parse_http_url("http://127.0.0.1:18090/").unwrap();
-        assert_eq!(u.host, "127.0.0.1");
-        assert_eq!(u.port, 18090);
-        assert_eq!(u.base_path, "");
-        assert!(parse_http_url("https://example.com").is_err());
-    }
+    #[tokio::test]
+    async fn wire_v1_similar_news_enforces_client_side_pit_cutoff() {
+        use axum::{Json, Router, routing::post};
+        let app = Router::new().route(
+            "/v1/search/similar-news",
+            post(|| async {
+                Json(serde_json::json!({
+                    "items": [
+                        {
+                            "public_id": "past-1",
+                            "published_at": "2026-12-01T08:00:00Z",
+                            "title": "过往政策",
+                            "snippet": "合法历史新闻",
+                            "similarity_score": 0.88
+                        },
+                        {
+                            "public_id": "future-leak",
+                            "published_at": "2026-12-20T09:00:00Z",
+                            "title": "未来新闻",
+                            "snippet": "必须被客户端PIT过滤",
+                            "similarity_score": 0.99
+                        }
+                    ]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    #[test]
-    fn decodes_chunked_transfer_encoding() {
-        let raw = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
-        assert_eq!(decode_chunked(raw).unwrap(), b"Wikipedia");
+        let binding = CapabilityBinding {
+            mode: CapabilityMode::External,
+            provider: "wire_v1".into(),
+            url: Some(format!("http://{addr}")),
+            ..CapabilityBinding::default()
+        };
+        let gw = KnowledgeGateway::from_binding(&binding).unwrap();
+        let cutoff = DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let hits = gw
+            .search_similar_news("算力政策", cutoff, 5, None)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].public_id, "past-1");
+        server.abort();
     }
 
     #[tokio::test]

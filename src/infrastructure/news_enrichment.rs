@@ -19,7 +19,6 @@ use crate::{
         news_enrichment::{
             EnrichedStockLink, EnrichedThemeLink, MatchMethod, NEWS_ENRICHMENT_VERSION,
             NewsEnrichmentRecord, compute_enrichment_hash, should_run_semantic_enrichment,
-            sigmoid_score,
         },
         news_scoring::{
             L2_EXTRACT_RUBRIC, L2_EXTRACT_TASK_ID, apply_historical_novelty_check,
@@ -35,8 +34,10 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::watch;
 
 pub const DEFAULT_CDC_CONSUMER_ID: &str = "dx-news-enrichment";
-const THEME_RERANK_MIN_LOGIT: f64 = 0.60;
-const MEMBER_RERANK_MIN_LOGIT: f64 = 0.0;
+/// Normalized `[0.0, 1.0]` relevance score thresholds (equivalent to `sigmoid(0.60) ≈ 0.645`
+/// and `sigmoid(0.0) = 0.50`, vendor-agnostic per RFC-0007 §3).
+const THEME_RELEVANCE_MIN_SCORE: f64 = 0.645;
+const MEMBER_RELEVANCE_MIN_SCORE: f64 = 0.50;
 
 struct EnrichmentCatalog {
     cls_index: BoardKeywordIndex,
@@ -477,14 +478,11 @@ impl PgStore {
                 .take(68)
                 .collect::<String>()
             };
-            match gateway.search_themes(&query, 3).await {
+            match gateway.search_themes_normalized(&query, 3).await {
                 Ok(hits) => {
-                    semantic_provider = Some("knowledge-platform/hybrid-rerank-v2".into());
+                    semantic_provider = Some(format!("{}/hybrid-rerank", gateway.protocol()));
                     for h in hits {
-                        let Some(logit) = h.rerank_score else {
-                            continue;
-                        };
-                        if logit < THEME_RERANK_MIN_LOGIT {
+                        if h.relevance_score < THEME_RELEVANCE_MIN_SCORE {
                             continue;
                         }
                         if seen_boards.insert(h.board_code.clone()) {
@@ -492,15 +490,13 @@ impl PgStore {
                                 .board_names
                                 .get(&h.board_code)
                                 .cloned()
-                                .unwrap_or_else(|| h.title.clone());
+                                .unwrap_or_else(|| h.board_name.clone());
                             theme_links.push(EnrichedThemeLink {
                                 board_code: h.board_code,
                                 board_name: bname,
                                 match_method: MatchMethod::RagHybridRerank,
-                                relevance_score: Some(
-                                    (sigmoid_score(logit) * 10_000.0).round() / 10_000.0,
-                                ),
-                                matched_evidence: format!("rerank={logit:.2}"),
+                                relevance_score: Some(h.relevance_score),
+                                matched_evidence: h.evidence,
                             });
                         }
                     }
@@ -526,12 +522,12 @@ impl PgStore {
                 let member_results = match top_codes.as_slice() {
                     [b0] => vec![(
                         b0.as_str(),
-                        gateway.search_theme_members(b0, &query, 3).await,
+                        gateway.search_theme_members_normalized(b0, &query, 3).await,
                     )],
                     [b0, b1] => {
                         let (r0, r1) = tokio::join!(
-                            gateway.search_theme_members(b0, &query, 3),
-                            gateway.search_theme_members(b1, &query, 3),
+                            gateway.search_theme_members_normalized(b0, &query, 3),
+                            gateway.search_theme_members_normalized(b1, &query, 3),
                         );
                         vec![(b0.as_str(), r0), (b1.as_str(), r1)]
                     }
@@ -541,10 +537,7 @@ impl PgStore {
                     match res {
                         Ok(mhits) => {
                             for mh in mhits {
-                                let Some(logit) = mh.rerank_score else {
-                                    continue;
-                                };
-                                if logit < MEMBER_RERANK_MIN_LOGIT {
+                                if mh.relevance_score < MEMBER_RELEVANCE_MIN_SCORE {
                                     continue;
                                 }
                                 if seen_sec.insert((mh.board_code.clone(), mh.security_id.clone()))
@@ -559,10 +552,8 @@ impl PgStore {
                                         security_id: mh.security_id,
                                         security_name: sname,
                                         match_method: MatchMethod::RagHybridRerank,
-                                        relevance_score: Some(
-                                            (sigmoid_score(logit) * 10_000.0).round() / 10_000.0,
-                                        ),
-                                        matched_evidence: format!("rerank={logit:.2}"),
+                                        relevance_score: Some(mh.relevance_score),
+                                        matched_evidence: mh.evidence,
                                     });
                                 }
                             }

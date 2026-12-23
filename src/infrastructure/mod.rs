@@ -3,6 +3,7 @@ pub mod cache;
 pub mod daily_brief;
 pub mod database;
 pub mod deploy_config;
+pub mod http_client;
 pub mod knowledge_gateway;
 pub mod ledger_audit;
 pub mod news_enrichment;
