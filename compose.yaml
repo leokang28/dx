@@ -26,13 +26,37 @@ services:
     command: ["serve", "--bind", "127.0.0.1:${DX_HTTP_PORT:-18080}"]
     environment:
       DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
+      DX_POLICY_FILE: /run/dx/dx-policy.toml
+      DX_DEPLOY_FILE: /run/dx/dx-deploy.toml
+      DX_SOURCE_ENV_FILE: /run/dx/source.env
       DX_KNOWLEDGE_URL: ${DX_KNOWLEDGE_URL:-http://127.0.0.1:18090}
       DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
-      DX_SOURCE_ENV_FILE: /run/dx/source.env
+      DX_MARKET_SQL_PROFILE: ${DX_MARKET_SQL_PROFILE:-}
+      DX_NORMALIZED_BRIEF_STORAGE: ${DX_NORMALIZED_BRIEF_STORAGE:-0}
+      DX_OPEN_API_LOCAL_ONLY: ${DX_OPEN_API_LOCAL_ONLY:-1}
+      DX_NOTIFY_FEISHU_WEBHOOK: ${DX_NOTIFY_FEISHU_WEBHOOK:-}
+      DX_NOTIFY_FEISHU_SECRET: ${DX_NOTIFY_FEISHU_SECRET:-}
+      DX_NOTIFY_WECOM_WEBHOOK: ${DX_NOTIFY_WECOM_WEBHOOK:-}
+      DX_AI_BASE_URL: ${DX_AI_BASE_URL:-}
+      DX_AI_API_KEY: ${DX_AI_API_KEY:-}
+      DX_AI_MODEL: ${DX_AI_MODEL:-}
+      DX_AI_HEARTBEAT_SECS: ${DX_AI_HEARTBEAT_SECS:-15}
     volumes:
       - type: bind
         source: ${DX_SOURCE_ENV_FILE:-./.env}
         target: /run/dx/source.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DX_POLICY_HOST_FILE:-./config/dx-policy.example.toml}
+        target: /run/dx/dx-policy.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DX_DEPLOY_HOST_FILE:-./config/dx-deploy.example.toml}
+        target: /run/dx/dx-deploy.toml
         read_only: true
         bind:
           create_host_path: false
@@ -69,11 +93,30 @@ services:
       - /var/lib/dx/briefs
     environment:
       DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
+      DX_POLICY_FILE: /run/dx/dx-policy.toml
+      DX_DEPLOY_FILE: /run/dx/dx-deploy.toml
       DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
+      DX_MARKET_SQL_PROFILE: ${DX_MARKET_SQL_PROFILE:-}
+      DX_NORMALIZED_BRIEF_STORAGE: ${DX_NORMALIZED_BRIEF_STORAGE:-0}
+      DX_NOTIFY_FEISHU_WEBHOOK: ${DX_NOTIFY_FEISHU_WEBHOOK:-}
+      DX_NOTIFY_FEISHU_SECRET: ${DX_NOTIFY_FEISHU_SECRET:-}
+      DX_NOTIFY_WECOM_WEBHOOK: ${DX_NOTIFY_WECOM_WEBHOOK:-}
     volumes:
       - type: bind
         source: ${DX_SOURCE_ENV_FILE:-./.env}
         target: /run/dx/source.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DX_POLICY_HOST_FILE:-./config/dx-policy.example.toml}
+        target: /run/dx/dx-policy.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DX_DEPLOY_HOST_FILE:-./config/dx-deploy.example.toml}
+        target: /run/dx/dx-deploy.toml
         read_only: true
         bind:
           create_host_path: false
@@ -100,8 +143,24 @@ services:
       - "48"
     environment:
       DATABASE_URL: postgres://dx_app:${DX_DB_APP_PASSWORD:?set DX_DB_APP_PASSWORD}@${DX_PG_HOST:-127.0.0.1}:${DX_PG_PORT:-5432}/dx_v2
+      DX_POLICY_FILE: /run/dx/dx-policy.toml
+      DX_DEPLOY_FILE: /run/dx/dx-deploy.toml
       DX_NEWS_FEED_URL: ${DX_NEWS_FEED_URL:-http://127.0.0.1:18040}
       DX_KNOWLEDGE_URL: ${DX_KNOWLEDGE_URL:-http://127.0.0.1:18090}
+      DX_L2_EXTRACT_ENABLED: ${DX_L2_EXTRACT_ENABLED:-1}
+    volumes:
+      - type: bind
+        source: ${DX_POLICY_HOST_FILE:-./config/dx-policy.example.toml}
+        target: /run/dx/dx-policy.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DX_DEPLOY_HOST_FILE:-./config/dx-deploy.example.toml}
+        target: /run/dx/dx-deploy.toml
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
