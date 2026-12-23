@@ -6,7 +6,7 @@
 //! - Preserves ALL failed samples, explicitly reports `sample_count`, downside tail risk
 //!   (`big_drawdown_rate_1d`), and `small_sample_warning` when `n < 10`.
 use super::{
-    anomaly::approx_limit_threshold,
+    anomaly::approx_limit_threshold_on,
     daily_brief::{BoardLinkageSnapshot, DailyLinkageBrief},
     news_scoring::AuthorityTier,
 };
@@ -332,7 +332,7 @@ fn eval_stock_outcome(
     };
     let close_1d = (adj_c1 / adj_ct) - 1.0;
     let excess_1d = win.mkt_1d.map(|m| close_1d - m);
-    let lim_th = approx_limit_threshold(sec_id, sec_name);
+    let lim_th = approx_limit_threshold_on(sec_id, sec_name, win.d_1);
     let upgraded_1d = Some(close_1d >= lim_th);
 
     let (close_3d, max_gain_3d) = if let Some(date3) = win.d_3
@@ -859,7 +859,7 @@ pub fn compute_signal_scorecard_from_days(
             };
             total_carrier_signals += 1;
             let win = out.close_1d.map(|c| c > 0.0);
-            let lim_th = approx_limit_threshold(&st.security_id, &st.security_name);
+            let lim_th = approx_limit_threshold_on(&st.security_id, &st.security_name, d_t);
             let is_late = st.seal_quality.as_deref() == Some("late_raid")
                 || st.first_seal_time.as_deref().is_some_and(|t| t >= "14:15")
                 || st.last_seal_time.as_deref().is_some_and(|t| t >= "14:15");
@@ -1401,5 +1401,97 @@ mod tests {
         assert!(late_b.small_sample_warning);
         assert_eq!(late_b.fail_count, 1);
         assert_eq!(late_b.cases[0].verdict, "证伪");
+    }
+
+    #[test]
+    fn scorecard_uses_date_aware_limit_threshold_for_pre_reform_chinext() {
+        let d_t = NaiveDate::from_ymd_opt(2020, 7, 15).unwrap();
+        let d_1 = NaiveDate::from_ymd_opt(2020, 7, 16).unwrap();
+        let days = vec![
+            ScorecardDaySummary {
+                market_session_date: d_t,
+                equal_weight_mean_ret: Some(0.01),
+                has_minute_data: true,
+                top10_board_codes: vec!["cls80001".into()],
+                mainline_top5: vec![ScorecardBoardRef {
+                    board_code: "cls80001".into(),
+                    board_name: "芯片".into(),
+                    rank: 1,
+                    board_amount_billion_cny: 120.0,
+                    trap_verdict: Some("clean".into()),
+                    trap_label: None,
+                    top_authority_tier: None,
+                    front_run_risk: false,
+                    members: vec![("300001.SZ".into(), "特锐德".into())],
+                }],
+                evening_top5: Vec::new(),
+                carriers: vec![ScorecardCarrierRef {
+                    security_id: "300001.SZ".into(),
+                    security_name: "特锐德".into(),
+                    board_name: "芯片".into(),
+                    board_rank: 1,
+                    board_has_one_word: false,
+                    is_one_word: false,
+                    streak_days: Some(1),
+                    first_seal_time: Some("09:42".into()),
+                    last_seal_time: Some("09:42".into()),
+                    open_board_count: Some(0),
+                    turnover_health: Some("健康换手".into()),
+                    primary_theme_code: Some("cls80001".into()),
+                    seal_quality: Some("early_iron".into()),
+                    carrier_note: None,
+                    role_tag: Some("弹性先锋".into()),
+                    anomaly_status: None,
+                    amount_billion_cny: 12.0,
+                }],
+            },
+            ScorecardDaySummary {
+                market_session_date: d_1,
+                equal_weight_mean_ret: Some(0.005),
+                has_minute_data: false,
+                top10_board_codes: Vec::new(),
+                mainline_top5: Vec::new(),
+                evening_top5: Vec::new(),
+                carriers: Vec::new(),
+            },
+        ];
+        let mut bars: HashMap<String, HashMap<NaiveDate, ScorecardBar>> = HashMap::new();
+        let mut m = HashMap::new();
+        m.insert(
+            d_t,
+            ScorecardBar {
+                open: 10.0,
+                high: 10.0,
+                close: 10.0,
+                adj_factor: 1.0,
+            },
+        );
+        // +10.0% on 2020-07-16 (before 2020-08-24 ChiNext 20% reform) MUST count as 10% limit-up
+        // upgrade, and MUST NOT enter the 20cm carrier bucket.
+        m.insert(
+            d_1,
+            ScorecardBar {
+                open: 10.5,
+                high: 11.0,
+                close: 11.0,
+                adj_factor: 1.0,
+            },
+        );
+        bars.insert("300001.SZ".into(), m);
+
+        let sc = compute_signal_scorecard_from_days(&days, &bars, 25);
+        let early_b = sc
+            .carrier_buckets
+            .iter()
+            .find(|b| b.key == "carrier_early_turnover")
+            .unwrap();
+        assert_eq!(early_b.sample_count, 1);
+        assert_eq!(early_b.upgrade_or_retain_rate_1d, Some(1.0));
+        let b20 = sc
+            .carrier_buckets
+            .iter()
+            .find(|b| b.key == "carrier_20cm")
+            .unwrap();
+        assert_eq!(b20.sample_count, 0);
     }
 }

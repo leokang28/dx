@@ -238,13 +238,8 @@ impl PgStore {
                     },
                 ));
             }
-            if let Ok(mut guard) = self.legacy_rot_meta_cache.write() {
-                if guard.len() > 2000 {
-                    guard.clear();
-                }
-                for (id, extras) in parsed_batch {
-                    guard.insert(id, extras);
-                }
+            for (id, extras) in parsed_batch {
+                self.legacy_rot_meta_cache.insert(id, extras);
             }
         }
         Ok(())
@@ -276,12 +271,10 @@ impl PgStore {
         .bind(cap)
         .fetch_all(&self.pool)
         .await?;
-        let missing: Vec<Uuid> = {
-            let guard = self.legacy_rot_meta_cache.read().ok();
-            ids.into_iter()
-                .filter(|id| !guard.as_ref().is_some_and(|g| g.contains_key(id)))
-                .collect()
-        };
+        let missing: Vec<Uuid> = ids
+            .into_iter()
+            .filter(|id| self.legacy_rot_meta_cache.get(id).is_none())
+            .collect();
         let count = missing.len();
         self.ensure_legacy_rotation_extras(&missing).await?;
         Ok(count)
@@ -391,13 +384,12 @@ impl PgStore {
 
         // Phase 2: Populate immutable legacy extras ONLY for row IDs not already cached in RAM.
         let missing_ids: Vec<Uuid> = {
-            let guard = self.legacy_rot_meta_cache.read().ok();
             let mut miss = Vec::new();
             for row in &rows {
                 let has_inline: bool = row.try_get("has_inline_extras")?;
                 if !has_inline {
                     let id: Uuid = row.try_get("id")?;
-                    if !guard.as_ref().is_some_and(|g| g.contains_key(&id)) {
+                    if self.legacy_rot_meta_cache.get(&id).is_none() {
                         miss.push(id);
                     }
                 }
@@ -459,15 +451,12 @@ impl PgStore {
         let mut dates = Vec::with_capacity(n_days);
         let mut board_map: HashMap<String, (String, Vec<Option<RotationDayCell>>)> = HashMap::new();
         let legacy_snap: HashMap<Uuid, LegacyRotationExtras> = {
-            let guard = self.legacy_rot_meta_cache.read().ok();
             let mut mp = HashMap::new();
-            if let Some(g) = guard {
-                for row in &rows {
-                    if let Ok(id) = row.try_get::<Uuid, _>("id")
-                        && let Some(ex) = g.get(&id)
-                    {
-                        mp.insert(id, ex.clone());
-                    }
+            for row in &rows {
+                if let Ok(id) = row.try_get::<Uuid, _>("id")
+                    && let Some(ex) = self.legacy_rot_meta_cache.get(&id)
+                {
+                    mp.insert(id, ex);
                 }
             }
             mp

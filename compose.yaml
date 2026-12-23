@@ -39,6 +39,12 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/${DX_HTTP_PORT:-18080} && printf 'GET /health/live HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"live\"' <&3"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
     stop_grace_period: 20s
     restart: unless-stopped
   migrate:
@@ -76,6 +82,11 @@ services:
         target: /var/lib/dx/briefs
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "test -d /proc/1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
     stop_grace_period: 30s
     restart: unless-stopped
   news-enricher:
@@ -94,6 +105,11 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "test -d /proc/1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
     stop_grace_period: 20s
     restart: unless-stopped
 volumes:

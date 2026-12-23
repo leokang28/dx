@@ -62,6 +62,7 @@ pub async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
         .acquire_timeout(Duration::from_secs(5))
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
+        .test_before_acquire(true)
         .after_connect(|conn, _| {
             Box::pin(async move {
                 sqlx::query("SET statement_timeout = '10s'")
