@@ -182,26 +182,70 @@ impl PgStore {
         Ok(out)
     }
 
-    /// Drain available CDC outbox batches from `news-feed-service`, enrich articles via
-    /// deterministic rules + `knowledge-platform` (`18090`), persist immutable facts into
-    /// `dx_v2.news_enrichment`, and advance the durable remote consumer cursor.
+    fn resolve_cdc_feed_client(&self, cli_url_override: Option<&str>) -> Result<NewsFeedClient> {
+        let mut binding = self
+            .deploy_config()
+            .binding(crate::infrastructure::ports::CapabilityId::NewsCdcStream);
+        if binding.mode == crate::infrastructure::deploy_config::CapabilityMode::Disabled {
+            return Err(DomainError::invalid(
+                "news_cdc_stream",
+                "news_cdc_stream capability is disabled in dx-deploy configuration",
+            )
+            .into());
+        }
+        if let Some(u) = cli_url_override.map(str::trim).filter(|s| !s.is_empty()) {
+            binding.url = Some(u.to_string());
+        } else if let Some(existing) = self.news_feed_client() {
+            return Ok(existing.clone());
+        }
+        NewsFeedClient::from_binding(&binding).ok_or_else(|| {
+            DomainError::invalid(
+                "news_cdc_stream",
+                "invalid or incomplete news_cdc_stream binding (missing url or required token_env)",
+            )
+            .into()
+        })
+    }
+
+    fn resolve_enrichment_gateway(
+        &self,
+        cli_url_override: Option<&str>,
+    ) -> Option<KnowledgeGateway> {
+        let mut binding = self
+            .deploy_config()
+            .binding(crate::infrastructure::ports::CapabilityId::RagThemeMemberSearch);
+        if binding.mode == crate::infrastructure::deploy_config::CapabilityMode::Disabled {
+            return None;
+        }
+        if let Some(u) = cli_url_override.map(str::trim).filter(|s| !s.is_empty()) {
+            binding.url = Some(u.to_string());
+            return KnowledgeGateway::from_binding(&binding);
+        }
+        self.knowledge_gateway()
+            .cloned()
+            .or_else(|| KnowledgeGateway::from_binding(&binding))
+    }
+
+    /// Drain available CDC outbox batches from configured `news_cdc_stream`, enrich articles via
+    /// deterministic rules + configured `rag_theme_member_search` / `llm_l2_extract`, persist immutable
+    /// facts into `dx_v2.news_enrichment`, and advance the durable remote consumer cursor.
     #[allow(clippy::too_many_arguments)]
     pub async fn sync_news_enrichment_once(
         &self,
-        news_feed_url: &str,
-        knowledge_url: &str,
+        news_feed_url: Option<&str>,
+        knowledge_url: Option<&str>,
         consumer_id: &str,
         max_items: usize,
         semantic_lookback_hours: i64,
         max_semantic_calls: usize,
     ) -> Result<EnrichmentRunStats> {
         let catalog = self.load_enrichment_catalog().await?;
-        let feed = NewsFeedClient::from_url(news_feed_url)?;
-        let gateway = KnowledgeGateway::from_url(knowledge_url)?;
+        let feed = self.resolve_cdc_feed_client(news_feed_url)?;
+        let gateway = self.resolve_enrichment_gateway(knowledge_url);
         self.drain_cdc_batches(
             &catalog,
             &feed,
-            &gateway,
+            gateway.as_ref(),
             consumer_id,
             max_items,
             semantic_lookback_hours,
@@ -211,13 +255,13 @@ impl PgStore {
         .await
     }
 
-    /// Persistent CDC enrichment daemon: continuously consumes `news-feed-service` outbox,
-    /// enriches high-value articles via `knowledge-platform` (`18090`), and persists results.
+    /// Persistent CDC enrichment daemon: continuously consumes configured `news_cdc_stream` outbox,
+    /// enriches high-value articles via configured semantic gateway, and persists results.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_news_enrichment_daemon(
         &self,
-        news_feed_url: &str,
-        knowledge_url: &str,
+        news_feed_url: Option<&str>,
+        knowledge_url: Option<&str>,
         consumer_id: &str,
         poll_interval_secs: u64,
         semantic_lookback_hours: i64,
@@ -226,13 +270,16 @@ impl PgStore {
         let mut catalog = self.load_enrichment_catalog().await?;
         let mut catalog_loaded_at = std::time::Instant::now();
         let catalog_refresh_interval = std::time::Duration::from_secs(600);
-        let feed = NewsFeedClient::from_url(news_feed_url)?;
-        let gateway = KnowledgeGateway::from_url(knowledge_url)?;
+        let feed = self.resolve_cdc_feed_client(news_feed_url)?;
+        let gateway = self.resolve_enrichment_gateway(knowledge_url);
         let poll_dur = std::time::Duration::from_secs(poll_interval_secs.clamp(3, 120));
 
         tracing::info!(
-            news_feed_url,
-            knowledge_url,
+            news_protocol = feed.protocol(),
+            rag_protocol = gateway
+                .as_ref()
+                .map(KnowledgeGateway::protocol)
+                .unwrap_or("disabled"),
             consumer_id,
             poll_interval_secs,
             boards = catalog.board_names.len(),
@@ -262,7 +309,7 @@ impl PgStore {
                 .drain_cdc_batches(
                     &catalog,
                     &feed,
-                    &gateway,
+                    gateway.as_ref(),
                     consumer_id,
                     200,
                     semantic_lookback_hours,
@@ -310,7 +357,7 @@ impl PgStore {
         &self,
         catalog: &EnrichmentCatalog,
         feed: &NewsFeedClient,
-        gateway: &KnowledgeGateway,
+        gateway: Option<&KnowledgeGateway>,
         consumer_id: &str,
         max_items: usize,
         semantic_lookback_hours: i64,
@@ -413,7 +460,7 @@ impl PgStore {
     async fn enrich_single_article(
         &self,
         catalog: &EnrichmentCatalog,
-        gateway: &KnowledgeGateway,
+        gateway: Option<&KnowledgeGateway>,
         art: &CdcNewsArticle,
         semantic_cutoff: DateTime<Utc>,
         allow_semantic: bool,
@@ -462,7 +509,8 @@ impl PgStore {
         let mut semantic_failed = false;
         let mut semantic_provider = None;
 
-        let run_semantic = allow_semantic
+        let run_semantic = gateway.is_some()
+            && allow_semantic
             && published_at >= semantic_cutoff
             && should_run_semantic_enrichment(
                 &art.level,
@@ -472,7 +520,7 @@ impl PgStore {
                 theme_links.len(),
             );
 
-        if run_semantic {
+        if let Some(gateway) = gateway.filter(|_| run_semantic) {
             used_semantic = true;
             let clean_title = art
                 .title
@@ -594,7 +642,8 @@ impl PgStore {
             .binding(crate::infrastructure::ports::CapabilityId::LlmL2Extract)
             .mode
             != crate::infrastructure::deploy_config::CapabilityMode::Disabled;
-        let run_l2 = allow_semantic
+        let run_l2 = gateway.is_some()
+            && allow_semantic
             && !semantic_failed
             && published_at >= semantic_cutoff
             && (!theme_links.is_empty() || !stock_links.is_empty())
@@ -605,7 +654,7 @@ impl PgStore {
                 &art.title,
                 art.content.chars().count(),
             );
-        if run_l2 {
+        if let Some(gateway) = gateway.filter(|_| run_l2) {
             let query_short: String = art.title.trim().chars().take(68).collect();
             let pit_before = published_at - Duration::seconds(1);
             let similar_hits = gateway

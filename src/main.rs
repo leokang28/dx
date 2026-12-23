@@ -64,20 +64,14 @@ enum Command {
         #[arg(long)]
         markdown: bool,
     },
-    /// 异步新闻富化（单次消费 news-feed-service CDC Outbox，经由 knowledge-platform 18090 公共契约写入关联事实）。
+    /// 异步新闻富化（单次消费 news_cdc_stream CDC Outbox，按 dx-deploy.toml 协议配置写入关联事实）。
     NewsEnrichmentSync {
-        #[arg(
-            long,
-            env = "DX_NEWS_FEED_URL",
-            default_value = dx::infrastructure::knowledge_gateway::DEFAULT_NEWS_FEED_URL
-        )]
-        news_feed_url: String,
-        #[arg(
-            long,
-            env = "DX_KNOWLEDGE_URL",
-            default_value = dx::infrastructure::knowledge_gateway::DEFAULT_KNOWLEDGE_URL
-        )]
-        knowledge_url: String,
+        /// 可选覆盖新闻源 URL（省略时直接使用 dx-deploy.toml / DX_NEWS_FEED_URL 配置）。
+        #[arg(long)]
+        news_feed_url: Option<String>,
+        /// 可选覆盖语义检索服务 URL（省略时直接使用 dx-deploy.toml / DX_KNOWLEDGE_URL 配置）。
+        #[arg(long)]
+        knowledge_url: Option<String>,
         #[arg(
             long,
             default_value = dx::infrastructure::news_enrichment::DEFAULT_CDC_CONSUMER_ID
@@ -90,20 +84,14 @@ enum Command {
         #[arg(long, default_value_t = 80)]
         max_semantic_calls: usize,
     },
-    /// 常驻 CDC 新闻富化消费者：实时拉取 news-feed-service 增量新闻并通过 knowledge-platform (18090) 异步落盘概念与标的关联。
+    /// 常驻 CDC 新闻富化消费者：实时拉取增量新闻并按 dx-deploy.toml 协议配置异步落盘概念与标的关联。
     NewsEnrichmentDaemon {
-        #[arg(
-            long,
-            env = "DX_NEWS_FEED_URL",
-            default_value = dx::infrastructure::knowledge_gateway::DEFAULT_NEWS_FEED_URL
-        )]
-        news_feed_url: String,
-        #[arg(
-            long,
-            env = "DX_KNOWLEDGE_URL",
-            default_value = dx::infrastructure::knowledge_gateway::DEFAULT_KNOWLEDGE_URL
-        )]
-        knowledge_url: String,
+        /// 可选覆盖新闻源 URL（省略时直接使用 dx-deploy.toml / DX_NEWS_FEED_URL 配置）。
+        #[arg(long)]
+        news_feed_url: Option<String>,
+        /// 可选覆盖语义检索服务 URL（省略时直接使用 dx-deploy.toml / DX_KNOWLEDGE_URL 配置）。
+        #[arg(long)]
+        knowledge_url: Option<String>,
         #[arg(
             long,
             default_value = dx::infrastructure::news_enrichment::DEFAULT_CDC_CONSUMER_ID
@@ -454,8 +442,8 @@ async fn main() -> anyhow::Result<()> {
             let store = PgStore::new(pool);
             let stats = store
                 .sync_news_enrichment_once(
-                    &news_feed_url,
-                    &knowledge_url,
+                    news_feed_url.as_deref(),
+                    knowledge_url.as_deref(),
                     &consumer_id,
                     max_items,
                     semantic_lookback_hours,
@@ -474,8 +462,8 @@ async fn main() -> anyhow::Result<()> {
             let store = PgStore::new(pool);
             store
                 .run_news_enrichment_daemon(
-                    &news_feed_url,
-                    &knowledge_url,
+                    news_feed_url.as_deref(),
+                    knowledge_url.as_deref(),
                     &consumer_id,
                     poll_interval_secs,
                     semantic_lookback_hours,
