@@ -6,12 +6,12 @@ use crate::{
     application::error::Result,
     domain::{
         daily_brief::{
-            DailyLinkageBrief, build_next_day_watchlist_with_lights, compute_brief_hash,
-            evaluate_charter_position_tier_with_lights, evaluate_macro_lights,
+            DailyLinkageBrief, build_next_day_watchlist_with_policy, compute_brief_hash,
+            evaluate_charter_position_tier_with_policy, evaluate_macro_lights_with_policy,
         },
         ledger_audit::{
             BriefDayContext, LedgerAuditOptions, LedgerAuditReport, LedgerMarketBar,
-            LedgerMarketContext, audit_broker_ledger, extract_ledger_market_scope,
+            LedgerMarketContext, audit_broker_ledger_with_policy, extract_ledger_market_scope,
         },
     },
 };
@@ -272,6 +272,7 @@ async fn load_brief_cross_check(
                 })
                 .collect();
             let macro_ref = shared_macro.clone();
+            let policy_for_cross = store.loaded_policy().policy.clone();
             let computed = tokio::task::spawn_blocking(move || {
                 let mut batch_out = Vec::with_capacity(raw_items.len());
                 for (rd, stored_hash, brief_val) in raw_items {
@@ -289,13 +290,24 @@ async fn load_brief_cross_check(
                         .partition_point(|s| s.market_session_date < brief.market_session_date);
                     let start = cutoff.saturating_sub(121);
                     let hist_slice = &macro_ref[start..cutoff];
-                    let lights = evaluate_macro_lights(&brief, hist_slice);
-                    let charter = evaluate_charter_position_tier_with_lights(&brief, Some(&lights));
-                    let wl_codes: HashSet<String> =
-                        build_next_day_watchlist_with_lights(&brief, Some(&lights))
-                            .into_iter()
-                            .map(|w| w.security_id)
-                            .collect();
+                    let lights = evaluate_macro_lights_with_policy(
+                        &brief,
+                        hist_slice,
+                        &policy_for_cross.macro_lights,
+                    );
+                    let charter = evaluate_charter_position_tier_with_policy(
+                        &brief,
+                        Some(&lights),
+                        &policy_for_cross,
+                    );
+                    let wl_codes: HashSet<String> = build_next_day_watchlist_with_policy(
+                        &brief,
+                        Some(&lights),
+                        &policy_for_cross,
+                    )
+                    .into_iter()
+                    .map(|w| w.security_id)
+                    .collect();
                     let mut ml_codes = HashSet::new();
                     for b in brief.top_hot_concepts.iter().take(5) {
                         for s in &b.top_stocks {
@@ -359,8 +371,11 @@ pub async fn run_ledger_audit_service(
     }
     let text_owned = ledger_text.to_string();
     let opts_owned = opts.clone();
+    let charter_policy = store
+        .map(|st| st.loaded_policy().policy.charter_audit.clone())
+        .unwrap_or_default();
     let report = tokio::task::spawn_blocking(move || {
-        audit_broker_ledger(&text_owned, &opts_owned, market.as_ref())
+        audit_broker_ledger_with_policy(&text_owned, &opts_owned, market.as_ref(), &charter_policy)
     })
     .await
     .map_err(|_| {

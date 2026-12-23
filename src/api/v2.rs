@@ -4,9 +4,9 @@ use crate::{
     domain::{
         daily_brief::{
             PrevDayReconciliation, PrevDayWatchReconciliationItem,
-            build_compact_daily_brief_summary, build_market_anchors, build_next_day_watchlist_full,
-            build_next_day_watchlist_with_lights, evaluate_charter_position_tier_with_lights,
-            evaluate_macro_lights,
+            build_compact_daily_brief_summary_with_policy, build_market_anchors,
+            build_next_day_watchlist_full_with_policy, build_next_day_watchlist_with_policy,
+            evaluate_charter_position_tier_with_policy, evaluate_macro_lights_with_policy,
         },
         error::DomainError,
         ledger_audit::LedgerAuditOptions,
@@ -191,8 +191,10 @@ pub(crate) async fn load_or_build_daily_brief_body(
     );
     let brief = brief_res?;
     let prev_brief = prev_res.ok().flatten();
-    let macro_lights = evaluate_macro_lights(&brief, &macro_history);
-    let mut wl = build_next_day_watchlist_with_lights(&brief, Some(&macro_lights));
+    let policy_cfg = store.loaded_policy().policy.clone();
+    let macro_lights =
+        evaluate_macro_lights_with_policy(&brief, &macro_history, &policy_cfg.macro_lights);
+    let mut wl = build_next_day_watchlist_with_policy(&brief, Some(&macro_lights), &policy_cfg);
     let wl_ids: std::collections::BTreeSet<String> =
         wl.iter().map(|w| w.security_id.clone()).collect();
     let wl_id_refs: std::collections::BTreeSet<&str> = wl_ids.iter().map(String::as_str).collect();
@@ -201,7 +203,7 @@ pub(crate) async fn load_or_build_daily_brief_body(
     let wl_codes: Vec<String> = wl.iter().map(|w| w.security_id.clone()).collect();
     let prev_wl = prev_brief
         .as_ref()
-        .map(build_next_day_watchlist_full)
+        .map(|pb| build_next_day_watchlist_full_with_policy(pb, &policy_cfg.watchlist))
         .unwrap_or_default();
     let prev_codes: Vec<String> = prev_wl.iter().map(|w| w.security_id.clone()).collect();
 
@@ -270,9 +272,10 @@ pub(crate) async fn load_or_build_daily_brief_body(
             })
         });
 
-        let mut cg_val = serde_json::to_value(evaluate_charter_position_tier_with_lights(
+        let mut cg_val = serde_json::to_value(evaluate_charter_position_tier_with_policy(
             &brief,
             Some(&macro_lights),
+            &policy_cfg,
         ))
         .unwrap();
         if let Some(cg_obj) = cg_val.as_object_mut() {
@@ -370,10 +373,13 @@ async fn get_daily_brief_compact(
         store.load_recent_macro_history(probe.market_session_date, 121),
     );
     let brief = brief_res?;
+    let policy_cfg = store.loaded_policy().policy.clone();
     let body = tokio::task::spawn_blocking(move || {
-        let lights = evaluate_macro_lights(&brief, &macro_history);
-        let wl = build_next_day_watchlist_with_lights(&brief, Some(&lights));
-        let summary = build_compact_daily_brief_summary(&brief, &lights, &wl);
+        let lights =
+            evaluate_macro_lights_with_policy(&brief, &macro_history, &policy_cfg.macro_lights);
+        let wl = build_next_day_watchlist_with_policy(&brief, Some(&lights), &policy_cfg);
+        let summary =
+            build_compact_daily_brief_summary_with_policy(&brief, &lights, &wl, &policy_cfg);
         let plain = Bytes::from(serde_json::to_vec(&summary).unwrap_or_default());
         CachedHttpBody::from_bytes(plain)
     })

@@ -8,6 +8,7 @@ use crate::domain::{
     market_catalog::{CompactDailyBar, SecurityMeta},
     microstructure::StockMicrostructure,
     news_scoring::POLICY_BACKING_LOOKBACK_DAYS,
+    policy_config::HeatWeightsPolicy,
 };
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
 use std::collections::{BTreeSet, HashMap};
@@ -151,10 +152,11 @@ fn weighted_observed(parts: &[(Option<f64>, f64)], fallback: f64) -> f64 {
     }
 }
 
-pub(super) fn attach_heat_scores(
+pub(super) fn attach_heat_scores_with_policy(
     snaps: &mut [BoardLinkageSnapshot],
     raw: &[RawHeatMetrics],
     total_market_amount_yi: f64,
+    heat_policy: &HeatWeightsPolicy,
 ) {
     if snaps.is_empty() || snaps.len() != raw.len() {
         return;
@@ -246,21 +248,27 @@ pub(super) fn attach_heat_scores(
         let resilience_score = weighted_observed(&[(p_cpos[i], 0.55), (p_hsup[i], 0.45)], 50.0);
         let catalyst_score = p_cat[i].unwrap_or(0.0);
         // Empirical capacity guardrail on full A-share sessions (>=2000亿):
-        // sub-2.0% market-turnover-share concepts without >=3 consecutive-board depth lag in
-        // T+1 persistence -> smoothly dampens micro hijacking across both 8000亿 and 2.3万亿 regimes.
-        let cap_scale =
-            if full_market_mode && r.market_amount_share < 0.020 && r.cont_lu_non_st_n < 3 {
-                let frac = (1.0 + (r.market_amount_share.max(0.0) / 0.005)).ln()
-                    / (1.0 + 0.020 / 0.005_f64).ln();
-                (0.76 + 0.24 * frac).clamp(0.76, 1.0)
-            } else {
-                1.0
-            };
-        let composite_score = ((0.25 * deviation_score
-            + 0.25 * capital_score
-            + 0.25 * leader_score
-            + 0.15 * resilience_score
-            + 0.10 * catalyst_score)
+        // sub-capacity_floor_share market-turnover-share concepts without >=3 consecutive-board
+        // depth lag in T+1 persistence -> smoothly dampens micro hijacking across regimes.
+        let floor_share = heat_policy.capacity_floor_share.clamp(0.0, 0.5);
+        let min_damper = heat_policy.capacity_min_damper.clamp(0.01, 1.0);
+        let cap_scale = if full_market_mode
+            && floor_share > 0.0
+            && r.market_amount_share < floor_share
+            && r.cont_lu_non_st_n < 3
+        {
+            let ref_unit = (floor_share / 4.0).max(1e-6);
+            let frac = (1.0 + (r.market_amount_share.max(0.0) / ref_unit)).ln()
+                / (1.0 + floor_share / ref_unit).ln();
+            (min_damper + (1.0 - min_damper) * frac).clamp(min_damper, 1.0)
+        } else {
+            1.0
+        };
+        let composite_score = ((heat_policy.weighted_excess * deviation_score
+            + heat_policy.volume_liquidity * capital_score
+            + heat_policy.leader_echelon * leader_score
+            + heat_policy.close_resilience * resilience_score
+            + heat_policy.news_catalyst * catalyst_score)
             * cap_scale)
             .clamp(0.0, 100.0);
 

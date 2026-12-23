@@ -85,7 +85,21 @@ pub fn build_compact_daily_brief_summary(
     macro_lights: &MacroLights,
     watchlist: &[NextDayWatchItem],
 ) -> CompactDailyBriefSummary {
-    let guidance = evaluate_charter_position_tier_with_lights(brief, Some(macro_lights));
+    build_compact_daily_brief_summary_with_policy(
+        brief,
+        macro_lights,
+        watchlist,
+        &crate::domain::policy_config::DxPolicyConfig::default(),
+    )
+}
+
+pub fn build_compact_daily_brief_summary_with_policy(
+    brief: &DailyLinkageBrief,
+    macro_lights: &MacroLights,
+    watchlist: &[NextDayWatchItem],
+    policy: &crate::domain::policy_config::DxPolicyConfig,
+) -> CompactDailyBriefSummary {
+    let guidance = evaluate_charter_position_tier_with_policy(brief, Some(macro_lights), policy);
     let sentiment_stage = brief
         .sentiment
         .as_ref()

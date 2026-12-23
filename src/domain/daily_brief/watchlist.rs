@@ -1,7 +1,10 @@
 //! Next-day watchlist selector, white-box 4-light aesthetic checks, recognition profiles,
 //! market anchors (watch-only), and previous-day reconciliation types.
 use super::*;
-use crate::domain::anomaly;
+use crate::domain::{
+    anomaly,
+    policy_config::{DxPolicyConfig, WatchlistPolicy},
+};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -442,16 +445,32 @@ pub struct PrevDayReconciliation {
 ///      10cm early seals; ordered strictly by streak DESC -> early seal `<=10:00` -> seal time ASC -> core -> amount DESC)
 ///   3) `20cm弹性` (max 1): clean non-late, non-messy 20cm/30cm limit-up vanguard.
 pub fn select_board_watchlist(board: &BoardLinkageSnapshot) -> Vec<NextDayWatchItem> {
+    select_board_watchlist_with_policy(board, &WatchlistPolicy::default())
+}
+
+/// Policy-parameterized per-board watchlist selector honoring `dx-policy.toml` thresholds.
+pub fn select_board_watchlist_with_policy(
+    board: &BoardLinkageSnapshot,
+    wl_policy: &WatchlistPolicy,
+) -> Vec<NextDayWatchItem> {
     let mut out: Vec<NextDayWatchItem> = Vec::with_capacity(4);
     let mut used: BTreeSet<&str> = BTreeSet::new();
+    let late_cutoff = wl_policy.late_raid_cutoff.as_str();
+    let early_cutoff = wl_policy.early_seal_cutoff.as_str();
+    let messy_open_min = wl_policy.max_open_board_count.saturating_add(1);
+    let min_primary_amt = wl_policy.min_primary_amount_yi;
 
     let is_late = |s: &BoardStockRankRow| -> bool {
         s.seal_quality.as_deref() == Some("late_raid")
-            || s.first_seal_time.as_deref().is_some_and(|t| t >= "14:15")
-            || s.last_seal_time.as_deref().is_some_and(|t| t >= "14:15")
+            || s.first_seal_time
+                .as_deref()
+                .is_some_and(|t| t >= late_cutoff)
+            || s.last_seal_time
+                .as_deref()
+                .is_some_and(|t| t >= late_cutoff)
     };
     let is_messy = |s: &BoardStockRankRow| -> bool {
-        s.open_board_count.is_some_and(|n| n >= 3)
+        s.open_board_count.is_some_and(|n| n >= messy_open_min)
             || matches!(
                 s.turnover_health.as_deref(),
                 Some("爆量分歧" | "突发爆量" | "高位强换手")
@@ -460,7 +479,7 @@ pub fn select_board_watchlist(board: &BoardLinkageSnapshot) -> Vec<NextDayWatchI
     let morning_seal_bucket = |s: &BoardStockRankRow| -> u8 {
         match s.first_seal_time.as_deref() {
             Some(t) if t <= "09:40" => 0,
-            Some(t) if t <= "10:00" => 1,
+            Some(t) if t <= early_cutoff => 1,
             Some(_) => 2,
             None => 3,
         }
@@ -469,7 +488,11 @@ pub fn select_board_watchlist(board: &BoardLinkageSnapshot) -> Vec<NextDayWatchI
         s.primary_theme_code.as_deref() == Some(board.board_code.as_str())
     };
     let is_early = |s: &BoardStockRankRow| -> bool {
-        !is_late(s) && !is_messy(s) && s.first_seal_time.as_deref().is_some_and(|t| t <= "10:00")
+        !is_late(s)
+            && !is_messy(s)
+            && s.first_seal_time
+                .as_deref()
+                .is_some_and(|t| t <= early_cutoff)
     };
     let is_anom_risk = |s: &BoardStockRankRow| -> bool {
         matches!(s.anomaly_status.as_deref(), Some("imminent" | "triggered"))
@@ -644,8 +667,11 @@ pub fn select_board_watchlist(board: &BoardLinkageSnapshot) -> Vec<NextDayWatchI
     if primaries.is_empty() {
         primaries = clean_limit_ups.clone();
     }
-    if primaries.iter().any(|s| s.amount_billion_cny >= 2.0) {
-        primaries.retain(|s| s.amount_billion_cny >= 2.0);
+    if primaries
+        .iter()
+        .any(|s| s.amount_billion_cny >= min_primary_amt)
+    {
+        primaries.retain(|s| s.amount_billion_cny >= min_primary_amt);
     }
     primaries.sort_by(|a, b| {
         let sa = streak_of(a);
@@ -852,6 +878,14 @@ pub fn select_board_low_first_board_candidates(
 /// independent clean core mainline families within Top 8 hot boards; strictly NO forced fallback
 /// stuffing when no board qualifies, and NO speculative non-limit-up first-board guessing).
 pub fn build_next_day_watchlist_full(brief: &DailyLinkageBrief) -> Vec<NextDayWatchItem> {
+    build_next_day_watchlist_full_with_policy(brief, &WatchlistPolicy::default())
+}
+
+/// Policy-parameterized market-wide next-day watchlist builder honoring `dx-policy.toml`.
+pub fn build_next_day_watchlist_full_with_policy(
+    brief: &DailyLinkageBrief,
+    wl_policy: &WatchlistPolicy,
+) -> Vec<NextDayWatchItem> {
     let mut code_to_family: HashMap<&str, usize> = HashMap::new();
     for (idx, fam) in brief.mainline_families.iter().enumerate() {
         code_to_family.insert(fam.anchor_board_code.as_str(), idx);
@@ -861,6 +895,9 @@ pub fn build_next_day_watchlist_full(brief: &DailyLinkageBrief) -> Vec<NextDayWa
     }
 
     let total_mkt = brief.market_pulse.total_amount_billion_cny;
+    let min_share = wl_policy.min_board_mkt_share;
+    let max_families = wl_policy.max_families.max(1);
+    let max_total = wl_policy.max_total_stocks.max(1);
     let clean_boards: Vec<&BoardLinkageSnapshot> = brief
         .top_hot_concepts
         .iter()
@@ -871,7 +908,8 @@ pub fn build_next_day_watchlist_full(brief: &DailyLinkageBrief) -> Vec<NextDayWa
                 .as_ref()
                 .map(|t| t.verdict.as_str())
                 .unwrap_or("clean");
-            let share_ok = total_mkt <= 0.0 || (b.board_amount_billion_cny / total_mkt) >= 0.020;
+            let share_ok =
+                total_mkt <= 0.0 || (b.board_amount_billion_cny / total_mkt) >= min_share;
             tv != "trap_warning" && share_ok
         })
         .collect();
@@ -890,7 +928,7 @@ pub fn build_next_day_watchlist_full(brief: &DailyLinkageBrief) -> Vec<NextDayWa
         {
             continue;
         }
-        let picks: Vec<NextDayWatchItem> = select_board_watchlist(b)
+        let picks: Vec<NextDayWatchItem> = select_board_watchlist_with_policy(b, wl_policy)
             .into_iter()
             .filter(|item| !seen.contains(&item.security_id))
             .collect();
@@ -903,17 +941,17 @@ pub fn build_next_day_watchlist_full(brief: &DailyLinkageBrief) -> Vec<NextDayWa
         picked_boards += 1;
         let seal_take: Vec<NextDayWatchItem> = picks
             .into_iter()
-            .take(3.min(6usize.saturating_sub(out.len())))
+            .take(3.min(max_total.saturating_sub(out.len())))
             .collect();
         for item in seal_take {
-            if out.len() >= 6 {
+            if out.len() >= max_total {
                 break;
             }
             if seen.insert(item.security_id.clone()) {
                 out.push(item);
             }
         }
-        if picked_boards >= 2 || out.len() >= 6 {
+        if picked_boards >= max_families || out.len() >= max_total {
             break;
         }
     }
@@ -926,15 +964,26 @@ pub fn build_next_day_watchlist_with_lights(
     brief: &DailyLinkageBrief,
     lights: Option<&MacroLights>,
 ) -> Vec<NextDayWatchItem> {
+    build_next_day_watchlist_with_policy(brief, lights, &DxPolicyConfig::default())
+}
+
+/// Policy-parameterized macro-gated next-day watchlist builder.
+pub fn build_next_day_watchlist_with_policy(
+    brief: &DailyLinkageBrief,
+    lights: Option<&MacroLights>,
+    policy: &DxPolicyConfig,
+) -> Vec<NextDayWatchItem> {
     if let Some(ml) = lights {
         if ml.mainline.code == "none" {
             return Vec::new();
         }
-        if evaluate_charter_position_tier_with_lights(brief, Some(ml)).tier_code == "defense" {
+        if evaluate_charter_position_tier_with_policy(brief, Some(ml), policy).tier_code
+            == "defense"
+        {
             return Vec::new();
         }
     }
-    build_next_day_watchlist_full(brief)
+    build_next_day_watchlist_full_with_policy(brief, &policy.watchlist)
 }
 
 /// Core strong-seal next-day watchlist (<= 6 deduped stocks across up to 2 independent clean

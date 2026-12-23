@@ -8,7 +8,7 @@ use crate::{
     application::error::Result,
     domain::{
         daily_brief::{
-            DAILY_BRIEF_VERSION, DailyLinkageBrief, build_daily_linkage_brief_with_microstructure,
+            DAILY_BRIEF_VERSION, DailyLinkageBrief, build_daily_linkage_brief_with_policy,
             compute_brief_hash, next_shanghai_trigger,
         },
         error::DomainError,
@@ -468,8 +468,9 @@ impl PgStore {
         };
         mkt_pool.close().await;
 
+        let policy_cfg = self.loaded_policy().policy.clone();
         let brief = tokio::task::spawn_blocking(move || -> Result<DailyLinkageBrief> {
-            let mut brief = build_daily_linkage_brief_with_microstructure(
+            let mut brief = build_daily_linkage_brief_with_policy(
                 report_date,
                 market_session_date,
                 as_of,
@@ -481,6 +482,7 @@ impl PgStore {
                 &articles,
                 &enrichments,
                 &microstructures,
+                &policy_cfg,
             )?;
             if concept_catalog_updated_at.is_some() {
                 brief.concept_catalog_updated_at = concept_catalog_updated_at;
@@ -820,7 +822,7 @@ impl PgStore {
                     HashMap::new()
                 };
 
-                let mut brief = build_daily_linkage_brief_with_microstructure(
+                let mut brief = build_daily_linkage_brief_with_policy(
                     target_day,
                     target_day,
                     as_of,
@@ -832,6 +834,7 @@ impl PgStore {
                     day_articles,
                     &day_enrichments,
                     &microstructures,
+                    &self.loaded_policy().policy,
                 )?;
                 if concept_catalog_updated_at.is_some() {
                     brief.concept_catalog_updated_at = concept_catalog_updated_at;
@@ -982,20 +985,25 @@ impl PgStore {
                         // Off-path non-blocking notification dispatch (RFC-0010 §2.1):
                         // never delays or fails scheduled brief persistence.
                         if self.notification_dispatcher.enabled_channel_count() > 0 {
+                            let pol = &self.loaded_policy().policy;
                             let history = self
                                 .load_recent_macro_history(b.market_session_date, 121)
                                 .await;
                             let lights =
-                                crate::domain::daily_brief::evaluate_macro_lights(&b, &history);
+                                crate::domain::daily_brief::evaluate_macro_lights_with_policy(
+                                    &b,
+                                    &history,
+                                    &pol.macro_lights,
+                                );
                             let wl =
-                                crate::domain::daily_brief::build_next_day_watchlist_with_lights(
+                                crate::domain::daily_brief::build_next_day_watchlist_with_policy(
                                     &b,
                                     Some(&lights),
+                                    pol,
                                 );
-                            let compact =
-                                crate::domain::daily_brief::build_compact_daily_brief_summary(
-                                    &b, &lights, &wl,
-                                );
+                            let compact = crate::domain::daily_brief::build_compact_daily_brief_summary_with_policy(
+                                &b, &lights, &wl, pol,
+                            );
                             let ev =
                                 crate::domain::notify::build_daily_brief_ready_event(&compact, &b);
                             self.notification_dispatcher.dispatch_async(ev);

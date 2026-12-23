@@ -1,6 +1,7 @@
 //! Regime-adaptive 3-light macro gate (60d relative volume, 120d emotion position x direction,
 //! G1 mainline check) and Trading Charter v1.0 position tier evaluator.
 use super::*;
+use crate::domain::policy_config::{DxPolicyConfig, MacroLightsPolicy};
 use chrono::NaiveDate;
 use serde::Serialize;
 
@@ -142,6 +143,15 @@ pub fn evaluate_macro_lights(
     brief: &DailyLinkageBrief,
     history: &[MacroHistorySample],
 ) -> MacroLights {
+    evaluate_macro_lights_with_policy(brief, history, &MacroLightsPolicy::default())
+}
+
+/// Policy-parameterized 3-light macro gate (RFC-0006): uses thresholds from `dx-policy.toml`.
+pub fn evaluate_macro_lights_with_policy(
+    brief: &DailyLinkageBrief,
+    history: &[MacroHistorySample],
+    ml_policy: &MacroLightsPolicy,
+) -> MacroLights {
     let cur_amt = brief.market_pulse.total_amount_billion_cny;
     let valid_amts: Vec<f64> = history
         .iter()
@@ -163,21 +173,25 @@ pub fn evaluate_macro_lights(
     } else {
         None
     };
+    let expand_th = ml_policy.volume_expand_ratio;
+    let shrink_th = ml_policy.volume_shrink_ratio;
     let (vol_code, vol_label, vol_detail) = match amount_vs_60d_avg {
-        Some(r) if r > 1.15 => (
+        Some(r) if r > expand_th => (
             "expand",
             "放量",
-            format!("两市成交较近{sample_days_60d}日均量 {r:.2}x（>1.15x），增量活跃"),
+            format!("两市成交较近{sample_days_60d}日均量 {r:.2}x（>{expand_th:.2}x），增量活跃"),
         ),
-        Some(r) if r < 0.85 => (
+        Some(r) if r < shrink_th => (
             "shrink",
             "缩量",
-            format!("两市成交较近{sample_days_60d}日均量 {r:.2}x（<0.85x），流动性偏弱"),
+            format!("两市成交较近{sample_days_60d}日均量 {r:.2}x（<{shrink_th:.2}x），流动性偏弱"),
         ),
         Some(r) => (
             "normal",
             "常态",
-            format!("两市成交较近{sample_days_60d}日均量 {r:.2}x（0.85–1.15x）"),
+            format!(
+                "两市成交较近{sample_days_60d}日均量 {r:.2}x（{shrink_th:.2}–{expand_th:.2}x）"
+            ),
         ),
         None => (
             "unknown",
@@ -241,9 +255,9 @@ pub fn evaluate_macro_lights(
     let (emo_code, emo_label, position_label, direction_label, emo_detail) =
         match composite_pct_120d {
             Some(cur_p) => {
-                let (pos_key, pos_lbl) = if cur_p < 0.30 {
+                let (pos_key, pos_lbl) = if cur_p < ml_policy.emotion_low_pct {
                     ("low", "低位")
-                } else if cur_p > 0.70 {
+                } else if cur_p > ml_policy.emotion_high_pct {
                     ("high", "高位")
                 } else {
                     ("mid", "中位")
@@ -291,15 +305,18 @@ pub fn evaluate_macro_lights(
         };
 
     // Mainline light: G1 absolute veto gate across Top-5 hot concepts
+    let min_lu = ml_policy.mainline_min_limit_up;
+    let min_ret = ml_policy.mainline_min_board_ret;
+    let min_share = ml_policy.mainline_min_mkt_share;
     let (main_code, main_label, has_mainline, qualifying_boards, main_detail) = if cur_amt > 0.0 {
         let quals: Vec<String> = brief
             .top_hot_concepts
             .iter()
             .take(5)
             .filter(|b| {
-                b.limit_up_count >= 5
-                    && b.board_ret.is_some_and(|r| r >= 0.025)
-                    && (b.board_amount_billion_cny / cur_amt) >= 0.010
+                b.limit_up_count >= min_lu
+                    && b.board_ret.is_some_and(|r| r >= min_ret)
+                    && (b.board_amount_billion_cny / cur_amt) >= min_share
             })
             .map(|b| b.board_name.clone())
             .collect();
@@ -310,7 +327,11 @@ pub fn evaluate_macro_lights(
                 "有真主线",
                 true,
                 quals,
-                format!("满足门槛（涨停≥5 · 涨幅≥2.5% · 占比≥1%）：{preview}"),
+                format!(
+                    "满足门槛（涨停≥{min_lu} · 涨幅≥{:.1}% · 占比≥{:.1}%）：{preview}",
+                    min_ret * 100.0,
+                    min_share * 100.0
+                ),
             )
         } else {
             (
@@ -318,7 +339,11 @@ pub fn evaluate_macro_lights(
                 "无主线",
                 false,
                 vec![],
-                "混沌轮动 · 今日无满足（涨停≥5 · 涨幅≥2.5% · 占比≥1%）的合格主线".to_string(),
+                format!(
+                    "混沌轮动 · 今日无满足（涨停≥{min_lu} · 涨幅≥{:.1}% · 占比≥{:.1}%）的合格主线",
+                    min_ret * 100.0,
+                    min_share * 100.0
+                ),
             )
         }
     } else {
@@ -394,14 +419,32 @@ pub fn evaluate_charter_position_tier_with_lights(
     brief: &DailyLinkageBrief,
     lights: Option<&MacroLights>,
 ) -> CharterPositionGuidance {
+    evaluate_charter_position_tier_with_policy(brief, lights, &DxPolicyConfig::default())
+}
+
+/// Policy-parameterized charter position tier evaluator using Stage 1 caps from `dx-policy.toml`.
+pub fn evaluate_charter_position_tier_with_policy(
+    brief: &DailyLinkageBrief,
+    lights: Option<&MacroLights>,
+    policy: &DxPolicyConfig,
+) -> CharterPositionGuidance {
     let fallback_lights;
     let ml = match lights {
         Some(l) => l,
         None => {
-            fallback_lights = evaluate_macro_lights(brief, &[]);
+            fallback_lights = evaluate_macro_lights_with_policy(brief, &[], &policy.macro_lights);
             &fallback_lights
         }
     };
+    let s1 = policy
+        .charter_audit
+        .stages
+        .iter()
+        .find(|s| s.stage == 1)
+        .or_else(|| policy.charter_audit.stages.first());
+    let attack_cap = s1.map(|s| s.attack_cap_pct).unwrap_or(30);
+    let thermo_cap = s1.map(|s| s.thermo_cap_pct).unwrap_or(10);
+    let defense_cap = s1.map(|s| s.defense_cap_pct).unwrap_or(0);
     let vol = ml.volume.code;
     let emo = ml.emotion.code;
     let has_mainline = ml.mainline.has_mainline;
@@ -445,7 +488,7 @@ pub fn evaluate_charter_position_tier_with_lights(
             return CharterPositionGuidance {
                 tier_code: "defense",
                 label: "0成空仓",
-                max_position_pct: 0,
+                max_position_pct: defense_cap,
                 single_stock_limit: 0,
                 exit_rule: "严禁开新仓，仅观察复盘与破局信号",
                 reason: format!("历史样本不足 · 情绪阶段「{stage}」 · {main_txt}"),
@@ -455,18 +498,19 @@ pub fn evaluate_charter_position_tier_with_lights(
             return CharterPositionGuidance {
                 tier_code: "attack",
                 label: "3成进攻",
-                max_position_pct: 30,
+                max_position_pct: attack_cap,
                 single_stock_limit: 1,
                 exit_rule: "连板持有；断板减半仓吃趋势（破5日线/断板低点/成本价先触清仓）；亏单≤2T且-8%~-10%熔断",
                 reason: format!(
-                    "历史样本不足 · 情绪阶段「{stage}」 · {main_txt}，仅09:30-10:00单笔聚焦核心"
+                    "历史样本不足 · 情绪阶段「{stage}」 · {main_txt}，仅{}-{}单笔聚焦核心",
+                    policy.charter_audit.buy_window_start, policy.charter_audit.buy_window_end
                 ),
             };
         }
         return CharterPositionGuidance {
             tier_code: "probe",
             label: "1成温度计",
-            max_position_pct: 10,
+            max_position_pct: thermo_cap,
             single_stock_limit: 1,
             exit_rule: "仅1成试错感受温度；断板或次日早盘不及预期直接全清，绝不留底仓扛单",
             reason: format!("历史样本不足 · 情绪阶段「{stage}」 · {main_txt}"),
@@ -480,7 +524,7 @@ pub fn evaluate_charter_position_tier_with_lights(
         return CharterPositionGuidance {
             tier_code: "defense",
             label: "0成空仓",
-            max_position_pct: 0,
+            max_position_pct: defense_cap,
             single_stock_limit: 0,
             exit_rule: "严禁开新仓，仅观察复盘与破局信号",
             reason: format!("{vol_txt} · {emo_txt} · {main_txt}"),
@@ -494,19 +538,25 @@ pub fn evaluate_charter_position_tier_with_lights(
         return CharterPositionGuidance {
             tier_code: "attack",
             label: "3成进攻",
-            max_position_pct: 30,
+            max_position_pct: attack_cap,
             single_stock_limit: 1,
             exit_rule: "连板持有；断板减半仓吃趋势（破5日线/断板低点/成本价先触清仓）；亏单≤2T且-8%~-10%熔断",
-            reason: format!("{vol_txt} · {emo_txt} · {main_txt}，仅09:30-10:00单笔聚焦核心"),
+            reason: format!(
+                "{vol_txt} · {emo_txt} · {main_txt}，仅{}-{}单笔聚焦核心",
+                policy.charter_audit.buy_window_start, policy.charter_audit.buy_window_end
+            ),
         };
     }
 
     CharterPositionGuidance {
         tier_code: "probe",
         label: "1成温度计",
-        max_position_pct: 10,
+        max_position_pct: thermo_cap,
         single_stock_limit: 1,
         exit_rule: "仅1成试错感受温度；断板或次日早盘不及预期直接全清，绝不留底仓扛单",
-        reason: format!("{vol_txt} · {emo_txt} · {main_txt}，控仓只做09:30-10:00最强确认"),
+        reason: format!(
+            "{vol_txt} · {emo_txt} · {main_txt}，控仓只做{}-{}最强确认",
+            policy.charter_audit.buy_window_start, policy.charter_audit.buy_window_end
+        ),
     }
 }

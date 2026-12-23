@@ -11,29 +11,37 @@ mod tests;
 mod types;
 mod watchlist;
 
-pub use builder::{build_daily_linkage_brief, build_daily_linkage_brief_with_microstructure};
+pub use builder::{
+    build_daily_linkage_brief, build_daily_linkage_brief_with_microstructure,
+    build_daily_linkage_brief_with_policy,
+};
 pub use compact::{
     COMPACT_BRIEF_SCHEMA_VERSION, CompactDailyBriefSummary, CompactEmergingClue,
     CompactMacroLights, CompactMainlineItem, CompactMarketPulse, CompactWatchItem,
     NORMALIZED_BRIEF_SCHEMA_VERSION, NormalizedBriefEnvelope, build_compact_daily_brief_summary,
+    build_compact_daily_brief_summary_with_policy,
 };
 pub use heat_and_sentiment::classify_sentiment_stage;
 use heat_and_sentiment::{
-    RawHeatMetrics, StockSnapshot, attach_heat_scores, build_mainline_families,
+    RawHeatMetrics, StockSnapshot, attach_heat_scores_with_policy, build_mainline_families,
     eval_historical_stage_at, trading_days_since_publication,
 };
 pub use macro_lights::{
     CharterPositionGuidance, EmotionLight, MacroHistorySample, MacroLights, MainlineLight,
     VolumeLight, evaluate_charter_position_tier, evaluate_charter_position_tier_with_lights,
-    evaluate_macro_lights,
+    evaluate_charter_position_tier_with_policy, evaluate_macro_lights,
+    evaluate_macro_lights_with_policy,
 };
 pub use markdown::render_daily_brief_markdown;
 pub use types::*;
 pub use watchlist::{
     AestheticLight, MarketAnchorItem, NextDayWatchItem, PrevDayReconciliation,
     PrevDayWatchReconciliationItem, RecognitionProfile, build_market_anchors,
-    build_next_day_watchlist, build_next_day_watchlist_full, build_next_day_watchlist_with_lights,
-    compute_aesthetic_lights, select_board_low_first_board_candidates, select_board_watchlist,
+    build_next_day_watchlist, build_next_day_watchlist_full,
+    build_next_day_watchlist_full_with_policy, build_next_day_watchlist_with_lights,
+    build_next_day_watchlist_with_policy, compute_aesthetic_lights,
+    select_board_low_first_board_candidates, select_board_watchlist,
+    select_board_watchlist_with_policy,
 };
 
 use crate::domain::{error::Result, policy::content_hash};

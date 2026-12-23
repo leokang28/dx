@@ -20,6 +20,7 @@ use crate::domain::{
         AuthorityTier, NoticeFlag, classify_news_signal, diminishing_weighted_sum,
         effective_board_news_weight, normalize_news_level, policy_backing_decayed_weight,
     },
+    policy_config::DxPolicyConfig,
 };
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
 use std::collections::{BTreeSet, HashMap};
@@ -65,6 +66,37 @@ pub fn build_daily_linkage_brief_with_microstructure(
     articles: &[EnrichedNewsArticle],
     enrichments: &HashMap<String, NewsEnrichmentRecord>,
     microstructures: &HashMap<String, StockMicrostructure>,
+) -> Result<DailyLinkageBrief> {
+    build_daily_linkage_brief_with_policy(
+        report_date,
+        market_session_date,
+        as_of,
+        open_days,
+        securities,
+        bars_by_sec,
+        index_bars,
+        cls_boards,
+        articles,
+        enrichments,
+        microstructures,
+        &DxPolicyConfig::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_daily_linkage_brief_with_policy(
+    report_date: NaiveDate,
+    market_session_date: NaiveDate,
+    as_of: DateTime<Utc>,
+    open_days: &[NaiveDate],
+    securities: Vec<SecurityMeta>,
+    bars_by_sec: &HashMap<String, HashMap<NaiveDate, CompactDailyBar>>,
+    index_bars: &HashMap<String, HashMap<NaiveDate, IndexDailyBar>>,
+    cls_boards: Vec<ConceptBoardDef>,
+    articles: &[EnrichedNewsArticle],
+    enrichments: &HashMap<String, NewsEnrichmentRecord>,
+    microstructures: &HashMap<String, StockMicrostructure>,
+    policy: &DxPolicyConfig,
 ) -> Result<DailyLinkageBrief> {
     let Some(t0_pos) = open_days.iter().position(|&d| d == market_session_date) else {
         return Err(DomainError::invalid(
@@ -2027,7 +2059,12 @@ pub fn build_daily_linkage_brief_with_microstructure(
                 policy_backing_score,
             });
         }
-        attach_heat_scores(&mut out, &raw_heat, total_amount_cny / 1e8);
+        attach_heat_scores_with_policy(
+            &mut out,
+            &raw_heat,
+            total_amount_cny / 1e8,
+            &policy.heat_weights,
+        );
         out
     };
 

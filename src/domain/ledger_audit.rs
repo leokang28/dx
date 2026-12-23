@@ -4,7 +4,10 @@
 //! - Uses strictly finite `f64` (never `NaN`/`Inf`) for statistical ratios and chart coordinates.
 //! - Stateless and read-only: processes uploaded UTF-8 broker TSV/CSV text in memory without
 //!   persisting any personal brokerage data to disk or PostgreSQL.
-use crate::domain::error::{DomainError, Result};
+use crate::domain::{
+    error::{DomainError, Result},
+    policy_config::CharterAuditPolicy,
+};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -954,6 +957,18 @@ pub fn audit_broker_ledger(
     opts: &LedgerAuditOptions,
     market: Option<&LedgerMarketContext>,
 ) -> Result<LedgerAuditReport> {
+    audit_broker_ledger_with_policy(ledger_text, opts, market, &CharterAuditPolicy::default())
+}
+
+/// Policy-parameterized stateless brokerage ledger auditor honoring `dx-policy.toml`
+/// (`buy_window`, `forbid_window`, `min_order_amount_cny`, `quick_switch_secs`, `cooldown_secs`,
+/// `max_loss_hold_days`, `hard_stop_loss_pct`, and per-stage gate thresholds).
+pub fn audit_broker_ledger_with_policy(
+    ledger_text: &str,
+    opts: &LedgerAuditOptions,
+    market: Option<&LedgerMarketContext>,
+    charter_policy: &CharterAuditPolicy,
+) -> Result<LedgerAuditReport> {
     let stage = opts.stage.unwrap_or(1);
     if !(1..=3).contains(&stage) {
         return Err(DomainError::invalid("stage", "stage 仅支持 1 / 2 / 3"));
@@ -984,7 +999,21 @@ pub fn audit_broker_ledger(
         })
         .collect();
 
-    let spec = stage_spec(stage);
+    let mut spec = stage_spec(stage);
+    let policy_stage_name: String;
+    if let Some(ps) = charter_policy.stages.iter().find(|s| s.stage == stage) {
+        policy_stage_name = format!(
+            "{} ({}%进攻 / {}%温度计 / {}%空仓)",
+            ps.name, ps.attack_cap_pct, ps.thermo_cap_pct, ps.defense_cap_pct
+        );
+        spec.min_trades = ps.min_closed_trades;
+        spec.min_pf = ps.min_compliant_pf;
+        spec.max_severe_rate = ps.max_severe_rate;
+        spec.max_dd_pct = ps.max_drawdown_pct * 100.0;
+    } else {
+        policy_stage_name = spec.name.to_string();
+    }
+    let stage_name_display = policy_stage_name;
     let open_positions: Vec<OpenPositionReminder> = open_end
         .iter()
         .map(|(c, shares)| OpenPositionReminder {
@@ -999,7 +1028,7 @@ pub fn audit_broker_ledger(
     if filtered.is_empty() {
         return Ok(LedgerAuditReport {
             stage,
-            stage_name: spec.name.to_string(),
+            stage_name: stage_name_display,
             next_stage: spec.next_stage.to_string(),
             market_enriched: market.is_some(),
             range_start: opts.since,
@@ -1068,7 +1097,16 @@ pub fn audit_broker_ledger(
     let mut total_stamp_dec = Decimal::ZERO;
 
     let min5_exact = Decimal::from(5);
-    let threshold_5k = Decimal::from(5000);
+    let threshold_5k = Decimal::from(charter_policy.min_order_amount_cny.round().max(0.0) as i64);
+    let buy_win_start = format!("{}:00", charter_policy.buy_window_start);
+    let buy_win_end = format!("{}:00", charter_policy.buy_window_end);
+    let forbid_win_start = format!("{}:00", charter_policy.forbid_window_start);
+    let forbid_win_end = format!("{}:00", charter_policy.forbid_window_end);
+    let quick_secs = charter_policy.quick_switch_secs as i64;
+    let cooldown_secs = charter_policy.cooldown_secs as i64;
+    let max_loss_td = charter_policy.max_loss_hold_days as i64;
+    let hard_stop = -charter_policy.hard_stop_loss_pct.abs();
+    let warn_stop = hard_stop * 0.8;
 
     let mut audited: Vec<AuditedTradeItem> = Vec::with_capacity(filtered.len());
 
@@ -1244,8 +1282,8 @@ pub fn audit_broker_ledger(
         }
         let loss_hold_violation = net_f < 0.0
             && match td_held {
-                Some(td) => td > 2,
-                None => cal_days > 4,
+                Some(td) => td > max_loss_td,
+                None => cal_days > (max_loss_td * 2),
             };
         if loss_hold_violation {
             let suffix = match td_held {
@@ -1254,10 +1292,18 @@ pub fn audit_broker_ledger(
             };
             severe_flags.push(format!("亏损扛单({suffix})"));
         }
-        if ret <= -0.10 {
-            severe_flags.push(format!("击穿-10%熔断({:.1}%)", ret * 100.0));
-        } else if ret <= -0.08 {
-            moderate_flags.push(format!("触及-8%止损红线({:.1}%)", ret * 100.0));
+        if ret <= hard_stop {
+            severe_flags.push(format!(
+                "击穿{:.0}%熔断({:.1}%)",
+                hard_stop * 100.0,
+                ret * 100.0
+            ));
+        } else if ret <= warn_stop {
+            moderate_flags.push(format!(
+                "触及{:.0}%止损红线({:.1}%)",
+                warn_stop * 100.0,
+                ret * 100.0
+            ));
         }
         if let Some(secs) = quick_switch_secs {
             let act_lbl = if same_stock_quick {
@@ -1265,23 +1311,37 @@ pub fn audit_broker_ledger(
             } else {
                 "换股"
             };
-            if secs <= 300 {
-                severe_flags.push(format!("卖后5分钟内急{act_lbl}({secs}秒)"));
-            } else if secs < 3600 {
+            if secs <= quick_secs {
                 severe_flags.push(format!(
-                    "违反60分冷静期·卖后{}分{act_lbl}",
+                    "卖后{}分钟内急{act_lbl}({secs}秒)",
+                    (quick_secs / 60).max(1)
+                ));
+            } else if secs < cooldown_secs {
+                severe_flags.push(format!(
+                    "违反{}分冷静期·卖后{}分{act_lbl}",
+                    (cooldown_secs / 60).max(1),
                     (secs / 60).max(1)
                 ));
             }
         }
 
-        if fb.time_str.as_str() >= "10:30:00" && fb.time_str.as_str() < "14:30:00" {
+        if fb.time_str.as_str() >= forbid_win_start.as_str()
+            && fb.time_str.as_str() < forbid_win_end.as_str()
+        {
             moderate_flags.push(format!("垃圾时段({})", &fb.time_str[..5]));
-        } else if fb.time_str.as_str() >= "10:00:00" || fb.time_str.as_str() < "09:30:00" {
+        } else if fb.time_str.as_str() >= buy_win_end.as_str()
+            || fb.time_str.as_str() < buy_win_start.as_str()
+        {
             moderate_flags.push(format!("主买窗口外({})", &fb.time_str[..5]));
         }
         if buy_orders.iter().any(|b| b.amt < threshold_5k) {
-            severe_flags.push("<5千碎单".to_string());
+            let min_ord = charter_policy.min_order_amount_cny.round() as i64;
+            let lbl = if min_ord == 5000 {
+                "<5千碎单".to_string()
+            } else {
+                format!("<{min_ord}元碎单")
+            };
+            severe_flags.push(lbl);
         }
 
         let mut prev_day_charter_tier = None;
@@ -1724,7 +1784,7 @@ pub fn audit_broker_ledger(
 
     Ok(LedgerAuditReport {
         stage,
-        stage_name: spec.name.to_string(),
+        stage_name: stage_name_display,
         next_stage: spec.next_stage.to_string(),
         market_enriched: market.is_some(),
         range_start,
@@ -1931,5 +1991,36 @@ mod tests {
                 .iter()
                 .any(|g| g.key == "defense_day" && g.count == 1)
         );
+    }
+
+    #[test]
+    fn custom_policy_overrides_charter_audit_thresholds_end_to_end() {
+        let sample = "成交日期\t成交时间\t证券代码\t证券名称\t操作\t成交数量\t成交编号\t成交均价\t成交金额\t余额\t股票余额\t发生金额\t手续费\t印花税\t其他杂费\t资金余额\t合同编号\t市场名称\n\
+20261216\t09:38:00\t603728\t鸣志电器\t证券买入\t1000\t1\t60.000\t60000.000\t1000\t1000\t-60006.000\t6.000\t0.000\t0.000\t40000\tC1\t沪Ａ\n\
+20261217\t09:40:00\t603728\t鸣志电器\t证券卖出\t1000\t2\t56.000\t56000.000\t0\t0\t55960.000\t6.000\t28.000\t0.000\t95960\tC2\t沪Ａ\n";
+        let opts = LedgerAuditOptions {
+            since: None,
+            until: None,
+            stage: Some(1),
+            capital: Some(200_000.0),
+        };
+        // Under default policy: 09:38 is inside 09:30-10:00, 60k >= 5k, -6.7% loss > -8% -> compliant!
+        let default_rep = audit_broker_ledger(sample, &opts, None).unwrap();
+        assert_eq!(default_rep.closed_trade_count, 1);
+        assert!(default_rep.trades[0].compliant);
+
+        // Under stricter custom policy: buy_window_end=09:35, min_order=80000, hard_stop=0.05 -> violated!
+        let custom = CharterAuditPolicy {
+            buy_window_end: "09:35".into(),
+            min_order_amount_cny: 80_000.0,
+            hard_stop_loss_pct: 0.05,
+            ..CharterAuditPolicy::default()
+        };
+        let strict_rep = audit_broker_ledger_with_policy(sample, &opts, None, &custom).unwrap();
+        let tr = &strict_rep.trades[0];
+        assert!(!tr.compliant);
+        assert!(tr.severe_flags.iter().any(|f| f.contains("<80000元碎单")));
+        assert!(tr.severe_flags.iter().any(|f| f.contains("击穿-5%熔断")));
+        assert!(tr.moderate_flags.iter().any(|f| f.contains("主买窗口外")));
     }
 }
