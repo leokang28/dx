@@ -152,7 +152,7 @@ impl PgStore {
         let market_sql_profile = MarketSqlProfile::from_binding(&mkt_binding);
         let notification_dispatcher = NotificationDispatcher::from_deploy_config(&deploy_config);
         let open_api_gateway = OpenApiGatewayState::from_config(deploy_config.open_api.clone());
-        let ai_config = AiAssistantConfig::from_env();
+        let ai_config = AiAssistantConfig::from_deploy_config(&deploy_config.ai);
         let hitl_store = Arc::new(HitlConfirmationStore::default());
         Self {
             pool,
@@ -223,18 +223,7 @@ impl PgStore {
     }
 
     pub fn has_news_db_configured(&self) -> bool {
-        let candidate = std::env::var("DX_SOURCE_ENV_FILE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                ["/run/dx/source.env", ".env"]
-                    .into_iter()
-                    .map(std::path::PathBuf::from)
-                    .find(|p| p.is_file())
-            });
-        candidate
+        super::source_database::resolve_source_env_file()
             .as_deref()
             .and_then(|p| super::source_database::news_options(p).ok())
             .is_some()

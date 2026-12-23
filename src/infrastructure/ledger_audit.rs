@@ -1,7 +1,11 @@
 //! Stateless in-memory broker ledger audit service: fetches strictly read-only upstream
 //! market bars (reusing `PgStore`'s shared RDS pool) and batched prior-session `daily_brief`
 //! context (never persisting user ledger rows anywhere).
-use super::{market_provider::MarketSqlProfile, source_database::market_options, store::PgStore};
+use super::{
+    market_provider::MarketSqlProfile,
+    source_database::{market_options_with_escape, resolve_source_env_file},
+    store::PgStore,
+};
 use crate::{
     application::error::Result,
     domain::{
@@ -22,25 +26,8 @@ use sqlx::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
 };
-
-fn resolve_source_env_file() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DX_SOURCE_ENV_FILE") {
-        let pb = PathBuf::from(p.trim());
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    for candidate in ["/run/dx/source.env", ".env"] {
-        let pb = PathBuf::from(candidate);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    None
-}
 
 async fn connect_standalone_readonly_audit(options: PgConnectOptions) -> Result<PgPool> {
     Ok(PgPoolOptions::new()
@@ -76,7 +63,7 @@ async fn load_market_context(
         (st.get_market_readonly_pool().await?, false)
     } else {
         let env_file = resolve_source_env_file()?;
-        let opts = market_options(&env_file).ok()?;
+        let opts = market_options_with_escape(&env_file, true).ok()?;
         match connect_standalone_readonly_audit(opts).await {
             Ok(p) => (p, true),
             Err(e) => {

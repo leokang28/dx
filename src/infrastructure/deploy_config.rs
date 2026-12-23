@@ -3,10 +3,13 @@
 use crate::{
     application::error::{AppError, Result},
     domain::error::DomainError,
-    infrastructure::ports::{CapabilityId, CapabilityProvider},
+    infrastructure::{
+        http_client::{OutboundAuth, OutboundRetryPolicy},
+        ports::{CapabilityId, CapabilityProvider},
+    },
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DeployProfile {
@@ -164,6 +167,38 @@ impl CapabilityBinding {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
     }
+
+    /// Single source of truth converting `CapabilityBinding` auth settings into `OutboundAuth`.
+    pub fn to_outbound_auth(&self) -> OutboundAuth {
+        let Some(token) = self.resolved_token() else {
+            return OutboundAuth::None;
+        };
+        let hdr = self
+            .auth_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Authorization");
+        if hdr.eq_ignore_ascii_case("Authorization") {
+            OutboundAuth::Bearer(token)
+        } else {
+            OutboundAuth::ApiKey {
+                header: hdr.to_string(),
+                value: token,
+            }
+        }
+    }
+
+    /// Single source of truth converting `CapabilityBinding` resilience settings into `OutboundRetryPolicy`.
+    pub fn to_retry_policy(&self) -> OutboundRetryPolicy {
+        OutboundRetryPolicy {
+            timeout: Duration::from_secs(self.timeout_secs.clamp(1, 120)),
+            max_retries: self.max_retries.min(5),
+            base_backoff: Duration::from_millis(200),
+            cb_threshold: self.circuit_breaker_threshold.clamp(1, 50),
+            cb_cooldown: Duration::from_secs(self.circuit_breaker_cooldown_secs.clamp(5, 600)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -210,12 +245,84 @@ impl Default for NotificationChannelDeploy {
     }
 }
 
+impl NotificationChannelDeploy {
+    /// Single source of truth resolving a notification channel's webhook URL (`url` or `url_env`).
+    pub fn resolved_url(&self) -> Option<String> {
+        self.url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                self.url_env
+                    .as_deref()
+                    .and_then(|k| std::env::var(k).ok())
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            })
+    }
+
+    /// Single source of truth resolving a notification channel's optional signing secret from `secret_env`.
+    pub fn resolved_secret(&self) -> Option<String> {
+        self.secret_env
+            .as_deref()
+            .and_then(|k| std::env::var(k).ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct StorageDeployConfig {
+    /// Store `daily_brief.brief_json` in deduplicated `NormalizedBriefEnvelope` (`boards_by_code`) format.
+    pub normalized_brief_storage: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AiAssistantDeployConfig {
+    pub base_url: Option<String>,
+    /// Environment variable name holding the Bearer API key (never store raw secret in TOML).
+    pub api_key_env: Option<String>,
+    pub model: String,
+    pub heartbeat_secs: u64,
+    pub timeout_secs: u64,
+}
+
+impl Default for AiAssistantDeployConfig {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            api_key_env: None,
+            model: "gpt-4o-mini".into(),
+            heartbeat_secs: 15,
+            timeout_secs: 120,
+        }
+    }
+}
+
+impl AiAssistantDeployConfig {
+    pub fn resolved_api_key(&self) -> Option<String> {
+        let env_name = self.api_key_env.as_deref()?.trim();
+        if env_name.is_empty() {
+            return None;
+        }
+        std::env::var(env_name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DxDeployConfig {
     pub deploy_profile: DeployProfile,
     pub capabilities: BTreeMap<String, CapabilityBinding>,
     pub open_api: OpenApiDeployConfig,
+    pub storage: StorageDeployConfig,
+    pub ai: AiAssistantDeployConfig,
     pub notifications: Vec<NotificationChannelDeploy>,
 }
 
@@ -362,6 +469,8 @@ impl DxDeployConfig {
             deploy_profile: profile,
             capabilities: caps,
             open_api: OpenApiDeployConfig::default(),
+            storage: StorageDeployConfig::default(),
+            ai: AiAssistantDeployConfig::default(),
             notifications: Vec::new(),
         }
     }
@@ -416,6 +525,18 @@ impl DxDeployConfig {
         }
         if self.open_api.rate_limit_per_min == 0 {
             errs.push("open_api.rate_limit_per_min must be >= 1".into());
+        }
+        if let Some(ref url) = self.ai.base_url {
+            let t = url.trim();
+            if !t.is_empty() && !t.starts_with("http://") && !t.starts_with("https://") {
+                errs.push("ai.base_url must start with http:// or https://".into());
+            }
+        }
+        if !(1..=60).contains(&self.ai.heartbeat_secs) {
+            errs.push("ai.heartbeat_secs must be in 1..=60".into());
+        }
+        if !(5..=300).contains(&self.ai.timeout_secs) {
+            errs.push("ai.timeout_secs must be in 5..=300".into());
         }
         for n in &self.notifications {
             if n.name.trim().is_empty() {
@@ -473,12 +594,66 @@ impl DxDeployConfig {
             && !raw.trim().is_empty()
         {
             self.open_api.tokens_file = Some(raw.trim().to_string());
+        } else if let Ok(raw) = std::env::var("DX_API_TOKENS_FILE")
+            && !raw.trim().is_empty()
+        {
+            // Deprecated alias kept strictly inside deploy_config for backward compatibility.
+            self.open_api.tokens_file = Some(raw.trim().to_string());
         }
         if let Ok(raw) = std::env::var("DX_OPEN_API_LOCAL_ONLY") {
             self.open_api.local_only = !matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
                 "0" | "false" | "off"
             );
+        }
+        if let Ok(raw) = std::env::var("DX_MARKET_SQL_PROFILE") {
+            let low = raw.trim().to_ascii_lowercase();
+            let target = match low.as_str() {
+                "dx_contract_v1" | "v_dx" | "contract_v1" => Some(CapabilityProvider::DxContractV1),
+                "ifind_legacy" | "sql_view" => Some(CapabilityProvider::SqlView),
+                _ => None,
+            };
+            if let Some(prov) = target {
+                for id in [CapabilityId::MarketDaily, CapabilityId::PostCloseMinute] {
+                    if let Some(b) = self.capabilities.get_mut(id.as_str())
+                        && b.mode != CapabilityMode::Disabled
+                    {
+                        b.provider = prov;
+                    }
+                }
+            }
+        }
+        if let Ok(raw) = std::env::var("DX_NORMALIZED_BRIEF_STORAGE") {
+            self.storage.normalized_brief_storage = matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(raw) = std::env::var("DX_AI_BASE_URL")
+            && !raw.trim().is_empty()
+        {
+            self.ai.base_url = Some(raw.trim().to_string());
+        }
+        if let Ok(raw) = std::env::var("DX_AI_API_KEY")
+            && !raw.trim().is_empty()
+            && self.ai.api_key_env.is_none()
+        {
+            self.ai.api_key_env = Some("DX_AI_API_KEY".into());
+        }
+        if let Ok(raw) = std::env::var("DX_AI_MODEL")
+            && !raw.trim().is_empty()
+        {
+            self.ai.model = raw.trim().to_string();
+        }
+        if let Ok(raw) = std::env::var("DX_AI_HEARTBEAT_SECS")
+            && let Ok(v) = raw.trim().parse::<u64>()
+        {
+            self.ai.heartbeat_secs = v.clamp(1, 60);
+        }
+        if let Ok(raw) = std::env::var("DX_AI_TIMEOUT_SECS")
+            && let Ok(v) = raw.trim().parse::<u64>()
+        {
+            self.ai.timeout_secs = v.clamp(5, 300);
         }
         if let Ok(raw) = std::env::var("DX_NOTIFY_FEISHU_WEBHOOK")
             && !raw.trim().is_empty()
@@ -559,6 +734,8 @@ impl DxDeployConfig {
                 merged.capabilities.insert(k, v);
             }
             merged.open_api = parsed.open_api;
+            merged.storage = parsed.storage;
+            merged.ai = parsed.ai;
             merged.notifications = parsed.notifications;
             merged
         } else {
@@ -775,6 +952,52 @@ provider = "dx_contract_v2_typo"
                 .unwrap()
                 .len(),
             3
+        );
+    }
+
+    #[test]
+    fn no_scattered_env_var_reads_outside_config_layer() {
+        let allowed_files = [
+            "src/infrastructure/deploy_config.rs",
+            "src/domain/policy_config.rs",
+            "src/infrastructure/source_database.rs",
+        ];
+        fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    walk_rs(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk_rs(std::path::Path::new("src"), &mut files);
+        let mut violations = Vec::new();
+        for f in files {
+            let norm = f.to_string_lossy().replace('\\', "/");
+            if allowed_files.iter().any(|a| norm.ends_with(a)) {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&f).unwrap_or_default();
+            for (idx, line) in raw.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                if trimmed.contains("std::env::var") || trimmed.contains("env::var(") {
+                    violations.push(format!("{}:{}: {}", norm, idx + 1, trimmed));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "All runtime env vars MUST be resolved centrally inside deploy_config.rs, policy_config.rs, or source_database.rs; found scattered env reads:\n{}",
+            violations.join("\n")
         );
     }
 }

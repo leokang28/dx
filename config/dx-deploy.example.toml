@@ -46,6 +46,18 @@ rate_limit_per_min = 120
 # SHA-256 令牌文件路径（权限 0600，通过 `dx token-create` 创建）
 # tokens_file = ".local/api_tokens.json"
 
+[storage]
+# 设为 true（或 DX_NORMALIZED_BRIEF_STORAGE=1）时按 boards_by_code 归一化去重格式封存 daily_brief（向后兼容旧读取）
+normalized_brief_storage = false
+
+[ai]
+# 可选：接入 OpenAI 兼容流式接口（如 Ollama / vLLM / DeepSeek / OpenAI）；留空则使用本地确定性白盒摘要
+# base_url = "https://api.openai.com"
+# api_key_env = "DX_AI_API_KEY"
+model = "gpt-4o-mini"
+heartbeat_secs = 15
+timeout_secs = 120
+
 # ==================== 1. 行情层（market） ====================
 # [核心必需] 盘后日线与交易日历 | 合法 provider: none | sql_view | dx_contract_v1 | market_read_v1
 [capabilities.market_daily]

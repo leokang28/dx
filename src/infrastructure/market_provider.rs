@@ -30,14 +30,6 @@ pub enum MarketSqlProfile {
 
 impl MarketSqlProfile {
     pub fn from_binding(binding: &CapabilityBinding) -> Self {
-        if let Ok(env_val) = std::env::var("DX_MARKET_SQL_PROFILE")
-            && matches!(
-                env_val.trim().to_ascii_lowercase().as_str(),
-                "dx_contract_v1" | "v_dx" | "contract_v1"
-            )
-        {
-            return Self::DxContractV1;
-        }
         match binding.provider {
             CapabilityProvider::DxContractV1 => Self::DxContractV1,
             _ => Self::IfindLegacy,
@@ -443,26 +435,16 @@ impl MarketReadHttpClient {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let auth = match binding.resolved_token() {
-            None => OutboundAuth::None,
-            Some(tok) => {
-                let hdr = binding
-                    .auth_header
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Authorization");
-                if hdr.eq_ignore_ascii_case("Authorization") {
-                    OutboundAuth::Bearer(tok)
-                } else {
-                    OutboundAuth::ApiKey {
-                        header: hdr.to_string(),
-                        value: tok,
-                    }
-                }
-            }
-        };
-        Self::from_url(url, auth).ok()
+        if let Some(ref tok_env) = binding.token_env
+            && !tok_env.trim().is_empty()
+            && binding.resolved_token().is_none()
+        {
+            return None;
+        }
+        let client =
+            OutboundHttpClient::new(url, binding.to_outbound_auth(), binding.to_retry_policy())
+                .ok()?;
+        Some(Self { client })
     }
 
     pub async fn fetch_trading_days(

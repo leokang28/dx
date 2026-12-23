@@ -20,23 +20,7 @@ use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::path::{Path, PathBuf};
-
-fn resolve_source_env_file_for_read() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DX_SOURCE_ENV_FILE") {
-        let pb = PathBuf::from(p.trim());
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    for candidate in ["/run/dx/source.env", ".env"] {
-        let pb = PathBuf::from(candidate);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    None
-}
+use std::path::Path;
 
 async fn connect_readonly_pool(
     options: PgConnectOptions,

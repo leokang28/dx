@@ -116,36 +116,6 @@ pub struct KnowledgeGateway {
     protocol: String,
 }
 
-fn auth_from_binding(binding: &CapabilityBinding) -> OutboundAuth {
-    let Some(token) = binding.resolved_token() else {
-        return OutboundAuth::None;
-    };
-    let hdr = binding
-        .auth_header
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Authorization");
-    if hdr.eq_ignore_ascii_case("Authorization") {
-        OutboundAuth::Bearer(token)
-    } else {
-        OutboundAuth::ApiKey {
-            header: hdr.to_string(),
-            value: token,
-        }
-    }
-}
-
-fn retry_policy_from_binding(binding: &CapabilityBinding) -> OutboundRetryPolicy {
-    OutboundRetryPolicy {
-        timeout: Duration::from_secs(binding.timeout_secs.clamp(1, 120)),
-        max_retries: binding.max_retries.min(5),
-        base_backoff: Duration::from_millis(200),
-        cb_threshold: binding.circuit_breaker_threshold.clamp(1, 50),
-        cb_cooldown: Duration::from_secs(binding.circuit_breaker_cooldown_secs.clamp(5, 600)),
-    }
-}
-
 impl KnowledgeGateway {
     pub fn from_url(raw_url: &str) -> Result<Self> {
         let client = OutboundHttpClient::new(
@@ -180,24 +150,13 @@ impl KnowledgeGateway {
         {
             return None;
         }
-        let client = OutboundHttpClient::new(
-            url,
-            auth_from_binding(binding),
-            retry_policy_from_binding(binding),
-        )
-        .ok()?;
+        let client =
+            OutboundHttpClient::new(url, binding.to_outbound_auth(), binding.to_retry_policy())
+                .ok()?;
         Some(Self {
             client,
             protocol: binding.provider.as_str().to_string(),
         })
-    }
-
-    pub fn from_env() -> Option<Self> {
-        let raw = std::env::var("DX_KNOWLEDGE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_KNOWLEDGE_URL.into());
-        Self::from_url(&raw).ok()
     }
 
     pub fn protocol(&self) -> &str {
@@ -749,12 +708,9 @@ impl NewsFeedClient {
         {
             return None;
         }
-        let client = OutboundHttpClient::new(
-            url,
-            auth_from_binding(binding),
-            retry_policy_from_binding(binding),
-        )
-        .ok()?;
+        let client =
+            OutboundHttpClient::new(url, binding.to_outbound_auth(), binding.to_retry_policy())
+                .ok()?;
         Some(Self {
             client,
             protocol: binding.provider.as_str().to_string(),
@@ -936,14 +892,6 @@ impl NewsFeedClient {
             }
         }
         Ok(all)
-    }
-
-    pub fn from_env() -> Option<Self> {
-        let raw = std::env::var("DX_NEWS_FEED_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_NEWS_FEED_URL.into());
-        Self::from_url(&raw).ok()
     }
 
     pub async fn search_by_keyword(

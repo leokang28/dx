@@ -351,12 +351,11 @@ pub struct OpenApiGatewayState {
 
 impl OpenApiGatewayState {
     pub fn from_config(config: OpenApiDeployConfig) -> Self {
-        let env_path = std::env::var("DX_API_TOKENS_FILE")
-            .ok()
+        let tokens_path = config
+            .tokens_file
+            .as_ref()
             .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from);
-        let tokens_path = env_path
-            .or_else(|| config.tokens_file.as_ref().map(PathBuf::from))
+            .map(PathBuf::from)
             .or_else(|| {
                 let default_p = PathBuf::from(".local/api_tokens.json");
                 default_p.is_file().then_some(default_p)

@@ -7,7 +7,7 @@ use crate::{
     domain::market_catalog::{StoredConceptMember, exchange_for_code},
     infrastructure::{
         deploy_config::{CapabilityBinding, CapabilityMode, DxDeployConfig},
-        http_client::{OutboundAuth, OutboundHttpClient, OutboundRetryPolicy, redact_secrets},
+        http_client::{OutboundHttpClient, OutboundRetryPolicy, redact_secrets},
         market_provider::MarketSqlProfile,
         ports::CapabilityId,
         source_database::{connect_readonly, market_options_with_escape},
@@ -91,25 +91,7 @@ fn client_from_binding(binding: &CapabilityBinding) -> Result<OutboundHttpClient
     {
         return Err(format!("required token env '{tok_env}' is unset or empty"));
     }
-    let auth = match binding.resolved_token() {
-        None => OutboundAuth::None,
-        Some(tok) => {
-            let hdr = binding
-                .auth_header
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Authorization");
-            if hdr.eq_ignore_ascii_case("Authorization") {
-                OutboundAuth::Bearer(tok)
-            } else {
-                OutboundAuth::ApiKey {
-                    header: hdr.to_string(),
-                    value: tok,
-                }
-            }
-        }
-    };
+    let auth = binding.to_outbound_auth();
     let policy = OutboundRetryPolicy {
         timeout: Duration::from_secs(binding.timeout_secs.clamp(2, 30)),
         max_retries: 0,
@@ -1073,17 +1055,8 @@ pub async fn run_verify_deps(
         let mut missing = Vec::new();
         for ch in &enabled_notifiers {
             let url_ok = ch
-                .url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-                .is_some()
-                || ch
-                    .url_env
-                    .as_deref()
-                    .and_then(|k| std::env::var(k).ok())
-                    .map(|v| v.trim().starts_with("http://") || v.trim().starts_with("https://"))
-                    .unwrap_or(false);
+                .resolved_url()
+                .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
             if !url_ok {
                 missing.push(ch.name.clone());
             }
@@ -1118,6 +1091,7 @@ pub async fn run_verify_deps(
 mod tests {
     use super::*;
     use crate::infrastructure::deploy_config::DeployProfile;
+    use crate::infrastructure::http_client::OutboundAuth;
     use axum::{
         Json, Router,
         routing::{get, post},

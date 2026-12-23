@@ -2,7 +2,7 @@
 //! macro history, execution anchors, and 60-day recognition profiles.
 use super::{
     DailyBriefListItem, MainlineRotationResponse, RotationBoardRow, RotationDayCell,
-    RotationDayPulse, RotationLeaderChip, connect_readonly_pool, resolve_source_env_file_for_read,
+    RotationDayPulse, RotationLeaderChip, connect_readonly_pool,
 };
 use crate::{
     application::error::{AppError, Result},
@@ -21,7 +21,7 @@ use crate::{
     infrastructure::{
         cache::CachedHttpBody,
         ports::CapabilityId,
-        source_database::market_options_with_escape,
+        source_database::{market_options_with_escape, resolve_source_env_file},
         store::{LegacyRotationBoardExtra, LegacyRotationExtras, PgStore},
     },
 };
@@ -70,7 +70,7 @@ pub struct DailyBriefCacheProbe {
 
 impl PgStore {
     pub fn has_market_source_configured(&self) -> bool {
-        resolve_source_env_file_for_read().is_some()
+        self.market_read_client.is_some() || resolve_source_env_file().is_some()
     }
 
     /// Lazily-initialized shared read-only pool to upstream `ifind_db` (always
@@ -83,7 +83,7 @@ impl PgStore {
         {
             return Some(p.clone());
         }
-        let env_file = resolve_source_env_file_for_read()?;
+        let env_file = resolve_source_env_file()?;
         let decode_dollar = self
             .deploy_config()
             .binding(CapabilityId::MarketDaily)

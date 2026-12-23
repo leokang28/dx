@@ -588,16 +588,12 @@ impl PgStore {
         let mut l2_failed = false;
 
         // Stage 2c: PIT-safe 30-day novelty check + gated L2 structured extraction via
-        // `knowledge-platform` `POST /v2/extract` (gracefully degrades to L1 on any error).
-        let l2_enabled = std::env::var("DX_L2_EXTRACT_ENABLED")
-            .ok()
-            .map(|v| {
-                !matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "0" | "false" | "off"
-                )
-            })
-            .unwrap_or(true);
+        // `knowledge-platform` / `wire_v1` (governed centrally by `DxDeployConfig`, gracefully degrades to L1).
+        let l2_enabled = self
+            .deploy_config()
+            .binding(crate::infrastructure::ports::CapabilityId::LlmL2Extract)
+            .mode
+            != crate::infrastructure::deploy_config::CapabilityMode::Disabled;
         let run_l2 = allow_semantic
             && !semantic_failed
             && published_at >= semantic_cutoff

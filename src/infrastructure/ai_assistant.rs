@@ -73,36 +73,28 @@ impl Default for AiAssistantConfig {
 }
 
 impl AiAssistantConfig {
-    pub fn from_env() -> Self {
-        let base_url = std::env::var("DX_AI_BASE_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let api_key = std::env::var("DX_AI_API_KEY")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let model = std::env::var("DX_AI_MODEL")
-            .ok()
-            .map(|s| s.trim().to_string())
+    /// Construct from centrally resolved `AiAssistantDeployConfig` inside `DxDeployConfig`.
+    pub fn from_deploy_config(
+        cfg: &crate::infrastructure::deploy_config::AiAssistantDeployConfig,
+    ) -> Self {
+        let base_url = cfg
+            .base_url
+            .as_deref()
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_AI_MODEL.to_string());
-        let heartbeat_secs = std::env::var("DX_AI_HEARTBEAT_SECS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|v| v.clamp(1, 60))
-            .unwrap_or(DEFAULT_HEARTBEAT_SECS);
-        let timeout_secs = std::env::var("DX_AI_TIMEOUT_SECS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|v| v.clamp(5, 300))
-            .unwrap_or(120);
+            .map(ToString::to_string);
+        let api_key = cfg.resolved_api_key();
+        let model = if cfg.model.trim().is_empty() {
+            DEFAULT_AI_MODEL.to_string()
+        } else {
+            cfg.model.trim().to_string()
+        };
         Self {
             base_url,
             api_key,
             model,
-            heartbeat_interval: Duration::from_secs(heartbeat_secs),
-            stream_timeout: Duration::from_secs(timeout_secs),
+            heartbeat_interval: Duration::from_secs(cfg.heartbeat_secs.clamp(1, 60)),
+            stream_timeout: Duration::from_secs(cfg.timeout_secs.clamp(5, 300)),
         }
     }
 

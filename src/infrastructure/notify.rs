@@ -73,26 +73,9 @@ fn resolve_channel(cfg: &NotificationChannelDeploy) -> Option<ResolvedChannel> {
     if !cfg.enabled {
         return None;
     }
-    let raw_url = cfg
-        .url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            cfg.url_env
-                .as_deref()
-                .and_then(|k| std::env::var(k).ok())
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        })?;
+    let raw_url = cfg.resolved_url()?;
     let (origin, path_and_query) = split_webhook_url(&raw_url)?;
-    let secret = cfg
-        .secret_env
-        .as_deref()
-        .and_then(|k| std::env::var(k).ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
+    let secret = cfg.resolved_secret();
     let policy = OutboundRetryPolicy {
         timeout: Duration::from_secs(10),
         max_retries: 3,

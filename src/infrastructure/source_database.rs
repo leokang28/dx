@@ -4,7 +4,29 @@ use sqlx::{
     ConnectOptions, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Single source of truth for locating the read-only source database env file
+/// (`DX_SOURCE_ENV_FILE` -> `/run/dx/source.env` -> `.env`).
+pub fn resolve_source_env_file() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("DX_SOURCE_ENV_FILE") {
+        let pb = PathBuf::from(p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    for candidate in ["/run/dx/source.env", ".env"] {
+        let pb = PathBuf::from(candidate);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    None
+}
 
 pub fn news_options(path: &Path) -> Result<PgConnectOptions> {
     source_options(path, "NEWS_DB_", false)

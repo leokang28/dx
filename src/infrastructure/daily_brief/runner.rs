@@ -39,11 +39,7 @@ impl PgStore {
     /// Honors `DX_NORMALIZED_BRIEF_STORAGE=1` to store deduplicated `boards_by_code` envelopes
     /// (RFC-0009 §3.1) while keeping `content_hash` 100% compatible with legacy readers.
     pub async fn persist_daily_brief(&self, brief: &DailyLinkageBrief) -> Result<()> {
-        let normalized = std::env::var("DX_NORMALIZED_BRIEF_STORAGE")
-            .ok()
-            .is_some_and(|v| {
-                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-            });
+        let normalized = self.deploy_config().storage.normalized_brief_storage;
         self.persist_daily_brief_with_mode(brief, normalized).await
     }
 
