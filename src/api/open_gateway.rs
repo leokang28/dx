@@ -76,6 +76,14 @@ pub const OPEN_API_RULES: &[OpenApiRule] = &[
     },
     OpenApiRule {
         method: "GET",
+        path_template: "/api/v2/system/config-schema",
+        required_scope: SCOPE_READ_BRIEF,
+        tier: "a",
+        summary: "Centralized catalog of all enumerable deploy/policy options, allowed providers and env vars",
+        mcp_exposed: false,
+    },
+    OpenApiRule {
+        method: "GET",
         path_template: "/api/v2/daily-brief/list",
         required_scope: SCOPE_READ_BRIEF,
         tier: "a",

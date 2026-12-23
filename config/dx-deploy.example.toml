@@ -1,27 +1,86 @@
-# DX Deployment Topology & Capability Binding Template (RFC-0006 & RFC-0007)
-# References secrets ONLY via *_env variable names — never commit plaintext credentials.
-deploy_profile = "L2" # "L0" | "L1" | "L2" | "custom"
+# ==============================================================================
+# DX 部署拓扑与 11 项外部能力配置模板 (dx-deploy.toml · RFC-0006 & RFC-0007)
+# ==============================================================================
+# 使用方式：
+#   1. 复制为 .local/dx-deploy.toml（不进 Git），通过环境变量 DX_DEPLOY_FILE=.local/dx-deploy.toml 加载；
+#   2. 严禁在此文件写入明文密钥，密钥统一通过 *_env 引用环境变量名；
+#   3. 随时运行 `dx policy-check --describe` 或访问 `GET /api/v2/system/config-schema`
+#      查看程序内置的完整合法枚举表与说明；拼错任何枚举值启动时将直接报错拦截（fail-closed）。
+#
+# -------------------------- 全部可枚举取值速查 --------------------------
+# [deploy_profile] 分级部署档位：
+#   - "L0"     : 最小核心闭环（仅盘后日线 + 本地概念目录，关闭分钟线/新闻/RAG/L2/推送）
+#   - "L1"     : 标准复盘模式（日线 + 盘后分钟微结构 + 概念目录 + 新闻流）
+#   - "L2"     : 全功能语义模式（默认：L1 + 概念语义镜像 + 历史相似 RAG + L2 抽取）
+#   - "custom" : 完全自定义模式（由下方 capabilities 逐项声明）
+#
+# [capabilities.<id>.mode] 能力运行模式：
+#   - "disabled" : 显式关闭该能力（不发外部请求，状态矩阵显示已禁用）
+#   - "managed"  : 由本套 DX 编排托管的本地配套服务/本地库提供
+#   - "external" : 由用户或第三方独立提供的外部数据库/HTTP服务提供（BYO）
+#
+# [capabilities.<id>.provider] 协议适配器枚举（每项能力有严格白名单，不可跨类混填）：
+#   - "none"                  : 未绑定/禁用占位
+#   - "sql_view"              : 直连本机遗留 ifind_db 只读行情库（public.stock_daily 等原表，本机默认零改动）
+#   - "dx_contract_v1"        : 直连外部 BYO-Data 5 张标准行情视图（v_dx_trading_days/stock_info/stock_daily/index_daily/stock_minute）
+#   - "market_read_v1"        : 调用外部 HTTP MarketRead v1 行情接口（BYO-Service：/v1/market/*）
+#   - "local_catalog"         : 本地 PostgreSQL cls_concept_board 概念目录（支持 dx concepts-import 离线导入）
+#   - "news_feed_v1"          : DX 配套 news-feed-service 协议（时间窗查询 + CDC Outbox）
+#   - "knowledge_platform_v2" : DX 配套 knowledge-platform V2 协议（概念镜像 / RAG / L2 抽取）
+#   - "wire_v1"               : 外部第三方标准 Wire v1 契约（BYO-Service：/v1/news/window, /v1/search/*, /v1/extract/news）
+#   - "webhook"               : 异步多渠道消息推送调度器（配合 [[notifications]] 使用）
+#
+# [notifications[].kind] 通知渠道类型：
+#   - "feishu"  : 飞书群机器人交互卡片（配 secret_env 开启 HMAC-SHA256 签名）
+#   - "wecom"   : 企业微信群机器人 Markdown（UTF-8 4096 字节安全截断）
+#   - "webhook" : 通用 HTTP JSON Webhook（配 secret_env 开启 X-DX-Signature 签名）
+# ==============================================================================
+
+deploy_profile = "L2"
 
 [open_api]
+# 默认 true：Bearer 令牌仅允许本机/内网直连访问（Gate 1 前置裁决）
 local_only = true
+# 每令牌每分钟滑动窗口限流配额（默认 120）
 rate_limit_per_min = 120
+# SHA-256 令牌文件路径（权限 0600，通过 `dx token-create` 创建）
 # tokens_file = ".local/api_tokens.json"
 
+# ==================== 1. 行情层（market） ====================
+# [核心必需] 盘后日线与交易日历 | 合法 provider: none | sql_view | dx_contract_v1 | market_read_v1
 [capabilities.market_daily]
 mode = "external"
 provider = "sql_view"
 timeout_secs = 15
+# 兼容老式 .env 密码中 $$ -> $ 解码（新建第三方库建议设为 false）
+legacy_dollar_escape = true
 
+# [可选] 盘后分钟微结构（首封时间/炸板/尾盘偷袭） | 合法 provider: none | sql_view | dx_contract_v1 | market_read_v1
 [capabilities.post_close_minute]
 mode = "external"
 provider = "sql_view"
 timeout_secs = 20
 
+# [预留扩展槽] 龙虎榜/封单等短线扩展维度 | 合法 provider: none | dx_contract_v1 | market_read_v1
+[capabilities.aux_short_term]
+mode = "disabled"
+provider = "none"
+
+# ==================== 2. 概念层（concept） ====================
+# [核心必需] 本地概念板块目录 | 合法 provider: none | local_catalog
 [capabilities.concept_catalog]
 mode = "managed"
 provider = "local_catalog"
 stale_after_hours = 96
 
+# [可选] 概念语义索引镜像 | 合法 provider: none | knowledge_platform_v2 | wire_v1
+[capabilities.concept_kp_mirror]
+mode = "managed"
+provider = "knowledge_platform_v2"
+url = "http://127.0.0.1:18090"
+
+# ==================== 3. 新闻层（news） ====================
+# [可选] 复盘窗口新闻源 | 合法 provider: none | news_feed_v1 | wire_v1
 [capabilities.news_feed_window]
 mode = "managed"
 provider = "news_feed_v1"
@@ -29,15 +88,43 @@ url = "http://127.0.0.1:18040"
 fallback_news_db = true
 timeout_secs = 15
 
+# [可选] 增量新闻 CDC 流 | 合法 provider: none | news_feed_v1 | wire_v1
+[capabilities.news_cdc_stream]
+mode = "managed"
+provider = "news_feed_v1"
+url = "http://127.0.0.1:18040"
+
+# ==================== 4. 语义检索与抽取层（rag） ====================
+# [可选] 题材/成分语义检索 | 合法 provider: none | knowledge_platform_v2 | wire_v1
+[capabilities.rag_theme_member_search]
+mode = "managed"
+provider = "knowledge_platform_v2"
+url = "http://127.0.0.1:18090"
+timeout_secs = 20
+
+# [可选] 历史相似新闻 PIT 检索 | 合法 provider: none | knowledge_platform_v2 | wire_v1
 [capabilities.rag_similar_news]
 mode = "managed"
 provider = "knowledge_platform_v2"
 url = "http://127.0.0.1:18090"
 timeout_secs = 20
 
-# Example external notification channel (disabled by default):
+# [可选] L2 结构化事件抽取（失败自动降级 L1） | 合法 provider: none | knowledge_platform_v2 | wire_v1
+[capabilities.llm_l2_extract]
+mode = "managed"
+provider = "knowledge_platform_v2"
+url = "http://127.0.0.1:18090"
+timeout_secs = 20
+
+# ==================== 5. 多渠道推送层（notify） ====================
+# [可选] 异步推送调度器 | 合法 provider: none | webhook
+[capabilities.notify_dispatch]
+mode = "disabled"
+provider = "webhook"
+
+# 推送通道示例（取消注释并配置对应环境变量即可启用，可用 `dx notify-test` 干跑预览）：
 # [[notifications]]
-# kind = "feishu"
+# kind = "feishu"                  # 合法值: "feishu" | "wecom" | "webhook"
 # name = "post-close-room"
 # enabled = true
 # url_env = "DX_NOTIFY_FEISHU_WEBHOOK"

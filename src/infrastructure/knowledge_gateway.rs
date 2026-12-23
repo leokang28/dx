@@ -188,7 +188,7 @@ impl KnowledgeGateway {
         .ok()?;
         Some(Self {
             client,
-            protocol: binding.provider.clone(),
+            protocol: binding.provider.as_str().to_string(),
         })
     }
 
@@ -757,7 +757,7 @@ impl NewsFeedClient {
         .ok()?;
         Some(Self {
             client,
-            protocol: binding.provider.clone(),
+            protocol: binding.provider.as_str().to_string(),
         })
     }
 
@@ -1054,7 +1054,7 @@ mod tests {
 
         let binding = CapabilityBinding {
             mode: CapabilityMode::External,
-            provider: "wire_v1".into(),
+            provider: crate::infrastructure::ports::CapabilityProvider::WireV1,
             url: Some(format!("http://{addr}")),
             ..CapabilityBinding::default()
         };

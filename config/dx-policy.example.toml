@@ -1,46 +1,64 @@
-# DX Declarative Strategy Policy Template (RFC-0006)
-# Pure business rules — contains ZERO secrets and is safe to version-control.
+# ==============================================================================
+# DX 业务策略与风控纪律配置模板 (dx-policy.toml · RFC-0006)
+# ==============================================================================
+# 纯业务阈值与规则参数，不含任何密钥，可安全纳入版本控制。
+# 使用方式：
+#   1. 复制为 .local/dx-policy.toml，通过环境变量 DX_POLICY_FILE=.local/dx-policy.toml 加载；
+#   2. 不指定时程序自动使用与下列完全一致的默认基线值；
+#   3. 修改后先运行 `dx policy-check --policy-file .local/dx-policy.toml` 做零 I/O 静态烟雾校验。
+# ==============================================================================
+
 policy_version = "dx-policy-v1"
+# 交易宪章正式起跑日期（Tab 6「宪章起跑」快捷筛选按钮从此字段读取）
 charter_start_date = "2026-12-22"
 
+# -------------------- 1. 宏观三灯门禁（量能 / 情绪 / 真主线） --------------------
 [macro_lights]
+# 两市成交额较 60 日均量比值：>= volume_expand_ratio 判定放量，<= volume_shrink_ratio 判定缩量
 volume_expand_ratio = 1.15
 volume_shrink_ratio = 0.85
+# 情绪历史分位线：(0, 1)，需满足 emotion_low_pct < emotion_high_pct
 emotion_low_pct = 0.30
 emotion_high_pct = 0.70
+# 真主线判定三门槛：涨停家数、板块等权涨幅（小数）、板块成交占全市场比例
 mainline_min_limit_up = 5
 mainline_min_board_ret = 0.025
 mainline_min_mkt_share = 0.010
 
+# -------------------- 2. 板块 5 维热度权重（严格校验和 = 1.0） --------------------
 [heat_weights]
-weighted_excess = 0.25
-volume_liquidity = 0.25
-leader_echelon = 0.25
-close_resilience = 0.15
-news_catalyst = 0.10
+weighted_excess = 0.25       # 加权超额涨幅分位
+volume_liquidity = 0.25      # 成交额与放量流动性分位
+leader_echelon = 0.25        # 涨停/连板龙头梯队分位
+close_resilience = 0.15      # 封板承接与收盘韧性分位
+news_catalyst = 0.10         # 权威消息催化强度分位
+# 小容量板块软衰减门槛（低于 2.0% 市场成交占比时按平滑阻尼衰减，最低不低于 0.76）
 capacity_floor_share = 0.020
 capacity_min_damper = 0.76
 
+# -------------------- 3. 明日重点盯盘提炼规则 --------------------
 [watchlist]
-max_families = 2
-max_total_stocks = 6
-min_board_mkt_share = 0.020
-early_seal_cutoff = "10:00"
-late_raid_cutoff = "14:15"
-max_open_board_count = 2
-min_primary_amount_yi = 2.0
+max_families = 2             # 最多聚焦主线族数量（1..=5）
+max_total_stocks = 6         # 最多可参与核心盯盘标的数（1..=20，不含风向锚）
+min_board_mkt_share = 0.020  # 入选主线最低市场成交额占比
+early_seal_cutoff = "10:00"  # 早盘硬封截止时点（HH:MM，须早于 late_raid_cutoff）
+late_raid_cutoff = "14:15"   # 尾盘偷袭屏蔽红线（HH:MM）
+max_open_board_count = 2     # 最大允许盘中开板次数
+min_primary_amount_yi = 2.0  # 主力载体最低日成交额（亿元）
 
+# -------------------- 4. 交易宪章交割单审计纪律与三级仓位 --------------------
 [charter_audit]
-buy_window_start = "09:30"
-buy_window_end = "10:00"
-forbid_window_start = "10:30"
-forbid_window_end = "14:30"
-min_order_amount_cny = 5000.0
-quick_switch_secs = 300
-cooldown_secs = 3600
-max_loss_hold_days = 2
-hard_stop_loss_pct = 0.10
+buy_window_start = "09:30"     # 允许开仓时间窗起点
+buy_window_end = "10:00"       # 允许开仓时间窗终点
+forbid_window_start = "10:30"  # 禁止新开仓（只卖不买）时间窗起点
+forbid_window_end = "14:30"    # 禁止新开仓时间窗终点
+min_order_amount_cny = 5000.0  # 低于此金额的委托记为低消碎单（元）
+quick_switch_secs = 300        # 卖后低于此秒数立刻换股记为无缝急换（严重破戒）
+cooldown_secs = 3600           # 卖后推荐最低冷静期（秒）
+max_loss_hold_days = 2         # 亏损单最大允许持有交易日数（超过记为扛单破戒）
+hard_stop_loss_pct = 0.10      # 单笔亏损硬止损红线（0.10 即 -10%）
 
+# 三级扩仓晋级门槛（defense_cap_pct <= thermo_cap_pct <= attack_cap_pct <= 100）
 [[charter_audit.stages]]
 stage = 1
 name = "Stage 1 · 验证期"

@@ -123,12 +123,15 @@ enum Command {
         #[arg(long, default_value_t = true)]
         synthetic: bool,
     },
-    /// 离线静态校验业务策略配置 (dx-policy.toml) 与部署拓扑配置 (dx-deploy.toml)。
+    /// 离线静态校验业务策略配置 (dx-policy.toml) 与部署拓扑配置 (dx-deploy.toml)；加 `--describe` 输出全部可枚举配置项及中文说明。
     PolicyCheck {
         #[arg(long)]
         policy_file: Option<std::path::PathBuf>,
         #[arg(long)]
         deploy_file: Option<std::path::PathBuf>,
+        /// 打印所有集中声明的可枚举配置项、合法取值及功能说明。
+        #[arg(long)]
+        describe: bool,
     },
     /// 按标准概念目录契约 (dx-concept-contract-v1, JSON / JSONL) 幂等导入概念成分并维护双时态生命周期。
     ConceptsImport {
@@ -202,8 +205,18 @@ async fn main() -> anyhow::Result<()> {
     if let Command::PolicyCheck {
         policy_file,
         deploy_file,
+        describe,
     } = args.command
     {
+        if describe {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &dx::infrastructure::deploy_config::build_config_enum_catalog()
+                )?
+            );
+            return Ok(());
+        }
         let policy = dx::domain::policy_config::LoadedPolicy::load(policy_file.as_deref())?;
         let deploy =
             dx::infrastructure::deploy_config::DxDeployConfig::load(deploy_file.as_deref())?;

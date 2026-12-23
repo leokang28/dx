@@ -999,7 +999,10 @@ pub async fn run_verify_deps(
             Ok(client) => {
                 let to = Utc::now();
                 let from = to - ChronoDuration::hours(6);
-                Some(verify_news_feed_conformance(&client, &news_binding.provider, from, to).await)
+                Some(
+                    verify_news_feed_conformance(&client, news_binding.provider.as_str(), from, to)
+                        .await,
+                )
             }
             Err(msg) => Some(VerifyCheckItem {
                 domain: "news_protocol".into(),
@@ -1018,7 +1021,10 @@ pub async fn run_verify_deps(
             Ok(client) => {
                 // Historical PIT probe cutoff 7 days before now.
                 let before = Utc::now() - ChronoDuration::days(7);
-                Some(verify_rag_pit_conformance(&client, &rag_binding.provider, before).await)
+                Some(
+                    verify_rag_pit_conformance(&client, rag_binding.provider.as_str(), before)
+                        .await,
+                )
             }
             Err(msg) => Some(VerifyCheckItem {
                 domain: "rag_pit_conformance".into(),
@@ -1034,7 +1040,9 @@ pub async fn run_verify_deps(
             return None;
         }
         match client_from_binding(&l2_binding) {
-            Ok(client) => Some(verify_l2_extract_conformance(&client, &l2_binding.provider).await),
+            Ok(client) => {
+                Some(verify_l2_extract_conformance(&client, l2_binding.provider.as_str()).await)
+            }
             Err(msg) => Some(VerifyCheckItem {
                 domain: "l2_extract_contract".into(),
                 capability: CapabilityId::LlmL2Extract.as_str().into(),

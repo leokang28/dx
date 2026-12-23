@@ -592,6 +592,10 @@ async fn get_system_policy(
     Ok(Json(serde_json::to_value(store.loaded_policy()).unwrap()))
 }
 
+async fn get_system_config_schema() -> Json<serde_json::Value> {
+    Json(crate::infrastructure::deploy_config::build_config_enum_catalog())
+}
+
 #[derive(Deserialize)]
 struct AiBriefCommentaryRequest {
     date: Option<NaiveDate>,
@@ -701,6 +705,10 @@ pub(super) fn routes() -> Router<PgStore> {
         .route("/api/v2/openapi.json", get(get_openapi_spec))
         .route("/api/v2/system/capabilities", get(get_system_capabilities))
         .route("/api/v2/system/policy", get(get_system_policy))
+        .route(
+            "/api/v2/system/config-schema",
+            get(get_system_config_schema),
+        )
         .route("/api/v2/daily-brief/list", get(list_daily_briefs))
         .route("/api/v2/daily-brief/rotation", get(get_mainline_rotation))
         .route("/api/v2/daily-brief/scorecard", get(get_signal_scorecard))

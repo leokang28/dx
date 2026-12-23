@@ -11,7 +11,7 @@ use crate::{
         webhook_hmac_signature,
     },
     infrastructure::{
-        deploy_config::{DxDeployConfig, NotificationChannelDeploy},
+        deploy_config::{DxDeployConfig, NotificationChannelDeploy, NotificationChannelKind},
         http_client::{OutboundAuth, OutboundHttpClient, OutboundRetryPolicy, redact_secrets},
     },
 };
@@ -22,35 +22,10 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChannelKind {
-    Feishu,
-    WeCom,
-    Webhook,
-}
-
-impl ChannelKind {
-    fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "feishu" | "lark" => Self::Feishu,
-            "wecom" | "qywx" | "wechat_work" => Self::WeCom,
-            _ => Self::Webhook,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Feishu => "feishu",
-            Self::WeCom => "wecom",
-            Self::Webhook => "webhook",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct ResolvedChannel {
     name: String,
-    kind: ChannelKind,
+    kind: NotificationChannelKind,
     path_and_query: String,
     client: OutboundHttpClient,
     secret: Option<String>,
@@ -128,7 +103,7 @@ fn resolve_channel(cfg: &NotificationChannelDeploy) -> Option<ResolvedChannel> {
     let client = OutboundHttpClient::new(&origin, OutboundAuth::None, policy).ok()?;
     Some(ResolvedChannel {
         name: cfg.name.clone(),
-        kind: ChannelKind::parse(&cfg.kind),
+        kind: cfg.kind,
         path_and_query,
         client,
         secret,
@@ -261,15 +236,15 @@ impl NotificationDispatcher {
 async fn send_to_channel(ch: &ResolvedChannel, event: &NotificationEvent) -> ChannelDeliveryResult {
     let ts = Utc::now().timestamp();
     let (body_bytes, extra_headers): (Vec<u8>, Vec<(String, String)>) = match ch.kind {
-        ChannelKind::Feishu => {
+        NotificationChannelKind::Feishu => {
             let payload = format_feishu_card(event, ts, ch.secret.as_deref());
             (serde_json::to_vec(&payload).unwrap_or_default(), Vec::new())
         }
-        ChannelKind::WeCom => {
+        NotificationChannelKind::WeCom => {
             let payload = format_wecom_markdown(event);
             (serde_json::to_vec(&payload).unwrap_or_default(), Vec::new())
         }
-        ChannelKind::Webhook => {
+        NotificationChannelKind::Webhook => {
             let raw = serde_json::to_vec(event).unwrap_or_default();
             let mut hdrs = Vec::new();
             if let Some(ref sec) = ch.secret {
@@ -303,8 +278,10 @@ async fn send_to_channel(ch: &ResolvedChannel, event: &NotificationEvent) -> Cha
                 };
             }
             // Feishu & WeCom business error detection on HTTP 200 (never retries!).
-            if matches!(ch.kind, ChannelKind::Feishu | ChannelKind::WeCom)
-                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&resp.body)
+            if matches!(
+                ch.kind,
+                NotificationChannelKind::Feishu | NotificationChannelKind::WeCom
+            ) && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&resp.body)
             {
                 let biz_code = val
                     .get("code")
@@ -426,21 +403,21 @@ mod tests {
         let deploy = DxDeployConfig {
             notifications: vec![
                 NotificationChannelDeploy {
-                    kind: "webhook".into(),
+                    kind: NotificationChannelKind::Webhook,
                     name: "bad400".into(),
                     enabled: true,
                     url: Some(format!("{base}/hook-400")),
                     ..NotificationChannelDeploy::default()
                 },
                 NotificationChannelDeploy {
-                    kind: "webhook".into(),
+                    kind: NotificationChannelKind::Webhook,
                     name: "flaky500".into(),
                     enabled: true,
                     url: Some(format!("{base}/hook-500-recover")),
                     ..NotificationChannelDeploy::default()
                 },
                 NotificationChannelDeploy {
-                    kind: "feishu".into(),
+                    kind: NotificationChannelKind::Feishu,
                     name: "feishu-bad".into(),
                     enabled: true,
                     url: Some(format!("{base}/feishu-biz-err")),

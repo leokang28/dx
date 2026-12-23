@@ -12,6 +12,7 @@ use crate::{
     infrastructure::{
         deploy_config::{CapabilityBinding, CapabilityMode},
         http_client::{OutboundAuth, OutboundHttpClient, OutboundRetryPolicy},
+        ports::CapabilityProvider,
     },
 };
 use chrono::NaiveDate;
@@ -37,8 +38,8 @@ impl MarketSqlProfile {
         {
             return Self::DxContractV1;
         }
-        match binding.provider.trim().to_ascii_lowercase().as_str() {
-            "dx_contract_v1" | "v_dx" | "contract_v1" => Self::DxContractV1,
+        match binding.provider {
+            CapabilityProvider::DxContractV1 => Self::DxContractV1,
             _ => Self::IfindLegacy,
         }
     }
@@ -265,7 +266,9 @@ impl MarketReadHttpClient {
     }
 
     pub fn from_binding(binding: &CapabilityBinding) -> Option<Self> {
-        if binding.mode == CapabilityMode::Disabled || binding.provider != "market_read_v1" {
+        if binding.mode == CapabilityMode::Disabled
+            || binding.provider != CapabilityProvider::MarketReadV1
+        {
             return None;
         }
         let url = binding
