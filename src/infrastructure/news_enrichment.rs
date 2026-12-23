@@ -386,6 +386,14 @@ impl PgStore {
                     stats.stock_links_added += rec.stock_links.len();
                     self.persist_enrichment_record(&rec).await?;
                     stats.persisted += 1;
+                    // Off-path non-blocking T1/T2 catalyst dispatch (RFC-0010 §2.1):
+                    // never blocks CDC cursor advancement.
+                    if self.notification_dispatcher.enabled_channel_count() > 0
+                        && let Some(ev) =
+                            crate::domain::notify::build_high_authority_catalyst_event(&rec)
+                    {
+                        self.notification_dispatcher.dispatch_async(ev);
+                    }
                 }
                 batch_last_seq = item.seq;
             }

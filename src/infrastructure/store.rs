@@ -18,6 +18,7 @@ use crate::{
         daily_brief::MainlineRotationResponse,
         deploy_config::DxDeployConfig,
         knowledge_gateway::{KnowledgeGateway, NewsFeedClient},
+        notify::NotificationDispatcher,
         ports::CapabilityId,
     },
 };
@@ -118,6 +119,7 @@ pub struct PgStore {
     pub(crate) deploy_config: Arc<DxDeployConfig>,
     pub(crate) loaded_policy: Arc<LoadedPolicy>,
     pub(crate) capability_matrix_cache: Arc<LruCache<(), CapabilityMatrixResponse>>,
+    pub(crate) notification_dispatcher: NotificationDispatcher,
 }
 
 impl PgStore {
@@ -137,6 +139,7 @@ impl PgStore {
         let rag_binding = deploy_config.binding(CapabilityId::RagSimilarNews);
         let news_feed_client = NewsFeedClient::from_binding(&news_binding);
         let knowledge_gateway = KnowledgeGateway::from_binding(&rag_binding);
+        let notification_dispatcher = NotificationDispatcher::from_deploy_config(&deploy_config);
         Self {
             pool,
             scorecard_cache: Arc::new(LruCache::new(16)),
@@ -160,6 +163,7 @@ impl PgStore {
             deploy_config: Arc::new(deploy_config),
             loaded_policy: Arc::new(loaded_policy),
             capability_matrix_cache: Arc::new(LruCache::new(2)),
+            notification_dispatcher,
         }
     }
 
@@ -173,6 +177,10 @@ impl PgStore {
 
     pub fn loaded_policy(&self) -> &LoadedPolicy {
         &self.loaded_policy
+    }
+
+    pub fn notification_dispatcher(&self) -> &NotificationDispatcher {
+        &self.notification_dispatcher
     }
 
     pub fn has_news_db_configured(&self) -> bool {

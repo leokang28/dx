@@ -144,6 +144,13 @@ enum Command {
         #[arg(long)]
         skip_db: bool,
     },
+    /// 测试多渠道推送通道（默认 `--dry-run` 渲染脱敏载荷，加 `--send` 实际发送测试卡片）。
+    NotifyTest {
+        #[arg(long)]
+        deploy_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        send: bool,
+    },
 }
 
 #[tokio::main]
@@ -222,12 +229,52 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Command::NotifyTest { deploy_file, send } = args.command {
+        let deploy =
+            dx::infrastructure::deploy_config::DxDeployConfig::load(deploy_file.as_deref())?;
+        let today = chrono::Utc::now()
+            .with_timezone(&chrono_tz::Asia::Shanghai)
+            .date_naive();
+        let sample = dx::domain::notify::NotificationEvent::DailyBriefReady {
+            report_date: today,
+            brief_version: dx::domain::daily_brief::DAILY_BRIEF_VERSION.into(),
+            as_of_shanghai: format!("{today} 21:00:00"),
+            market_summary: "连通性测试 · 涨3100/跌1800 · 涨停68/跌停5 · 成交1500亿".into(),
+            macro_lights_line: "量能:常态 · 情绪:中位·转强↑ · 主线:有真主线".into(),
+            charter_tier: "进攻档".into(),
+            position_cap_pct: 30,
+            top_mainlines: vec!["#1 连通性示例主线（热度 88.0｜+3.80%｜7涨停｜干净）".into()],
+            watchlist_lines: vec!["[主力盯盘] 000001.SZ 示例标的（2板 · 首封09:38）".into()],
+            redline_alerts: vec![],
+            emerging_clues: vec![],
+        };
+        if !send {
+            let now_ts = chrono::Utc::now().timestamp();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "mode": "dry_run",
+                    "configured_channels": deploy.notifications.iter().filter(|n| n.enabled).count(),
+                    "feishu_preview": dx::domain::notify::format_feishu_card(&sample, now_ts, None),
+                    "wecom_preview": dx::domain::notify::format_wecom_markdown(&sample),
+                }))?
+            );
+            return Ok(());
+        }
+        let disp = dx::infrastructure::notify::NotificationDispatcher::from_deploy_config(&deploy);
+        let report = disp.dispatch_sync(&sample, true).await;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
     let pool = database::connect(&database_url).await?;
     match args.command {
-        Command::AuditPit { .. } | Command::PolicyCheck { .. } | Command::VerifyDeps { .. } => {
+        Command::AuditPit { .. }
+        | Command::PolicyCheck { .. }
+        | Command::VerifyDeps { .. }
+        | Command::NotifyTest { .. } => {
             unreachable!()
         }
         Command::ConceptsImport { file } => {

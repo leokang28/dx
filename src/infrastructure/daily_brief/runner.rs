@@ -979,6 +979,27 @@ impl PgStore {
                             evening_news = b.evening_news_total,
                             "scheduled 21:00 daily linkage brief persisted"
                         );
+                        // Off-path non-blocking notification dispatch (RFC-0010 §2.1):
+                        // never delays or fails scheduled brief persistence.
+                        if self.notification_dispatcher.enabled_channel_count() > 0 {
+                            let history = self
+                                .load_recent_macro_history(b.market_session_date, 121)
+                                .await;
+                            let lights =
+                                crate::domain::daily_brief::evaluate_macro_lights(&b, &history);
+                            let wl =
+                                crate::domain::daily_brief::build_next_day_watchlist_with_lights(
+                                    &b,
+                                    Some(&lights),
+                                );
+                            let compact =
+                                crate::domain::daily_brief::build_compact_daily_brief_summary(
+                                    &b, &lights, &wl,
+                                );
+                            let ev =
+                                crate::domain::notify::build_daily_brief_ready_event(&compact, &b);
+                            self.notification_dispatcher.dispatch_async(ev);
+                        }
                         break;
                     }
                     Ok(TradingDayBriefOutcome::SkippedNonTradingDay { report_date }) => {

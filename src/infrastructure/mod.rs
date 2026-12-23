@@ -9,6 +9,7 @@ pub mod http_client;
 pub mod knowledge_gateway;
 pub mod ledger_audit;
 pub mod news_enrichment;
+pub mod notify;
 pub mod ports;
 pub mod source_database;
 pub mod stock_xray;
