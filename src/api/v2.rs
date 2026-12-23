@@ -12,6 +12,10 @@ use crate::{
         ledger_audit::LedgerAuditOptions,
     },
     infrastructure::{
+        ai_assistant::{
+            DesensitizedLedgerSummary, HitlConfirmToken, render_deterministic_brief_commentary,
+            render_deterministic_ledger_coach, spawn_ai_ndjson_body,
+        },
         cache::{CachedHttpBody, accepts_gzip},
         ledger_audit::run_ledger_audit_service,
         store::PgStore,
@@ -588,6 +592,107 @@ async fn get_system_policy(
     Ok(Json(serde_json::to_value(store.loaded_policy()).unwrap()))
 }
 
+#[derive(Deserialize)]
+struct AiBriefCommentaryRequest {
+    date: Option<NaiveDate>,
+    user_prompt: Option<String>,
+}
+
+fn ndjson_response(body: axum::body::Body) -> Response {
+    Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-ndjson; charset=utf-8",
+        )
+        .header(axum::http::header::CACHE_CONTROL, "no-cache, no-transform")
+        .header("x-accel-buffering", "no")
+        .body(body)
+        .expect("valid NDJSON streaming response")
+}
+
+async fn stream_ai_brief_commentary(
+    State(store): State<PgStore>,
+    body: Result<Json<AiBriefCommentaryRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(req) = body.map_err(json_rejection)?;
+    let probe = store.probe_daily_brief_cache_key(req.date).await?;
+    let (brief_res, macro_history) = tokio::join!(
+        store.get_daily_brief(Some(probe.report_date)),
+        store.load_recent_macro_history(probe.market_session_date, 121),
+    );
+    let brief = brief_res?;
+    let policy_cfg = store.loaded_policy().policy.clone();
+    let (facts_hash, facts_json, fallback_chunks) = tokio::task::spawn_blocking(move || {
+        let lights =
+            evaluate_macro_lights_with_policy(&brief, &macro_history, &policy_cfg.macro_lights);
+        let wl = build_next_day_watchlist_with_policy(&brief, Some(&lights), &policy_cfg);
+        let summary =
+            build_compact_daily_brief_summary_with_policy(&brief, &lights, &wl, &policy_cfg);
+        let hash = summary.content_hash.clone();
+        let json = serde_json::to_string(&summary).unwrap_or_else(|_| "{}".into());
+        let fallback = render_deterministic_brief_commentary(&summary);
+        (hash, json, fallback)
+    })
+    .await
+    .map_err(|_| {
+        ApiError(DomainError::new("internal", "ai_commentary", "compact build failed").into())
+    })?;
+
+    let stream_body = spawn_ai_ndjson_body(
+        store.ai_config().clone(),
+        "brief_commentary",
+        facts_hash,
+        facts_json,
+        req.user_prompt,
+        fallback_chunks,
+    );
+    Ok(ndjson_response(stream_body))
+}
+
+#[derive(Deserialize)]
+struct AiLedgerConfirmTokenRequest {
+    summary: DesensitizedLedgerSummary,
+}
+
+async fn issue_ai_ledger_confirm_token(
+    State(store): State<PgStore>,
+    body: Result<Json<AiLedgerConfirmTokenRequest>, JsonRejection>,
+) -> Result<Json<HitlConfirmToken>, ApiError> {
+    let Json(req) = body.map_err(json_rejection)?;
+    let token = store.hitl_store().issue(req.summary, store.ai_config())?;
+    Ok(Json(token))
+}
+
+#[derive(Deserialize)]
+struct AiLedgerCoachRequest {
+    confirm_nonce: String,
+    summary: DesensitizedLedgerSummary,
+    user_prompt: Option<String>,
+}
+
+async fn stream_ai_ledger_coach(
+    State(store): State<PgStore>,
+    body: Result<Json<AiLedgerCoachRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(req) = body.map_err(json_rejection)?;
+    req.summary.validate()?;
+    let fp = req.summary.fingerprint();
+    // Asymmetric HITL enforcement (RFC-0011 §4.3): single-use 60s nonce bound to exact payload preview.
+    store.hitl_store().consume(&req.confirm_nonce, &fp)?;
+    let facts_json = serde_json::to_string(&req.summary).unwrap_or_else(|_| "{}".into());
+    let fallback_chunks = render_deterministic_ledger_coach(&req.summary);
+    let stream_body = spawn_ai_ndjson_body(
+        store.ai_config().clone(),
+        "ledger_coach",
+        fp,
+        facts_json,
+        req.user_prompt,
+        fallback_chunks,
+    );
+    Ok(ndjson_response(stream_body))
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
@@ -612,4 +717,13 @@ pub(super) fn routes() -> Router<PgStore> {
             "/api/v2/charter/audit-ledger",
             post(audit_charter_ledger).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
+        .route(
+            "/api/v2/ai/brief-commentary",
+            post(stream_ai_brief_commentary),
+        )
+        .route(
+            "/api/v2/ai/ledger-coach/confirm-token",
+            post(issue_ai_ledger_confirm_token),
+        )
+        .route("/api/v2/ai/ledger-coach", post(stream_ai_ledger_coach))
 }

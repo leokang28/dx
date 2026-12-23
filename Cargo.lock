@@ -460,6 +460,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "flate2",
+ "futures-core",
  "hex",
  "hmac",
  "rust_decimal",

@@ -197,7 +197,7 @@ impl TcpConnPool {
     }
 }
 
-fn shared_tls_connector() -> &'static TlsConnector {
+pub(crate) fn shared_tls_connector() -> &'static TlsConnector {
     static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
         let mut root_store = RootCertStore::empty();

@@ -154,6 +154,30 @@ pub const OPEN_API_RULES: &[OpenApiRule] = &[
         summary: "Stateless in-memory personal broker ledger discipline audit (never persisted)",
         mcp_exposed: false,
     },
+    OpenApiRule {
+        method: "POST",
+        path_template: "/api/v2/ai/brief-commentary",
+        required_scope: SCOPE_READ_BRIEF,
+        tier: "a",
+        summary: "Fact-driven NDJSON streaming post-close brief commentary with 15s heartbeat and compliance guardrail",
+        mcp_exposed: false,
+    },
+    OpenApiRule {
+        method: "POST",
+        path_template: "/api/v2/ai/ledger-coach/confirm-token",
+        required_scope: SCOPE_AUDIT_LEDGER,
+        tier: "a",
+        summary: "Issue single-use 60s asymmetric HITL confirmation nonce bound to desensitized ledger summary",
+        mcp_exposed: false,
+    },
+    OpenApiRule {
+        method: "POST",
+        path_template: "/api/v2/ai/ledger-coach",
+        required_scope: SCOPE_AUDIT_LEDGER,
+        tier: "a",
+        summary: "Asymmetric HITL-gated NDJSON streaming discipline coach over desensitized ledger summary",
+        mcp_exposed: false,
+    },
 ];
 
 /// Match `(method, path)` against the single-source-of-truth Open API rule table.

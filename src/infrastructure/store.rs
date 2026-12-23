@@ -14,6 +14,7 @@ use crate::{
         scorecard::SignalScorecardResponse,
     },
     infrastructure::{
+        ai_assistant::{AiAssistantConfig, HitlConfirmationStore},
         cache::{CachedHttpBody, LruCache, SingleFlight},
         capability_matrix::CapabilityMatrixResponse,
         daily_brief::MainlineRotationResponse,
@@ -125,6 +126,8 @@ pub struct PgStore {
     pub(crate) capability_matrix_cache: Arc<LruCache<(), CapabilityMatrixResponse>>,
     pub(crate) notification_dispatcher: NotificationDispatcher,
     pub(crate) open_api_gateway: OpenApiGatewayState,
+    pub(crate) ai_config: AiAssistantConfig,
+    pub(crate) hitl_store: Arc<HitlConfirmationStore>,
 }
 
 impl PgStore {
@@ -149,6 +152,8 @@ impl PgStore {
         let market_sql_profile = MarketSqlProfile::from_binding(&mkt_binding);
         let notification_dispatcher = NotificationDispatcher::from_deploy_config(&deploy_config);
         let open_api_gateway = OpenApiGatewayState::from_config(deploy_config.open_api.clone());
+        let ai_config = AiAssistantConfig::from_env();
+        let hitl_store = Arc::new(HitlConfirmationStore::default());
         Self {
             pool,
             scorecard_cache: Arc::new(LruCache::new(16)),
@@ -176,6 +181,8 @@ impl PgStore {
             capability_matrix_cache: Arc::new(LruCache::new(2)),
             notification_dispatcher,
             open_api_gateway,
+            ai_config,
+            hitl_store,
         }
     }
 
@@ -205,6 +212,14 @@ impl PgStore {
 
     pub fn market_read_http_client(&self) -> Option<&MarketReadHttpClient> {
         self.market_read_client.as_ref()
+    }
+
+    pub fn ai_config(&self) -> &AiAssistantConfig {
+        &self.ai_config
+    }
+
+    pub fn hitl_store(&self) -> &HitlConfirmationStore {
+        &self.hitl_store
     }
 
     pub fn has_news_db_configured(&self) -> bool {

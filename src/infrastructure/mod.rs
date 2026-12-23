@@ -1,4 +1,5 @@
 //! PostgreSQL adapters, read-only upstream loaders, and service gateways.
+pub mod ai_assistant;
 pub mod cache;
 pub mod capability_matrix;
 pub mod concepts_import;

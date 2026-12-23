@@ -35,6 +35,7 @@
       <div class="ctrl-group" id="daily-topbar-ctrls">
         <select id="brief-date-select" class="ctrl-select" aria-label="复盘日期"></select>
         <button id="btn-open-watchlist" class="ctrl-btn ctrl-btn-accent" title="基于3灯相对体制与真主线门禁提炼明日重点盯盘（最多 2 条主线 · 6 只强封核心；无主线/防守日 0 只可买，仅留风向锚观察）">明日盯盘</button>
+        <button id="btn-ai-brief" class="ctrl-btn" title="基于盘后白盒封存事实生成 NDJSON 流式复盘讲评（严禁预测涨跌与荐股）">AI 简评</button>
         <button id="btn-open-md" class="ctrl-btn" title="查看或复制今日 Markdown 复盘简报">简报</button>
       </div>
       <button id="btn-refresh" class="ctrl-btn" title="刷新当前数据">刷新</button>
@@ -415,6 +416,7 @@
             <input type="number" id="audit-capital-input" class="ctrl-input audit-cap-input num" min="1" step="1" placeholder="自动" />
           </label>
           <button id="btn-audit-run" class="ctrl-btn" title="按当前参数重新评测已加载的交割单">重算</button>
+          <button id="btn-ai-coach" class="ctrl-btn" title="基于脱敏纪律统计呼出 AI 纪律教练（每次外发需显式 HITL 确认，绝不外传原始流水与金额）">AI 教练</button>
         </div>
 
         <span class="pane-meta" id="audit-privacy-meta">纯内存实时评测 · 零落盘入库</span>
@@ -541,6 +543,56 @@
       </div>
       <div class="wl-gate-bar" id="wl-modal-gate"></div>
       <div class="wl-modal-body" id="wl-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal for Fact-Driven AI NDJSON Streaming Commentary & Coach (RFC-0011 §4) -->
+  <div id="ai-stream-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-sheet-ai">
+      <div class="modal-head">
+        <div class="head-title-wrap">
+          <span class="pane-title" id="ai-stream-title">事实驱动 AI 讲评</span>
+          <span class="tag tag-muted num" id="ai-stream-status">待就绪</span>
+        </div>
+        <div class="head-actions">
+          <button id="btn-ai-stop" class="ctrl-btn hidden">停止</button>
+          <button id="btn-ai-copy" class="ctrl-btn">复制全文</button>
+          <button id="btn-ai-close" class="ctrl-btn">关闭</button>
+        </div>
+      </div>
+      <div class="ai-guardrail-bar">
+        <span class="tag tag-amber">合规护栏生效</span>
+        <span>仅归纳已提供的白盒客观事实、正反证据与风控纪律偏差；<b>严禁预测次日涨跌、目标价或给出具体买卖点</b>。</span>
+      </div>
+      <div class="ai-prompt-bar hidden" id="ai-prompt-bar">
+        <input id="ai-prompt-input" class="ctrl-input ai-prompt-input" type="text" maxlength="200" placeholder="可选聚焦提问（例如：重点对比前排主线的排雷风险与连板载体结构）" />
+        <button id="btn-ai-regen" class="ctrl-btn ctrl-btn-accent">重新生成</button>
+      </div>
+      <pre id="ai-stream-body" class="modal-pre ai-stream-pre"></pre>
+    </div>
+  </div>
+
+  <!-- Modal for Asymmetric HITL Confirmation before Ledger Coach (RFC-0011 §4.3 — Zero Skip Toggle!) -->
+  <div id="hitl-confirm-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-sheet-hitl">
+      <div class="modal-head">
+        <div class="head-title-wrap">
+          <span class="pane-title">非对称人机确认 (HITL) · 脱敏纪律外发审核</span>
+          <span class="tag tag-amber num" id="hitl-countdown">剩余 60s</span>
+        </div>
+        <div class="head-actions">
+          <button id="btn-hitl-cancel" class="ctrl-btn">拒绝 / 取消</button>
+          <button id="btn-hitl-confirm" class="ctrl-btn ctrl-btn-accent">本次确认分析</button>
+        </div>
+      </div>
+      <div class="hitl-notice-bar" id="hitl-privacy-notice">正在准备脱敏统计摘要...</div>
+      <div class="hitl-preview-wrap">
+        <div class="pane-subbar">
+          <span class="subbar-title">待发送脱敏统计预览（不含股票代码/名称、资金金额、账户及原始流水）</span>
+          <span class="pane-meta num" id="hitl-fp-meta"></span>
+        </div>
+        <pre id="hitl-preview-body" class="modal-pre hitl-preview-pre"></pre>
+      </div>
     </div>
   </div>
 
