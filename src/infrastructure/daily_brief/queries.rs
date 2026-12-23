@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use axum::body::Bytes;
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -825,44 +825,22 @@ impl PgStore {
         {
             let bar_keys = collect_scorecard_bar_keys(&days_asc);
             if !bar_keys.is_empty() {
+                let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
                 let mut join_set = tokio::task::JoinSet::new();
                 for chunk in bar_keys.chunks(65_000) {
                     let pool_c = mkt_pool.clone();
-                    let t_min = chunk
-                        .first()
-                        .expect("nonempty")
-                        .0
-                        .and_hms_opt(0, 0, 0)
-                        .expect("valid midnight");
-                    let t_max = chunk
-                        .last()
-                        .expect("nonempty")
-                        .0
-                        .and_hms_opt(0, 0, 0)
-                        .expect("valid midnight");
-                    let times: Vec<NaiveDateTime> = chunk
-                        .iter()
-                        .map(|(d, _)| d.and_hms_opt(0, 0, 0).expect("valid midnight"))
-                        .collect();
+                    let d_min = chunk.first().expect("nonempty").0;
+                    let d_max = chunk.last().expect("nonempty").0;
+                    let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
                     let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
                     join_set.spawn(async move {
-                        sqlx::query(
-                            "SELECT s.code,
-                                    s.time::date AS d,
-                                    coalesce(s.open, 0.0)::float8 AS open,
-                                    coalesce(s.high, 0.0)::float8 AS high,
-                                    coalesce(s.close, 0.0)::float8 AS close,
-                                    coalesce(s.adj_factor, 1.0)::float8 AS adj_factor
-                             FROM unnest($1::timestamp[], $2::text[]) AS k(t, c)
-                             JOIN public.stock_daily s ON s.time = k.t AND s.code = k.c
-                             WHERE s.time >= $3::timestamp AND s.time <= $4::timestamp",
-                        )
-                        .bind(times)
-                        .bind(codes)
-                        .bind(t_min)
-                        .bind(t_max)
-                        .fetch_all(&pool_c)
-                        .await
+                        sqlx::query(batch_sql)
+                            .bind(dates)
+                            .bind(codes)
+                            .bind(d_min)
+                            .bind(d_max)
+                            .fetch_all(&pool_c)
+                            .await
                     });
                 }
 
@@ -1142,21 +1120,13 @@ impl PgStore {
         };
         let start_d = session_date - Duration::days(15);
         let end_d = session_date + Duration::days(1);
-        let rows = sqlx::query(
-            "SELECT code, time::date AS d,
-                    coalesce(open, 0.0)::float8 AS open,
-                    coalesce(close, 0.0)::float8 AS close,
-                    coalesce(adj_factor, 1.0)::float8 AS adj_factor
-             FROM public.stock_daily
-             WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp
-             ORDER BY code, time ASC",
-        )
-        .bind(codes)
-        .bind(start_d)
-        .bind(end_d)
-        .fetch_all(&mkt_pool)
-        .await
-        .unwrap_or_default();
+        let rows = sqlx::query(self.market_sql_profile().session_quotes_range_sql())
+            .bind(codes)
+            .bind(start_d)
+            .bind(end_d)
+            .fetch_all(&mkt_pool)
+            .await
+            .unwrap_or_default();
 
         let mut by_code: HashMap<String, Vec<(NaiveDate, f64, f64, f64)>> = HashMap::new();
         for r in rows {
@@ -1210,21 +1180,13 @@ impl PgStore {
         };
         let start_d = session_date - Duration::days(20);
         let end_d = session_date + Duration::days(1);
-        let rows = sqlx::query(
-            "SELECT code, time::date AS d,
-                    coalesce(low, 0.0)::float8 AS low,
-                    coalesce(close, 0.0)::float8 AS close,
-                    coalesce(adj_factor, 1.0)::float8 AS adj_factor
-             FROM public.stock_daily
-             WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp
-             ORDER BY code, time ASC",
-        )
-        .bind(codes)
-        .bind(start_d)
-        .bind(end_d)
-        .fetch_all(&mkt_pool)
-        .await
-        .unwrap_or_default();
+        let rows = sqlx::query(self.market_sql_profile().execution_anchors_range_sql())
+            .bind(codes)
+            .bind(start_d)
+            .bind(end_d)
+            .fetch_all(&mkt_pool)
+            .await
+            .unwrap_or_default();
 
         let mut by_code: HashMap<String, Vec<(NaiveDate, f64, f64, f64)>> = HashMap::new();
         for r in rows {

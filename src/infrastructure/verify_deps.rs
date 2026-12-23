@@ -8,8 +8,9 @@ use crate::{
     infrastructure::{
         deploy_config::{CapabilityBinding, CapabilityMode, DxDeployConfig},
         http_client::{OutboundAuth, OutboundHttpClient, OutboundRetryPolicy, redact_secrets},
+        market_provider::MarketSqlProfile,
         ports::CapabilityId,
-        source_database::{connect_readonly, market_options},
+        source_database::{connect_readonly, market_options_with_escape},
     },
 };
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -240,8 +241,13 @@ pub async fn verify_concept_catalog_db(pool: &PgPool, stale_after_hours: u64) ->
 }
 
 /// Verify upstream read-only market SQL contract (`tradingdays`, `stock_daily`, optional `stock_minute`).
-pub async fn verify_market_db_contract(env_file: &Path, minute_enabled: bool) -> VerifyCheckItem {
-    let opts = match market_options(env_file) {
+pub async fn verify_market_db_contract(
+    env_file: &Path,
+    profile: MarketSqlProfile,
+    legacy_dollar_escape: bool,
+    minute_enabled: bool,
+) -> VerifyCheckItem {
+    let opts = match market_options_with_escape(env_file, legacy_dollar_escape) {
         Ok(o) => o,
         Err(e) => {
             return VerifyCheckItem {
@@ -271,11 +277,10 @@ pub async fn verify_market_db_contract(env_file: &Path, minute_enabled: bool) ->
         }
     };
 
-    let cal_check = sqlx::query_as::<_, (i64, Option<NaiveDate>)>(
-        "SELECT count(*)::bigint, max(days) FROM public.tradingdays WHERE days = tradingdays",
-    )
-    .fetch_one(&pool)
-    .await;
+    let cal_check =
+        sqlx::query_as::<_, (i64, Option<NaiveDate>)>(profile.verify_trading_days_probe_sql())
+            .fetch_one(&pool)
+            .await;
     let (cal_cnt, cal_max) = match cal_check {
         Ok(v) if v.0 > 0 => v,
         Ok(_) => {
@@ -284,7 +289,10 @@ pub async fn verify_market_db_contract(env_file: &Path, minute_enabled: bool) ->
                 domain: "market_contract".into(),
                 capability: CapabilityId::MarketDaily.as_str().into(),
                 status: VerifyCheckStatus::Fail,
-                detail: "public.tradingdays returned 0 open trading days".into(),
+                detail: format!(
+                    "trading calendar ({}) returned 0 open trading days",
+                    profile.as_str()
+                ),
             };
         }
         Err(e) => {
@@ -303,16 +311,10 @@ pub async fn verify_market_db_contract(env_file: &Path, minute_enabled: bool) ->
 
     // Sample latest daily bar day for non-positive price/adj_factor or future dirty rows.
     let today_plus_1 = Utc::now().date_naive() + ChronoDuration::days(1);
-    let bar_check = sqlx::query_as::<_, (Option<NaiveDate>, i64)>(
-        "SELECT max(time)::date,
-                count(*) FILTER (
-                    WHERE close <= 0 OR coalesce(adj_factor, 1.0) <= 0 OR coalesce(amount, 0) < 0
-                )::bigint
-         FROM public.stock_daily
-         WHERE time >= now() - interval '14 days'",
-    )
-    .fetch_one(&pool)
-    .await;
+    let bar_check =
+        sqlx::query_as::<_, (Option<NaiveDate>, i64)>(profile.verify_stock_daily_probe_sql())
+            .fetch_one(&pool)
+            .await;
     let (latest_bar, bad_rows) = match bar_check {
         Ok(v) => v,
         Err(e) => {
@@ -356,13 +358,11 @@ pub async fn verify_market_db_contract(env_file: &Path, minute_enabled: bool) ->
     );
     let mut status = VerifyCheckStatus::Pass;
     if minute_enabled {
-        let min_ok: Option<NaiveDate> = sqlx::query_scalar(
-            "SELECT max(time)::date FROM public.stock_minute WHERE code = '000001.SZ'",
-        )
-        .fetch_one(&pool)
-        .await
-        .ok()
-        .flatten();
+        let min_ok: Option<NaiveDate> = sqlx::query_scalar(profile.stock_minute_max_date_sql())
+            .fetch_one(&pool)
+            .await
+            .ok()
+            .flatten();
         if let Some(md) = min_ok {
             note.push_str(&format!(", stock_minute_max={md}"));
         } else {
@@ -988,7 +988,16 @@ pub async fn run_verify_deps(
                     .into(),
             });
         };
-        Some(verify_market_db_contract(ef, min_binding.mode != CapabilityMode::Disabled).await)
+        let profile = MarketSqlProfile::from_binding(&mkt_binding);
+        Some(
+            verify_market_db_contract(
+                ef,
+                profile,
+                mkt_binding.legacy_dollar_escape,
+                min_binding.mode != CapabilityMode::Disabled,
+            )
+            .await,
+        )
     };
 
     let news_fut = async {

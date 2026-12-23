@@ -60,7 +60,7 @@ impl CapabilityProvider {
     pub fn description(self) -> &'static str {
         match self {
             Self::None => "未绑定 / 禁用占位（关闭该能力时使用）",
-            Self::SqlView => "直连本机遗留 ifind_db 只读库（public.stock_daily 等原表，默认兼容）",
+            Self::SqlView => "直连本机遗留 ifind_db 只读行情原表（默认零改动兼容）",
             Self::DxContractV1 => "直连外部 BYO-Data 5 张标准行情只读视图（v_dx_*）",
             Self::MarketReadV1 => "通过外部 HTTP MarketRead v1 接口读取行情（BYO-Service）",
             Self::LocalCatalog => "本地 PostgreSQL cls_concept_board 概念目录（支持离线导入）",

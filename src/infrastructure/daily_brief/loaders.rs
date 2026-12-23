@@ -165,6 +165,7 @@ pub(super) async fn load_stock_daily_range(
 
 pub(super) async fn load_day_microstructures(
     mkt_pool: &PgPool,
+    profile: MarketSqlProfile,
     market_session_date: NaiveDate,
     prev_session: NaiveDate,
     securities: &[SecurityMeta],
@@ -285,27 +286,15 @@ pub(super) async fn load_day_microstructures(
         let sem_c = sem.clone();
         let chunk_vec: Vec<String> = chunk.to_vec();
         let batch_len = chunk_vec.len();
+        let minute_sql = profile.stock_minute_day_sql();
         join_set.spawn(async move {
             let _permit = sem_c.acquire_owned().await;
-            let res = sqlx::query(
-                "SELECT code,
-                        (EXTRACT(HOUR FROM time)::int * 60 + EXTRACT(MINUTE FROM time)::int) AS min_of_day,
-                        coalesce(open, 0.0)::float8 AS open,
-                        coalesce(high, 0.0)::float8 AS high,
-                        coalesce(low, 0.0)::float8 AS low,
-                        coalesce(close, 0.0)::float8 AS close,
-                        coalesce(amount, 0.0)::float8 AS amount
-                 FROM public.stock_minute
-                 WHERE code = ANY($1)
-                   AND time >= $2::timestamp
-                   AND time <= $3::timestamp
-                 ORDER BY code, time ASC",
-            )
-            .bind(&chunk_vec)
-            .bind(t_start)
-            .bind(t_end)
-            .fetch_all(&pool_c)
-            .await;
+            let res = sqlx::query(minute_sql)
+                .bind(&chunk_vec)
+                .bind(t_start)
+                .bind(t_end)
+                .fetch_all(&pool_c)
+                .await;
             (batch_len, res)
         });
     }

@@ -477,6 +477,7 @@ impl PgStore {
             let prev_session = open_days[open_days.len() - 2];
             load_day_microstructures(
                 &mkt_pool,
+                mkt_profile,
                 market_session_date,
                 prev_session,
                 &securities,
@@ -632,13 +633,12 @@ impl PgStore {
         }
 
         // Fast indexed probe for earliest `stock_minute` date so pre-minute years skip empty RDS calls.
-        let minute_min_date: Option<NaiveDate> = sqlx::query_scalar(
-            "SELECT min(time)::date FROM public.stock_minute WHERE code = '000001.SZ'",
-        )
-        .fetch_one(&mkt_pool)
-        .await
-        .ok()
-        .flatten();
+        let minute_min_date: Option<NaiveDate> =
+            sqlx::query_scalar(mkt_profile.stock_minute_min_date_sql())
+                .fetch_one(&mkt_pool)
+                .await
+                .ok()
+                .flatten();
 
         let day_pos: HashMap<NaiveDate, usize> = all_open_days
             .iter()
@@ -830,6 +830,7 @@ impl PgStore {
                 {
                     let ms = load_day_microstructures(
                         &mkt_pool,
+                        mkt_profile,
                         target_day,
                         prev_day,
                         &securities,

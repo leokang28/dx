@@ -240,6 +240,173 @@ impl MarketSqlProfile {
             }
         }
     }
+
+    /// Batch `(trade_date, security_id)` daily OHLC + adj_factor lookup for scorecard verification
+    /// (`$1: &[NaiveDate]`, `$2: &[String]`, `$3: NaiveDate`, `$4: NaiveDate`).
+    pub fn scorecard_daily_batch_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT s.code,
+                        s.time::date AS d,
+                        coalesce(s.open, 0.0)::float8 AS open,
+                        coalesce(s.high, 0.0)::float8 AS high,
+                        coalesce(s.close, 0.0)::float8 AS close,
+                        coalesce(s.adj_factor, 1.0)::float8 AS adj_factor
+                 FROM unnest($1::date[], $2::text[]) AS k(d, c)
+                 JOIN public.stock_daily s ON s.time = k.d::timestamp AND s.code = k.c
+                 WHERE s.time >= $3::timestamp AND s.time <= $4::timestamp"
+            }
+            Self::DxContractV1 => {
+                "SELECT s.security_id AS code,
+                        s.trade_date AS d,
+                        coalesce(s.open, 0.0)::float8 AS open,
+                        coalesce(s.high, 0.0)::float8 AS high,
+                        coalesce(s.close, 0.0)::float8 AS close,
+                        coalesce(s.adj_factor, 1.0)::float8 AS adj_factor
+                 FROM unnest($1::date[], $2::text[]) AS k(d, c)
+                 JOIN v_dx_stock_daily s ON s.trade_date = k.d AND s.security_id = k.c
+                 WHERE s.trade_date >= $3 AND s.trade_date <= $4"
+            }
+        }
+    }
+
+    /// Lightweight open/close quote lookup for watchlist reconciliation (`$1: &[String]`, `$2: start_d`, `$3: end_d`).
+    pub fn session_quotes_range_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT code, time::date AS d,
+                        coalesce(open, 0.0)::float8 AS open,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(adj_factor, 1.0)::float8 AS adj_factor
+                 FROM public.stock_daily
+                 WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp
+                 ORDER BY code, time ASC"
+            }
+            Self::DxContractV1 => {
+                "SELECT security_id AS code, trade_date AS d,
+                        coalesce(open, 0.0)::float8 AS open,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(adj_factor, 1.0)::float8 AS adj_factor
+                 FROM v_dx_stock_daily
+                 WHERE security_id = ANY($1) AND trade_date >= $2 AND trade_date < $3
+                 ORDER BY security_id, trade_date ASC"
+            }
+        }
+    }
+
+    /// Lightweight low/close anchor lookup for watchlist MA5/low cards (`$1: &[String]`, `$2: start_d`, `$3: end_d`).
+    pub fn execution_anchors_range_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT code, time::date AS d,
+                        coalesce(low, 0.0)::float8 AS low,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(adj_factor, 1.0)::float8 AS adj_factor
+                 FROM public.stock_daily
+                 WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp
+                 ORDER BY code, time ASC"
+            }
+            Self::DxContractV1 => {
+                "SELECT security_id AS code, trade_date AS d,
+                        coalesce(low, 0.0)::float8 AS low,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(adj_factor, 1.0)::float8 AS adj_factor
+                 FROM v_dx_stock_daily
+                 WHERE security_id = ANY($1) AND trade_date >= $2 AND trade_date < $3
+                 ORDER BY security_id, trade_date ASC"
+            }
+        }
+    }
+
+    /// Post-close 1-minute bars for a trading day (`$1: &[String]`, `$2: NaiveDateTime`, `$3: NaiveDateTime`).
+    pub fn stock_minute_day_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT code,
+                        (EXTRACT(HOUR FROM time)::int * 60 + EXTRACT(MINUTE FROM time)::int) AS min_of_day,
+                        coalesce(open, 0.0)::float8 AS open,
+                        coalesce(high, 0.0)::float8 AS high,
+                        coalesce(low, 0.0)::float8 AS low,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(amount, 0.0)::float8 AS amount
+                 FROM public.stock_minute
+                 WHERE code = ANY($1)
+                   AND time >= $2::timestamp
+                   AND time <= $3::timestamp
+                 ORDER BY code, time ASC"
+            }
+            Self::DxContractV1 => {
+                "SELECT security_id AS code,
+                        (EXTRACT(HOUR FROM bar_time)::int * 60 + EXTRACT(MINUTE FROM bar_time)::int) AS min_of_day,
+                        coalesce(open, 0.0)::float8 AS open,
+                        coalesce(high, 0.0)::float8 AS high,
+                        coalesce(low, 0.0)::float8 AS low,
+                        coalesce(close, 0.0)::float8 AS close,
+                        coalesce(amount, 0.0)::float8 AS amount
+                 FROM v_dx_stock_minute
+                 WHERE security_id = ANY($1)
+                   AND bar_time >= $2::timestamp
+                   AND bar_time <= $3::timestamp
+                 ORDER BY security_id, bar_time ASC"
+            }
+        }
+    }
+
+    /// Earliest / latest date probes on `stock_minute` using a liquid benchmark code.
+    pub fn stock_minute_min_date_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT min(time)::date FROM public.stock_minute WHERE code = '000001.SZ'"
+            }
+            Self::DxContractV1 => {
+                "SELECT min(bar_time)::date FROM v_dx_stock_minute WHERE security_id = '000001.SZ'"
+            }
+        }
+    }
+
+    pub fn stock_minute_max_date_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT max(time)::date FROM public.stock_minute WHERE code = '000001.SZ'"
+            }
+            Self::DxContractV1 => {
+                "SELECT max(bar_time)::date FROM v_dx_stock_minute WHERE security_id = '000001.SZ'"
+            }
+        }
+    }
+
+    /// Health & contract verification probes for `dx verify-deps`.
+    pub fn verify_trading_days_probe_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT count(*)::bigint, max(days) FROM public.tradingdays WHERE days = tradingdays"
+            }
+            Self::DxContractV1 => {
+                "SELECT count(*)::bigint, max(trade_date) FROM v_dx_trading_days WHERE is_open = true"
+            }
+        }
+    }
+
+    pub fn verify_stock_daily_probe_sql(self) -> &'static str {
+        match self {
+            Self::IfindLegacy => {
+                "SELECT max(time)::date,
+                        count(*) FILTER (
+                            WHERE close <= 0 OR coalesce(adj_factor, 1.0) <= 0 OR coalesce(amount, 0) < 0
+                        )::bigint
+                 FROM public.stock_daily
+                 WHERE time >= now() - interval '14 days'"
+            }
+            Self::DxContractV1 => {
+                "SELECT max(trade_date),
+                        count(*) FILTER (
+                            WHERE close <= 0 OR coalesce(adj_factor, 1.0) <= 0 OR coalesce(amount, 0) < 0
+                        )::bigint
+                 FROM v_dx_stock_daily
+                 WHERE trade_date >= (now() - interval '14 days')::date"
+            }
+        }
+    }
 }
 
 /// Optional HTTP read-only `MarketRead v1` client (RFC-0008 §3.5) for deployments that expose
@@ -540,6 +707,70 @@ mod tests {
             MarketSqlProfile::DxContractV1
                 .stock_info_all_sql()
                 .contains("v_dx_stock_info")
+        );
+        assert!(
+            MarketSqlProfile::DxContractV1
+                .scorecard_daily_batch_sql()
+                .contains("v_dx_stock_daily")
+        );
+        assert!(
+            MarketSqlProfile::DxContractV1
+                .stock_minute_day_sql()
+                .contains("v_dx_stock_minute")
+        );
+        assert!(
+            MarketSqlProfile::DxContractV1
+                .verify_trading_days_probe_sql()
+                .contains("v_dx_trading_days")
+        );
+    }
+
+    #[test]
+    fn no_hardcoded_legacy_market_tables_outside_market_provider() {
+        let forbidden = [
+            "public.stock_daily",
+            "public.stock_info",
+            "public.tradingdays",
+            "public.index_daily",
+            "public.stock_minute",
+        ];
+        fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    walk_rs(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk_rs(std::path::Path::new("src"), &mut files);
+        let mut violations = Vec::new();
+        for f in files {
+            if f.ends_with("src/infrastructure/market_provider.rs") {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&f).unwrap_or_default();
+            for (idx, line) in raw.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for pat in forbidden {
+                    if trimmed.contains(pat) {
+                        violations.push(format!("{}:{}: {}", f.display(), idx + 1, trimmed));
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "All upstream market SQL queries MUST go through MarketSqlProfile; found hardcoded legacy table references:\n{}",
+            violations.join("\n")
         );
     }
 
