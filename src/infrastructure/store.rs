@@ -11,7 +11,7 @@ use crate::{
         market_catalog::{ConceptMemberInfo, StoredConceptMember, merge_concept_members_lifecycle},
         policy::content_hash,
         policy_config::LoadedPolicy,
-        scorecard::SignalScorecardResponse,
+        scorecard::{ScorecardBar, ScorecardDaySummary, SignalScorecardResponse},
     },
     infrastructure::{
         ai_assistant::{AiAssistantConfig, HitlConfirmationStore},
@@ -35,6 +35,8 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) type ScorecardCacheKey = (usize, String, Option<DateTime<Utc>>);
+pub(crate) type ScorecardBarsCacheKey = (usize, Option<DateTime<Utc>>);
+pub(crate) type ScorecardBarsMap = HashMap<String, HashMap<NaiveDate, ScorecardBar>>;
 pub(crate) type RotationCacheKey = (usize, Option<NaiveDate>, Option<DateTime<Utc>>);
 pub(crate) type BriefResponseCacheKey = (String, Option<String>, Option<DateTime<Utc>>);
 pub(crate) type XrayCacheKey = (String, usize, Option<DateTime<Utc>>, i64);
@@ -112,6 +114,8 @@ pub struct PgStore {
     pub(crate) similar_news_cache: Arc<LruCache<SimilarNewsCacheKey, CachedHttpBody>>,
     pub(crate) audit_brief_ctx_cache: Arc<LruCache<String, BriefDayContext>>,
     pub(crate) legacy_rot_meta_cache: Arc<LruCache<Uuid, LegacyRotationExtras>>,
+    pub(crate) legacy_scorecard_day_cache: Arc<LruCache<Uuid, ScorecardDaySummary>>,
+    pub(crate) scorecard_bars_cache: Arc<LruCache<ScorecardBarsCacheKey, Arc<ScorecardBarsMap>>>,
     pub(crate) cls_board_catalog_cache: Arc<RwLock<Option<Arc<CachedClsCatalog>>>>,
     pub(crate) upstream_stock_info_cache: Arc<RwLock<Option<Arc<CachedUpstreamStocks>>>>,
     pub(crate) singleflight: Arc<SingleFlight>,
@@ -167,6 +171,8 @@ impl PgStore {
             similar_news_cache: Arc::new(LruCache::new(64)),
             audit_brief_ctx_cache: Arc::new(LruCache::new(128)),
             legacy_rot_meta_cache: Arc::new(LruCache::new(2000)),
+            legacy_scorecard_day_cache: Arc::new(LruCache::new(2000)),
+            scorecard_bars_cache: Arc::new(LruCache::new(8)),
             cls_board_catalog_cache: Arc::new(RwLock::new(None)),
             upstream_stock_info_cache: Arc::new(RwLock::new(None)),
             singleflight: Arc::new(SingleFlight::new()),

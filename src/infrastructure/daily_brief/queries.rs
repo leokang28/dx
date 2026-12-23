@@ -749,23 +749,24 @@ impl PgStore {
             return Ok(hit);
         }
 
+        // Stage 1: Fetch ONLY inline scalars + compact `sentiment_summary->'scorecard'` (ZERO TOAST).
         let rows = sqlx::query(
             "WITH latest AS (
                 SELECT DISTINCT ON (market_session_date)
+                       id,
                        market_session_date,
                        sentiment_summary->'scorecard' AS sc_json,
                        (sentiment_summary->>'sentiment_stage')::text AS sentiment_stage,
                        (sentiment_summary->>'broken_board_rate')::float8 AS broken_board_rate,
                        (sentiment_summary->>'prev_limit_up_close_ret')::float8 AS prev_lu_close,
-                       CASE WHEN sentiment_summary ? 'scorecard' THEN NULL ELSE brief_json END AS fallback_brief,
                        content_hash
                 FROM daily_brief
                 WHERE is_trading_day = true
                 ORDER BY market_session_date DESC, ingested_at DESC
                 LIMIT $1
              )
-             SELECT market_session_date, sc_json, sentiment_stage, broken_board_rate, prev_lu_close,
-                    fallback_brief, content_hash
+             SELECT id, market_session_date, sc_json, sentiment_stage, broken_board_rate,
+                    prev_lu_close, content_hash
              FROM latest
              ORDER BY market_session_date ASC",
         )
@@ -773,9 +774,11 @@ impl PgStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut days_asc: Vec<ScorecardDaySummary> = Vec::with_capacity(rows.len());
         let mut day_regimes: HashMap<NaiveDate, String> = HashMap::with_capacity(rows.len());
-        for row in rows {
+        let mut resolved_days: Vec<Option<ScorecardDaySummary>> = vec![None; rows.len()];
+        let mut missing_legacy: Vec<(usize, Uuid, String)> = Vec::new();
+        for (idx, row) in rows.into_iter().enumerate() {
+            let id: Uuid = row.try_get("id")?;
             let sess_date: NaiveDate = row.try_get("market_session_date")?;
             let stage: Option<String> = row.try_get("sentiment_stage").ok().flatten();
             let brk: Option<f64> = row.try_get("broken_board_rate").ok().flatten();
@@ -786,79 +789,216 @@ impl PgStore {
             if let Some(sc_val) = sc_opt
                 && let Ok(summary) = serde_json::from_value::<ScorecardDaySummary>(sc_val)
             {
-                days_asc.push(summary);
+                resolved_days[idx] = Some(summary);
+                continue;
+            }
+            if let Some(cached) = self.legacy_scorecard_day_cache.get(&id) {
+                resolved_days[idx] = Some(cached);
                 continue;
             }
             let stored_hash: String = row.try_get("content_hash")?;
-            let fb_val: serde_json::Value = row
-                .try_get::<Option<serde_json::Value>, _>("fallback_brief")?
-                .ok_or_else(|| {
+            missing_legacy.push((idx, id, stored_hash));
+        }
+
+        // Stage 2: Fetch & decode immutable legacy `brief_json` rows ONLY once per process lifetime
+        // in bounded chunks of 25, offloading JSON + SHA-256 verification to blocking workers.
+        if !missing_legacy.is_empty() {
+            let idx_by_id: HashMap<Uuid, (usize, String)> = missing_legacy
+                .iter()
+                .map(|(idx, id, h)| (*id, (*idx, h.clone())))
+                .collect();
+            let missing_ids: Vec<Uuid> = missing_legacy.iter().map(|(_, id, _)| *id).collect();
+            for chunk in missing_ids.chunks(25) {
+                let fb_rows =
+                    sqlx::query("SELECT id, brief_json FROM daily_brief WHERE id = ANY($1)")
+                        .bind(chunk)
+                        .fetch_all(&self.pool)
+                        .await?;
+                let mut raw_batch: Vec<(usize, Uuid, String, serde_json::Value)> =
+                    Vec::with_capacity(fb_rows.len());
+                for r in fb_rows {
+                    let id: Uuid = r.try_get("id")?;
+                    if let Some((idx, expected_hash)) = idx_by_id.get(&id) {
+                        let fb_val: serde_json::Value = r.try_get("brief_json")?;
+                        raw_batch.push((*idx, id, expected_hash.clone(), fb_val));
+                    }
+                }
+                let decoded = tokio::task::spawn_blocking(
+                    move || -> Result<Vec<(usize, Uuid, ScorecardDaySummary)>> {
+                        let mut out = Vec::with_capacity(raw_batch.len());
+                        for (idx, id, stored_hash, fb_val) in raw_batch {
+                            let brief: DailyLinkageBrief = decode_stored_brief_json(fb_val)
+                                .map_err(|_| {
+                                    DomainError::new(
+                                        "invariant_violation",
+                                        "daily_brief",
+                                        "invalid stored brief JSON",
+                                    )
+                                })?;
+                            if brief.content_hash != stored_hash
+                                || compute_brief_hash(&brief)? != stored_hash
+                            {
+                                return Err(AppError::from(DomainError::new(
+                                    "invariant_violation",
+                                    "daily_brief",
+                                    "stored daily brief content_hash mismatch",
+                                )));
+                            }
+                            out.push((idx, id, extract_scorecard_day_summary(&brief)));
+                        }
+                        Ok(out)
+                    },
+                )
+                .await
+                .map_err(|_| {
                     DomainError::new(
-                        "invariant_violation",
-                        "daily_brief",
-                        "missing stored brief JSON for legacy scorecard fallback",
+                        "internal",
+                        "scorecard",
+                        "legacy scorecard decode task failed",
                     )
-                })?;
-            let brief: DailyLinkageBrief = decode_stored_brief_json(fb_val).map_err(|_| {
+                })??;
+                for (idx, id, summary) in decoded {
+                    self.legacy_scorecard_day_cache.insert(id, summary.clone());
+                    resolved_days[idx] = Some(summary);
+                }
+            }
+        }
+
+        let mut days_asc: Vec<ScorecardDaySummary> = Vec::with_capacity(resolved_days.len());
+        for opt in resolved_days {
+            let summary = opt.ok_or_else(|| {
                 DomainError::new(
                     "invariant_violation",
                     "daily_brief",
-                    "invalid stored brief JSON",
+                    "missing stored brief JSON for legacy scorecard fallback",
                 )
             })?;
-            if brief.content_hash != stored_hash || compute_brief_hash(&brief)? != stored_hash {
-                return Err(AppError::from(DomainError::new(
-                    "invariant_violation",
-                    "daily_brief",
-                    "stored daily brief content_hash mismatch",
-                )));
-            }
-            days_asc.push(extract_scorecard_day_summary(&brief));
+            days_asc.push(summary);
         }
 
         let mut had_error = false;
         let has_mkt = self.has_market_source_configured();
-        let mut bars_by_sec: HashMap<String, HashMap<NaiveDate, ScorecardBar>> = HashMap::new();
-        if days_asc.len() >= 2 && has_mkt {
-            if let Some(http) = self.market_read_http_client() {
-                let bar_keys = collect_scorecard_bar_keys(&days_asc);
-                if !bar_keys.is_empty() {
-                    let d_min = bar_keys.iter().map(|(d, _)| *d).min().expect("nonempty");
-                    let d_max = bar_keys.iter().map(|(d, _)| *d).max().expect("nonempty");
-                    let uniq_codes: Vec<String> = bar_keys
-                        .iter()
-                        .map(|(_, c)| c.clone())
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect();
-                    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-                    let mut join_set = tokio::task::JoinSet::new();
-                    for chunk in uniq_codes.chunks(120) {
-                        let http_c = http.clone();
-                        let sem_c = sem.clone();
-                        let codes_v: Vec<String> = chunk.to_vec();
-                        join_set.spawn(async move {
-                            let _permit = sem_c.acquire_owned().await;
-                            http_c.fetch_daily_bars(&codes_v, d_min, d_max).await
-                        });
+        let bars_cache_key = (cap, latest_ingested);
+        let bars_arc = if let Some(hit) = self.scorecard_bars_cache.get(&bars_cache_key) {
+            hit
+        } else {
+            let mut bars_by_sec: HashMap<String, HashMap<NaiveDate, ScorecardBar>> = HashMap::new();
+            if days_asc.len() >= 2 && has_mkt {
+                if let Some(http) = self.market_read_http_client() {
+                    let bar_keys = collect_scorecard_bar_keys(&days_asc);
+                    if !bar_keys.is_empty() {
+                        let d_min = bar_keys.iter().map(|(d, _)| *d).min().expect("nonempty");
+                        let d_max = bar_keys.iter().map(|(d, _)| *d).max().expect("nonempty");
+                        let uniq_codes: Vec<String> = bar_keys
+                            .iter()
+                            .map(|(_, c)| c.clone())
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                        let mut join_set = tokio::task::JoinSet::new();
+                        for chunk in uniq_codes.chunks(120) {
+                            let http_c = http.clone();
+                            let sem_c = sem.clone();
+                            let codes_v: Vec<String> = chunk.to_vec();
+                            join_set.spawn(async move {
+                                let _permit = sem_c.acquire_owned().await;
+                                http_c.fetch_daily_bars(&codes_v, d_min, d_max).await
+                            });
+                        }
+                        while let Some(res) = join_set.join_next().await {
+                            match res {
+                                Ok(Ok(batch_map)) => {
+                                    for (code, day_map) in batch_map {
+                                        let dst = bars_by_sec.entry(code).or_default();
+                                        for (d, b) in day_map {
+                                            if b.close > 0.0 {
+                                                dst.insert(
+                                                    d,
+                                                    ScorecardBar {
+                                                        open: b.open,
+                                                        high: b.high,
+                                                        close: b.close,
+                                                        adj_factor: if b.adj_factor.is_finite()
+                                                            && b.adj_factor > 0.0
+                                                        {
+                                                            b.adj_factor
+                                                        } else {
+                                                            1.0
+                                                        },
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(Err(e)) => {
+                                    had_error = true;
+                                    tracing::warn!(
+                                        error = %e,
+                                        "scorecard HTTP MarketRead v1 batch read failed"
+                                    );
+                                }
+                                Err(e) => {
+                                    had_error = true;
+                                    tracing::warn!(
+                                        error = %e,
+                                        "scorecard HTTP MarketRead v1 batch task failed"
+                                    );
+                                }
+                            }
+                        }
                     }
-                    while let Some(res) = join_set.join_next().await {
-                        match res {
-                            Ok(Ok(batch_map)) => {
-                                for (code, day_map) in batch_map {
-                                    let dst = bars_by_sec.entry(code).or_default();
-                                    for (d, b) in day_map {
-                                        if b.close > 0.0 {
-                                            dst.insert(
+                } else if let Some(mkt_pool) = self.get_market_readonly_pool().await {
+                    let bar_keys = collect_scorecard_bar_keys(&days_asc);
+                    if !bar_keys.is_empty() {
+                        let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
+                        let mut join_set = tokio::task::JoinSet::new();
+                        for chunk in bar_keys.chunks(65_000) {
+                            let pool_c = mkt_pool.clone();
+                            let d_min = chunk.first().expect("nonempty").0;
+                            let d_max = chunk.last().expect("nonempty").0;
+                            let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
+                            let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
+                            join_set.spawn(async move {
+                                sqlx::query(batch_sql)
+                                    .bind(dates)
+                                    .bind(codes)
+                                    .bind(d_min)
+                                    .bind(d_max)
+                                    .fetch_all(&pool_c)
+                                    .await
+                            });
+                        }
+
+                        while let Some(res) = join_set.join_next().await {
+                            match res {
+                                Ok(Ok(bar_rows)) => {
+                                    for r in bar_rows {
+                                        if let (
+                                            Ok(code),
+                                            Ok(d),
+                                            Ok(open),
+                                            Ok(high),
+                                            Ok(close),
+                                            Ok(adj),
+                                        ) = (
+                                            r.try_get::<String, _>("code"),
+                                            r.try_get::<NaiveDate, _>("d"),
+                                            r.try_get::<f64, _>("open"),
+                                            r.try_get::<f64, _>("high"),
+                                            r.try_get::<f64, _>("close"),
+                                            r.try_get::<f64, _>("adj_factor"),
+                                        ) && close > 0.0
+                                        {
+                                            bars_by_sec.entry(code).or_default().insert(
                                                 d,
                                                 ScorecardBar {
-                                                    open: b.open,
-                                                    high: b.high,
-                                                    close: b.close,
-                                                    adj_factor: if b.adj_factor.is_finite()
-                                                        && b.adj_factor > 0.0
-                                                    {
-                                                        b.adj_factor
+                                                    open,
+                                                    high,
+                                                    close,
+                                                    adj_factor: if adj.is_finite() && adj > 0.0 {
+                                                        adj
                                                     } else {
                                                         1.0
                                                     },
@@ -867,105 +1007,43 @@ impl PgStore {
                                         }
                                     }
                                 }
-                            }
-                            Ok(Err(e)) => {
-                                had_error = true;
-                                tracing::warn!(
-                                    error = %e,
-                                    "scorecard HTTP MarketRead v1 batch read failed"
-                                );
-                            }
-                            Err(e) => {
-                                had_error = true;
-                                tracing::warn!(
-                                    error = %e,
-                                    "scorecard HTTP MarketRead v1 batch task failed"
-                                );
-                            }
-                        }
-                    }
-                }
-            } else if let Some(mkt_pool) = self.get_market_readonly_pool().await {
-                let bar_keys = collect_scorecard_bar_keys(&days_asc);
-                if !bar_keys.is_empty() {
-                    let batch_sql = self.market_sql_profile().scorecard_daily_batch_sql();
-                    let mut join_set = tokio::task::JoinSet::new();
-                    for chunk in bar_keys.chunks(65_000) {
-                        let pool_c = mkt_pool.clone();
-                        let d_min = chunk.first().expect("nonempty").0;
-                        let d_max = chunk.last().expect("nonempty").0;
-                        let dates: Vec<NaiveDate> = chunk.iter().map(|(d, _)| *d).collect();
-                        let codes: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
-                        join_set.spawn(async move {
-                            sqlx::query(batch_sql)
-                                .bind(dates)
-                                .bind(codes)
-                                .bind(d_min)
-                                .bind(d_max)
-                                .fetch_all(&pool_c)
-                                .await
-                        });
-                    }
-
-                    while let Some(res) = join_set.join_next().await {
-                        match res {
-                            Ok(Ok(bar_rows)) => {
-                                for r in bar_rows {
-                                    if let (Ok(code), Ok(d), Ok(open), Ok(high), Ok(close), Ok(adj)) = (
-                                        r.try_get::<String, _>("code"),
-                                        r.try_get::<NaiveDate, _>("d"),
-                                        r.try_get::<f64, _>("open"),
-                                        r.try_get::<f64, _>("high"),
-                                        r.try_get::<f64, _>("close"),
-                                        r.try_get::<f64, _>("adj_factor"),
-                                    ) && close > 0.0
-                                    {
-                                        bars_by_sec.entry(code).or_default().insert(
-                                            d,
-                                            ScorecardBar {
-                                                open,
-                                                high,
-                                                close,
-                                                adj_factor: if adj.is_finite() && adj > 0.0 {
-                                                    adj
-                                                } else {
-                                                    1.0
-                                                },
-                                            },
-                                        );
-                                    }
+                                Ok(Err(e)) => {
+                                    had_error = true;
+                                    tracing::warn!(
+                                        error = %e,
+                                        "scorecard upstream stock_daily batch read failed"
+                                    );
+                                }
+                                Err(e) => {
+                                    had_error = true;
+                                    tracing::warn!(
+                                        error = %e,
+                                        "scorecard upstream stock_daily batch task failed"
+                                    );
                                 }
                             }
-                            Ok(Err(e)) => {
-                                had_error = true;
-                                tracing::warn!(
-                                    error = %e,
-                                    "scorecard upstream stock_daily batch read failed"
-                                );
-                            }
-                            Err(e) => {
-                                had_error = true;
-                                tracing::warn!(
-                                    error = %e,
-                                    "scorecard upstream stock_daily batch task failed"
-                                );
-                            }
                         }
-                    }
-                    if had_error && bars_by_sec.is_empty() {
-                        tracing::warn!(
-                            "all scorecard stock_daily batches failed; returning retention-only scorecard"
-                        );
+                        if had_error && bars_by_sec.is_empty() {
+                            tracing::warn!(
+                                "all scorecard stock_daily batches failed; returning retention-only scorecard"
+                            );
+                        }
                     }
                 }
             }
-        }
+            let arc = std::sync::Arc::new(bars_by_sec);
+            if !had_error && (!arc.is_empty() || !has_mkt || days_asc.len() < 2) {
+                self.scorecard_bars_cache
+                    .insert(bars_cache_key, arc.clone());
+            }
+            arc
+        };
 
         let days_len = days_asc.len();
         let resp = tokio::task::spawn_blocking(move || {
             compute_signal_scorecard_from_days_with_regime(
                 &days_asc,
-                &bars_by_sec,
+                &bars_arc,
                 cap,
                 regime,
                 Some(&day_regimes),

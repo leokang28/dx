@@ -152,6 +152,15 @@ pub fn spawn_startup_warmup(store: PgStore) {
             rot60_warmed = rot60_res.is_ok(),
             "startup cache warmup completed"
         );
+        // Phase 3: asynchronously pre-warm default Tab 5 scorecard (1000d) + immutable legacy day
+        // cache & bar map so first visit and regime switches hit RAM in ~2-15ms.
+        let sc_started = Instant::now();
+        let sc_res = store.get_signal_scorecard_cached_body(1000).await;
+        tracing::info!(
+            elapsed_ms = sc_started.elapsed().as_millis() as u64,
+            scorecard1000_warmed = sc_res.is_ok(),
+            "startup scorecard warmup completed"
+        );
     });
 }
 
