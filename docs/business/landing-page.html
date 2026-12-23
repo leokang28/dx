@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DX — A 股盘后短线复盘与交易纪律工作台</title>
+<meta name="description" content="15 分钟完成机构级 A 股盘后短线复盘：三维仓位红绿灯、真主线资金归因与盘口排雷、明日聚焦观察池、4 年零未来函数实战成绩单、零落盘交割单行为纪律体检与 MCP AI 开放生态。" />
+<style>
+  :root {
+    --bg: #070b12;
+    --bg-alt: #0c121e;
+    --card: rgba(255, 255, 255, 0.032);
+    --card-hover: rgba(255, 255, 255, 0.055);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.15);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.15);
+    --teal: #14b8a6;
+    --teal-soft: rgba(20, 184, 166, 0.15);
+    --blue: #3b82f6;
+    --blue-soft: rgba(59, 130, 246, 0.15);
+    --maxw: 1180px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    background:
+      radial-gradient(920px 520px at 85% -6%, rgba(239, 68, 68, 0.14), transparent 60%),
+      radial-gradient(760px 480px at 8% 12%, rgba(245, 158, 11, 0.08), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+
+  /* Navbar */
+  .nav {
+    position: sticky; top: 0; z-index: 40;
+    backdrop-filter: blur(14px);
+    background: rgba(7, 11, 18, 0.82);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .nav-inner {
+    height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-size: 18px; font-weight: 800; letter-spacing: -0.02em;
+  }
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: 9px;
+    background: linear-gradient(135deg, #ef4444, #f59e0b);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 900; color: #0b0f17;
+    box-shadow: 0 6px 20px rgba(239, 68, 68, 0.35);
+  }
+  .nav-links {
+    display: flex; align-items: center; gap: 24px;
+    font-size: 14px; color: var(--muted);
+  }
+  .nav-links a:hover { color: #fff; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 10px 18px; border-radius: 10px;
+    font-size: 14px; font-weight: 700; cursor: pointer;
+    border: 1px solid transparent; transition: all 0.16s ease;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #ef4444, #dc2626);
+    color: #fff; box-shadow: 0 8px 26px rgba(239, 68, 68, 0.32);
+  }
+  .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 12px 32px rgba(239, 68, 68, 0.44); }
+  .btn-ghost {
+    background: var(--card); border-color: var(--border-strong); color: #e2e8f0;
+  }
+  .btn-ghost:hover { background: var(--card-hover); border-color: rgba(255,255,255,0.28); }
+  .btn-lg { padding: 13px 24px; font-size: 15px; border-radius: 12px; }
+
+  /* Hero */
+  .hero { padding: 78px 0 64px; }
+  .hero-grid {
+    display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 44px; align-items: center;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 12px; border-radius: 999px;
+    background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3);
+    font-size: 12px; font-weight: 700; color: #fcd34d; margin-bottom: 18px;
+  }
+  .hero h1 {
+    font-size: clamp(34px, 4.3vw, 54px);
+    line-height: 1.14; font-weight: 900; letter-spacing: -0.025em;
+  }
+  .hero h1 .accent {
+    background: linear-gradient(90deg, #f87171, #fbbf24);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .hero-desc {
+    margin-top: 20px; font-size: 16.5px; color: var(--muted); line-height: 1.72;
+    max-width: 560px;
+  }
+  .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+  .hero-metrics {
+    margin-top: 34px; padding-top: 24px;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px;
+  }
+  .metric-val {
+    font-size: 24px; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums;
+  }
+  .metric-lbl { font-size: 12px; color: var(--dim); margin-top: 2px; }
+
+  /* Interactive Hero Simulator */
+  .sim-card {
+    background: linear-gradient(180deg, rgba(16, 23, 38, 0.96), rgba(10, 15, 26, 0.98));
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 20px; padding: 22px;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+  }
+  .sim-top {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    margin-bottom: 14px;
+  }
+  .sim-title { font-size: 13px; font-weight: 700; color: #cbd5e1; }
+  .sim-tabs {
+    display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+  }
+  .sim-tab {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 7px; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .sim-tab.active { background: rgba(255,255,255,0.11); color: #fff; }
+  .lights-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+  .light-box {
+    padding: 12px; border-radius: 12px;
+    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
+  }
+  .light-head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--dim); }
+  .dot-lamp { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .light-status { font-size: 14px; font-weight: 800; margin-top: 6px; }
+  .light-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .verdict-box {
+    padding: 14px 16px; border-radius: 12px;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.08);
+    margin-bottom: 14px;
+  }
+  .verdict-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .verdict-title { font-size: 15px; font-weight: 800; }
+  .verdict-note { font-size: 12.5px; color: #cbd5e1; margin-top: 6px; }
+  .sim-list { display: flex; flex-direction: column; gap: 8px; }
+  .sim-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 9px 12px; border-radius: 10px;
+    background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06);
+    font-size: 12.5px;
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  }
+  .b-red { background: var(--red-soft); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
+  .b-amber { background: var(--amber-soft); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35); }
+  .b-teal { background: var(--teal-soft); color: #5eead4; border: 1px solid rgba(20,184,166,0.35); }
+  .b-blue { background: var(--blue-soft); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); }
+  .b-slate { background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3); }
+
+  /* Sections */
+  section { padding: 72px 0; }
+  .sec-alt { background: var(--bg-alt); border-top: 1px solid rgba(255,255,255,0.05); border-bottom: 1px solid rgba(255,255,255,0.05); }
+  .sec-head { max-width: 720px; margin-bottom: 38px; }
+  .sec-head.center { text-align: center; margin-left: auto; margin-right: auto; }
+  .sec-kicker { font-size: 12px; font-weight: 800; letter-spacing: 0.12em; color: var(--amber); text-transform: uppercase; margin-bottom: 10px; }
+  .sec-head h2 { font-size: clamp(26px, 3vw, 36px); font-weight: 800; line-height: 1.24; letter-spacing: -0.02em; }
+  .sec-head p { margin-top: 12px; color: var(--muted); font-size: 15.5px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 24px; transition: border-color 0.18s, transform 0.18s;
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .card h3 { font-size: 17px; font-weight: 700; margin-bottom: 10px; }
+  .card p { font-size: 14px; color: var(--muted); line-height: 1.68; }
+  .card ul { margin-top: 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+  .card li { font-size: 14px; color: var(--muted); }
+  .card.featured {
+    background: linear-gradient(160deg, rgba(239, 68, 68, 0.10), rgba(245, 158, 11, 0.04));
+    border-color: rgba(239, 68, 68, 0.4);
+  }
+
+  /* Feature Showcase Tabs */
+  .feat-nav {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px;
+  }
+  .feat-btn {
+    padding: 10px 16px; border-radius: 11px;
+    background: var(--card); border: 1px solid var(--border);
+    color: var(--muted); font-size: 13.5px; font-weight: 700; cursor: pointer;
+    transition: all 0.16s;
+  }
+  .feat-btn:hover { color: #fff; border-color: var(--border-strong); }
+  .feat-btn.active {
+    background: var(--red-soft); border-color: rgba(239,68,68,0.45); color: #fff;
+  }
+  .feat-panel {
+    display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 28px; align-items: center;
+    background: rgba(255,255,255,0.025); border: 1px solid var(--border);
+    border-radius: 20px; padding: 30px;
+  }
+  .feat-visual {
+    background: rgba(7, 11, 18, 0.9); border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 14px; padding: 20px;
+  }
+  .feat-points { list-style: none; padding: 0; margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .feat-points li {
+    display: flex; gap: 10px; align-items: flex-start;
+    font-size: 14.5px; color: #cbd5e1;
+  }
+  .feat-points .chk { color: var(--teal); font-weight: 900; }
+
+  /* Comparison Table */
+  .table-wrap {
+    overflow-x: auto; border-radius: 16px; border: 1px solid var(--border);
+    background: var(--card);
+  }
+  table { width: 100%; border-collapse: collapse; min-width: 720px; }
+  th, td {
+    padding: 15px 16px; text-align: left; font-size: 14px;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  th { color: #e2e8f0; font-weight: 700; background: rgba(255,255,255,0.03); }
+  td { color: var(--muted); }
+  th.col-dx, td.col-dx {
+    background: rgba(239, 68, 68, 0.08); color: #fff; font-weight: 600;
+    border-left: 1px solid rgba(239,68,68,0.28);
+  }
+
+  /* FAQ */
+  .faq-list { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .faq-item {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; overflow: hidden;
+  }
+  .faq-q {
+    width: 100%; text-align: left; background: none; border: none; color: #f8fafc;
+    padding: 18px 22px; font-size: 15.5px; font-weight: 700; cursor: pointer;
+    display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  }
+  .faq-a {
+    display: none; padding: 0 22px 18px; font-size: 14.5px; color: var(--muted); line-height: 1.72;
+  }
+  .faq-item.open .faq-a { display: block; }
+  .faq-item.open .faq-icon { transform: rotate(45deg); color: var(--amber); }
+  .faq-icon { font-size: 20px; color: var(--dim); transition: transform 0.18s; }
+
+  /* CTA Banner */
+  .cta-box {
+    background:
+      radial-gradient(600px 320px at 90% 10%, rgba(239, 68, 68, 0.22), transparent 65%),
+      linear-gradient(145deg, rgba(19, 27, 45, 0.98), rgba(11, 16, 28, 0.98));
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: 22px; padding: 48px 40px;
+    display: flex; justify-content: space-between; align-items: center; gap: 28px; flex-wrap: wrap;
+  }
+  .cta-box h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; }
+  .cta-box p { margin-top: 10px; color: #cbd5e1; max-width: 600px; font-size: 15.5px; }
+
+  footer {
+    padding: 36px 0 48px;
+    border-top: 1px solid rgba(255,255,255,0.07);
+    font-size: 13px; color: var(--dim);
+  }
+  .footer-inner {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;
+  }
+
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(4, 7, 13, 0.8); backdrop-filter: blur(8px);
+    display: none; align-items: center; justify-content: center; padding: 20px; z-index: 90;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    width: min(460px, 100%); background: #101726;
+    border: 1px solid var(--border-strong); border-radius: 18px; padding: 26px;
+    box-shadow: 0 30px 90px rgba(0,0,0,0.65);
+  }
+  .modal h3 { font-size: 20px; margin-bottom: 8px; }
+  .modal p { font-size: 13.5px; color: var(--muted); margin-bottom: 18px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12.5px; color: #cbd5e1; margin-bottom: 5px; font-weight: 600; }
+  .field input, .field select {
+    width: 100%; padding: 10px 12px; border-radius: 10px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border-strong);
+    color: #fff; font-size: 14px; outline: none;
+  }
+  .field input:focus, .field select:focus { border-color: var(--amber); }
+  .toast {
+    margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+    background: var(--teal-soft); border: 1px solid rgba(20,184,166,0.35);
+    color: #99f6e4; font-size: 13px; display: none;
+  }
+
+  @media (max-width: 960px) {
+    .hero-grid, .feat-panel, .grid-3, .grid-4, .grid-2 { grid-template-columns: 1fr; }
+    .hero-metrics { grid-template-columns: repeat(2, 1fr); }
+    .nav-links { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Navbar -->
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#">
+      <span class="brand-mark">DX</span>
+      <span>DX 复盘工作台</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#pain">核心痛点</a>
+      <a href="#features">六大闭环</a>
+      <a href="#ecosystem">AI 与生态</a>
+      <a href="#compare">差异对比</a>
+      <a href="#editions">版本方案</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div style="display:flex;gap:10px;">
+      <a class="btn btn-ghost" href="pitch-deck.html">查看演示 PPT</a>
+      <button class="btn btn-primary open-demo-btn">预约 7 天试点</button>
+    </div>
+  </div>
+</header>
+
+<!-- Hero -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow">专为 A 股盘后短线复盘与交易纪律打造 · 支持 100% 私有化部署</div>
+      <h1>收盘后 15 分钟，<br/>看清<span class="accent">真主线</span>，管住<span class="accent">自己的手</span></h1>
+      <p class="hero-desc">
+        告别每天盘后 2–3 小时的碎片翻屏与盲目追高。DX 将<strong>三维仓位红绿灯、5 维真主线资金归因、盘口排雷、4 年零未来函数历史成绩单与零落盘交割单体检</strong>融为一体，帮个人职业交易员与私募团队建立可验证、可复用的短线作战体系。
+      </p>
+      <div class="hero-cta">
+        <button class="btn btn-primary btn-lg open-demo-btn">立即预约实景演示</button>
+        <a class="btn btn-ghost btn-lg" href="#features">探索六大实战闭环</a>
+      </div>
+      <div class="hero-metrics">
+        <div>
+          <div class="metric-val">15 分钟</div>
+          <div class="metric-lbl">完成每晚盘后全流程</div>
+        </div>
+        <div>
+          <div class="metric-val">4 年</div>
+          <div class="metric-lbl">零未来函数跨牛熊验证</div>
+        </div>
+        <div>
+          <div class="metric-val">0 落盘</div>
+          <div class="metric-lbl">交割单纯内存隐私审计</div>
+        </div>
+        <div>
+          <div class="metric-val">5 分钟</div>
+          <div class="metric-lbl">轻装版快速私有化上线</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive 3-Light Simulator -->
+    <div class="sim-card" aria-label="三维仓位红绿灯交互体验">
+      <div class="sim-top">
+        <div class="sim-title">交互体验 · 三维仓位红绿灯</div>
+        <div class="sim-tabs">
+          <button class="sim-tab active" data-mode="attack">主升进攻日</button>
+          <button class="sim-tab" data-mode="test">震荡试温日</button>
+          <button class="sim-tab" data-mode="defense">退潮防守日</button>
+        </div>
+      </div>
+      <div class="lights-grid" id="simLights"></div>
+      <div class="verdict-box" id="simVerdictBox">
+        <div class="verdict-row">
+          <div class="verdict-title" id="simVerdictTitle"></div>
+          <span class="badge" id="simVerdictBadge"></span>
+        </div>
+        <div class="verdict-note" id="simVerdictNote"></div>
+      </div>
+      <div class="sim-list" id="simList"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Pain Points -->
+<section id="pain" class="sec-alt">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">WHY DX</div>
+      <h2>短线亏损的真相，往往藏在收盘后的四个断层里</h2>
+      <p>真正拉开长期差距的不是盘中抢跑的手速，而是盘后能否先看清大盘水位、分清真假主线，并把坏习惯关进笼子。</p>
+    </div>
+    <div class="grid-4">
+      <div class="card">
+        <span class="badge b-amber" style="margin-bottom:12px;">耗时太久</span>
+        <h3>盘后信息严重过载</h3>
+        <p>在行情软件、电报新闻、异动公告与自选股间反复切屏，花掉 2–3 小时仍理不出次日清晰计划。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-red" style="margin-bottom:12px;">杂毛太多</span>
+        <h3>一只股挂十几个概念</h3>
+        <p>单看传统涨幅榜，极易把“一日游电风扇”“14:15 后尾盘偷袭”“高炸板派发”错当成真主线。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-blue" style="margin-bottom:12px;">缺少验证</span>
+        <h3>报喜不报忧的伪规律</h3>
+        <p>只晒暴涨截图、不做跨牛熊无未来函数验证；市场风格一旦切换，大幅回撤后才发现模式已失效。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-teal" style="margin-bottom:12px;">知行割裂</span>
+        <h3>盘中手痒 + 怕数据泄密</h3>
+        <p>明明看清退潮却忍不住追高补仓做 T；同时专业交易员与机构绝不愿把交割单上传公有云黑盒平台。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Six Closed-Loop Features -->
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">CORE WORKFLOW</div>
+      <h2>六大实战模块，打通“定仓位 → 选主线 → 查兑现 → 纠习惯”闭环</h2>
+      <p>点击下方模块切换查看每一步如何帮你把短线复盘变成可重复、可验证的标准流程。</p>
+    </div>
+
+    <div class="feat-nav" id="featNav">
+      <button class="feat-btn active" data-feat="lights">① 三维仓位红绿灯</button>
+      <button class="feat-btn" data-feat="mainline">② 真主线归因与排雷</button>
+      <button class="feat-btn" data-feat="watchlist">③ 明日观察池与兑现</button>
+      <button class="feat-btn" data-feat="xray">④ 轮动矩阵与互动透视</button>
+      <button class="feat-btn" data-feat="scorecard">⑤ 4 年成绩单与失效预警</button>
+      <button class="feat-btn" data-feat="ledger">⑥ 零落盘交割单体检</button>
+    </div>
+
+    <div class="feat-panel" id="featPanel"></div>
+  </div>
+</section>
+
+<!-- AI & Ecosystem -->
+<section id="ecosystem" class="sec-alt">
+  <div class="wrap">
+    <div class="sec-head center">
+      <div class="sec-kicker">AI &amp; OPEN ECOSYSTEM</div>
+      <h2>为 AI Agent 时代而生，开放扩展且严守合规底线</h2>
+      <p>DX 不仅是独立工作台，更是团队自动化复盘、飞书企微触达与私有 AI 投研的标准化数据底座。</p>
+    </div>
+    <div class="grid-3">
+      <div class="card">
+        <span class="badge b-red" style="margin-bottom:12px;">严禁喊单预测</span>
+        <h3>事实驱动 AI 盘后简评</h3>
+        <p>一键基于当日客观复盘数据流式提炼重点与风险提示，1 分钟掌握全盘；内置合规护栏，严禁预测个股涨跌或输出买卖建议。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-teal" style="margin-bottom:12px;">本人确认才发 AI</span>
+        <h3>显式授权交割纪律教练</h3>
+        <p>绝不后台静默上传流水。只有当你本人主动点击并完成一次性二次确认后，才将脱敏行为统计发给自配大模型生成纠偏建议。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-blue" style="margin-bottom:12px;">开箱对接 Claude / Cursor</span>
+        <h3>原生 MCP 桥 &amp; Open API</h3>
+        <p>提供分级权限 Open API、标准 OpenAPI 文档与原生 MCP 协议服务，让你的 AI Agent 安全读取精简盘后摘要，并物理隔离交割单。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-amber" style="margin-bottom:12px;">21:00 准点送达</span>
+        <h3>飞书 / 企微 / Webhook 推送</h3>
+        <p>每晚盘后复盘卡片自动推送到个人或团队群聊，支持顶级权威催化触达与冷却防骚扰机制，推送波动绝不影响主系统。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-slate" style="margin-bottom:12px;">策略透明可调</span>
+        <h3>外置策略配置与版本追溯</h3>
+        <p>热度权重、仓位红绿灯阈值、观察池过滤与风控纪律全部独立配置化，支持静态冒烟检验，团队可清晰演进自己的规则。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-teal" style="margin-bottom:12px;">无需改代码</span>
+        <h3>零脚本风险自定义合成列</h3>
+        <p>工作台内置可视化自定义指标列编辑器，无需执行危险脚本或改源码，交易员即可自由扩展专属榜单列并本地持久化。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Comparison -->
+<section id="compare">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">DIFFERENTIATION</div>
+      <h2>为什么成熟短线交易员与私募团队选择 DX？</h2>
+      <p>与传统行情软件、泛用 AI 荐股工具和重型量化回测平台正面对比，一眼看清结构性优势。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>核心维度</th>
+            <th>传统行情软件</th>
+            <th>泛用 AI 荐股工具</th>
+            <th>重型量化回测平台</th>
+            <th class="col-dx">DX 复盘工作台</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>核心定位</strong></td>
+            <td>实时看盘与通用指标</td>
+            <td>问答式资讯总结 / 喊单</td>
+            <td>因子挖掘与程序撮合</td>
+            <td class="col-dx">盘后短线复盘 + 主线归因 + 纪律闭环</td>
+          </tr>
+          <tr>
+            <td><strong>真假主线辨别</strong></td>
+            <td>静态概念涨幅榜，干扰大</td>
+            <td>文本拼凑，易产生幻觉</td>
+            <td>缺乏题材生态与情绪建模</td>
+            <td class="col-dx">5 维动态资金归因 + 盘口白盒排雷</td>
+          </tr>
+          <tr>
+            <td><strong>历史检验可信度</strong></td>
+            <td>无统一后验体系</td>
+            <td>无可验证历史成绩单</td>
+            <td>打板场景存在伪可成交偏差</td>
+            <td class="col-dx">4 年零未来函数 + 保留失败 + 失效预警</td>
+          </tr>
+          <tr>
+            <td><strong>行为纪律闭环</strong></td>
+            <td>无</td>
+            <td>无</td>
+            <td>只管机器策略，不管人工</td>
+            <td class="col-dx">纯内存零落盘交割体检 + 双线净值对比</td>
+          </tr>
+          <tr>
+            <td><strong>隐私与部署形态</strong></td>
+            <td>托管在厂商云端</td>
+            <td>上传公有云大模型</td>
+            <td>重集群部署，运维高昂</td>
+            <td class="col-dx">100% 私有化单镜像，低配主机毫秒响应</td>
+          </tr>
+          <tr>
+            <td><strong>外部生态集成</strong></td>
+            <td>封闭难对接</td>
+            <td>难接私有行情与内库</td>
+            <td>重度绑定框架</td>
+            <td class="col-dx">11 项能力可插拔 + 自带数据/服务双边界</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- Editions & Flexible Deployment -->
+<section id="editions" class="sec-alt">
+  <div class="wrap">
+    <div class="sec-head center">
+      <div class="sec-kicker">FLEXIBLE DELIVERY &amp; EDITIONS</div>
+      <h2>三档能力按需起步，灵活适配个人与机构</h2>
+      <p>只需基础日线即可 5 分钟启动轻装核心版（L0）；随时平滑叠加新闻推送（L1）与语义/AI 全功能（L2），绝不推倒客户现有数据资产。</p>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:28px;">
+      <div class="card">
+        <span class="badge b-blue" style="margin-bottom:12px;">个人专业版 · Pro</span>
+        <h3>职业 / 进阶短线交易者</h3>
+        <p>面向追求高效复盘、稳定执行纪律的个人交易者，数据 100% 掌握在自己手里。</p>
+        <ul>
+          <li>单机私有化全功能部署（按需开 L0–L2）</li>
+          <li>完整 6 视图复盘终端与交互式 K 线</li>
+          <li>零落盘个人交割单行为纪律体检</li>
+          <li>飞书 / 企微定时推送 &amp; 本机 MCP 接入</li>
+        </ul>
+        <button class="btn btn-ghost open-demo-btn" style="width:100%;margin-top:20px;">咨询个人许可</button>
+      </div>
+
+      <div class="card featured">
+        <span class="badge b-red" style="margin-bottom:12px;">团队协作版 · Team（最受欢迎）</span>
+        <h3>私募投研团队 / 自营交易室</h3>
+        <p>帮团队建立统一复盘标准、透明后验监控与安全可控的 AI 协作底座。</p>
+        <ul>
+          <li>多人共享内网工作台与不可篡改复盘归档</li>
+          <li>外置策略参数包与分级 Open API 令牌</li>
+          <li>团队级飞书 / 企微推送矩阵与退化守卫</li>
+          <li>7 天 POC 专属实施与策略配置支持</li>
+        </ul>
+        <button class="btn btn-primary open-demo-btn" style="width:100%;margin-top:20px;">申请团队 7 天试点</button>
+      </div>
+
+      <div class="card">
+        <span class="badge b-amber" style="margin-bottom:12px;">企业集成版 · Enterprise / OEM</span>
+        <h3>券商 / 财经终端 / 数据服务商</h3>
+        <p>已有行情、新闻或大模型底座，希望快速落地合规、高专业度短线复盘应用。</p>
+        <ul>
+          <li>自带数据（只读视图）与自有中台双边界接入</li>
+          <li>12 份语言无关开放架构与通信协议授权</li>
+          <li>支持白标品牌定制与受控前端插槽扩展</li>
+          <li>专属企业级 SLA 与安全合规审计支持</li>
+        </ul>
+        <button class="btn btn-ghost open-demo-btn" style="width:100%;margin-top:20px;">联系企业集成顾问</button>
+      </div>
+    </div>
+
+    <!-- Trust Strip -->
+    <div class="grid-4">
+      <div class="card" style="padding:18px;">
+        <strong style="font-size:14px;color:#fff;">严守非荐股合规边界</strong>
+        <p style="font-size:13px;margin-top:6px;">定位为数据分析与纪律工具，绝不预测涨跌、不含自动下单。</p>
+      </div>
+      <div class="card" style="padding:18px;">
+        <strong style="font-size:14px;color:#fff;">上游数据严格只读</strong>
+        <p style="font-size:13px;margin-top:6px;">绝不修改客户源库；复盘归档只追加不可篡改并带哈希防伪。</p>
+      </div>
+      <div class="card" style="padding:18px;">
+        <strong style="font-size:14px;color:#fff;">交割隐私物理零落盘</strong>
+        <p style="font-size:13px;margin-top:6px;">交割单全程纯内存计算，请求结束即销毁，默认隔离所有 AI。</p>
+      </div>
+      <div class="card" style="padding:18px;">
+        <strong style="font-size:14px;color:#fff;">开放协议拒绝锁死</strong>
+        <p style="font-size:13px;margin-top:6px;">完整标准数据契约与通信协议，上线前一键跑通自动化依赖体检。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section id="faq">
+  <div class="wrap">
+    <div class="sec-head center">
+      <div class="sec-kicker">FAQ</div>
+      <h2>常见问题解答</h2>
+    </div>
+    <div class="faq-list">
+      <div class="faq-item open">
+        <button class="faq-q"><span>什么是“三维仓位红绿灯”？和传统看成交额有什么区别？</span><span class="faq-icon">+</span></button>
+        <div class="faq-a">
+          传统复盘爱用“两市成交破万亿”这种固定数字，市场缩量熊市或扩容牛市一来就会彻底失灵。DX 的三维仓位红绿灯会自动对照近期真实市场水位，从<strong>量能灯（对比近 3 个月均量）、情绪灯（近半年赚钱效应位置与强弱方向）、主线灯（有没有资金容量足够的核心主线）</strong>三维度综合亮灯，直接给出次日<strong>进攻 / 试温 / 防守</strong>节奏，帮你先定仓位再选标的。
+        </div>
+      </div>
+      <div class="faq-item">
+        <button class="faq-q"><span>我没有新闻库和大模型，也能先用起来吗？</span><span class="faq-icon">+</span></button>
+        <div class="faq-a">
+          完全可以。DX 支持 <strong>L0 轻装核心版</strong> 启动——只需接入基础日线行情与概念目录，5 分钟即可完整使用三维仓位红绿灯、纯行情主线排雷、多日轮动矩阵、4 年历史实战成绩单与零落盘交割单体检；后续随时按需开启新闻推送（L1）与语义/AI 功能（L2）。
+        </div>
+      </div>
+      <div class="faq-item">
+        <button class="faq-q"><span>导入个人交割单体检，我的持仓和成交记录会被保存或发给 AI 吗？</span><span class="faq-icon">+</span></button>
+        <div class="faq-a">
+          绝对不会。交割单体检在设计上采用<strong>纯内存无状态架构</strong>，上传解析并算出审计报告后立即释放内存，绝不写入数据库、不生成本地文件、不上传任何云端服务器，MCP 接口也默认物理隔离交割单能力。如果你希望用自配 AI 模型解读纪律问题，也必须由你本人逐次点击显式确认，且仅发送脱敏后的统计摘要。
+        </div>
+      </div>
+      <div class="faq-item">
+        <button class="faq-q"><span>DX 会直接推荐明天买哪只股票、或者替我自动下单吗？</span><span class="faq-icon">+</span></button>
+        <div class="faq-a">
+          不会。DX 明确恪守金融合规与专业工具边界，定位为<strong>盘后客观数据分析、结构化复盘与行为纪律管理工具</strong>。系统呈现白盒证据、排雷提示、观察池参考与历史成绩单，帮助交易者高效做独立决策，严禁预测涨跌，也不包含任何自动下单功能。
+        </div>
+      </div>
+      <div class="faq-item">
+        <button class="faq-q"><span>我们团队已经有自己的行情数据库和企业大模型，能直接对接吗？</span><span class="faq-icon">+</span></button>
+        <div class="faq-a">
+          可以。DX 专门设计了“自带数据”和“自有服务”双边界架构：自有行情库只需建立 4 张标准只读逻辑视图即可零代码接入；自有新闻、检索或 OpenAI 兼容大模型网关可直接通过配置对接，并提供自动化契约验收命令，上线前一键检查数据质量与零未来函数红线。
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Bottom CTA -->
+<section style="padding-top:20px;padding-bottom:84px;">
+  <div class="wrap">
+    <div class="cta-box">
+      <div>
+        <h2>用 7 天真实行情，亲眼验证更清晰的盘后复盘</h2>
+        <p>Day 1 接入只读行情产出首份复盘与 4 年成绩单 · Day 3 跑通飞书企微 21:00 推送 · Day 7 完成 AI / MCP 验收上线。</p>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-lg open-demo-btn">立即预约实景演示</button>
+        <a class="btn btn-ghost btn-lg" href="product-overview.md">阅读完整白皮书</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap footer-inner">
+    <div>
+      <div class="brand" style="font-size:15px;margin-bottom:8px;">
+        <span class="brand-mark" style="width:24px;height:24px;font-size:11px;border-radius:7px;">DX</span>
+        <span>DX 盘后短线复盘与交易纪律工作台</span>
+      </div>
+      <p>风险与合规提示：本产品为盘后数据分析与交易纪律管理工具，不构成任何投资建议，股市有风险，决策须谨慎。</p>
+    </div>
+    <div style="display:flex;gap:20px;color:var(--muted);">
+      <a href="product-overview.md">商业白皮书</a>
+      <a href="pitch-deck.html">交互式 PPT</a>
+      <a href="pitch-deck.md">PPT 文本全案</a>
+      <a href="../v2-architecture.md">技术架构</a>
+      <a href="../rfc/README.md">开放协议规范</a>
+    </div>
+  </div>
+</footer>
+
+<!-- Demo Modal -->
+<div class="modal-bg" id="demoModal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <h3>预约 1 对 1 演示 / 7 天试点</h3>
+      <button id="closeModalBtn" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;">×</button>
+    </div>
+    <p>留下您的联系信息与使用形态，我们将安排 20 分钟实景终端演示并提供试点接入方案。</p>
+    <form id="demoForm">
+      <div class="field">
+        <label>您的称呼</label>
+        <input type="text" required placeholder="例如：张先生 / 李总" />
+      </div>
+      <div class="field">
+        <label>联系方式（微信 / 手机 / 邮箱）</label>
+        <input type="text" required placeholder="方便发送演示预约与试点说明" />
+      </div>
+      <div class="field">
+        <label>关注版本</label>
+        <select>
+          <option>团队协作版（私募 / 自营交易室）</option>
+          <option>个人专业版（职业短线单机私有化）</option>
+          <option>企业集成版（券商 / 数据与财经平台 OEM）</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" type="submit" style="width:100%;margin-top:6px;">提交预约申请</button>
+      <div class="toast" id="demoToast">已记录您的演示意向！（当前为静态官网落地页预览，上线时接入您的表单接口或企业微信客服链接即可生效）</div>
+    </form>
+  </div>
+</div>
+
+<script>
+(() => {
+  // 1. Hero 3-Light Interactive Simulator
+  const simData = {
+    attack: {
+      lights: [
+        { name: "量能灯", color: "#ef4444", status: "放量活跃", sub: "较近 60 日均量 1.24x" },
+        { name: "情绪灯", color: "#ef4444", status: "高位转强 ↑", sub: "近半年 82% 分位 · 连板顺畅" },
+        { name: "主线灯", color: "#ef4444", status: "2 条真主线", sub: "核心板块吸金占比均 > 2%" }
+      ],
+      verdictBg: "rgba(239, 68, 68, 0.09)",
+      verdictBorder: "rgba(239, 68, 68, 0.38)",
+      verdictTitle: "明日建议节奏：进攻档（积极出击核心）",
+      badgeText: "进攻档", badgeClass: "b-red",
+      verdictNote: "量能、情绪与主线形成正向共振，可聚焦 1–2 条排雷通过的真主线核心标的，顺势持有。",
+      rows: [
+        { left: "主线 #1 · 算力硬件 / 光通信（双线共振）", badge: "白盒排雷通过", cls: "b-teal" },
+        { left: "主线 #2 · 商业航天（龙头梯队完整）", badge: "资金合力强劲", cls: "b-teal" },
+        { left: "明日观察池已收敛至 6 只核心 + 2 只风向锚", badge: "已剔除尾盘偷袭", cls: "b-blue" }
+      ]
+    },
+    test: {
+      lights: [
+        { name: "量能灯", color: "#f59e0b", status: "缩量震荡", sub: "较近 60 日均量 0.82x" },
+        { name: "情绪灯", color: "#f59e0b", status: "中位分歧 ↓", sub: "昨涨停溢价回落 · 炸板升温" },
+        { name: "主线灯", color: "#14b8a6", status: "1 条局部主线", sub: "龙头高标分歧 · 后排掉队" }
+      ],
+      verdictBg: "rgba(245, 158, 11, 0.08)",
+      verdictBorder: "rgba(245, 158, 11, 0.38)",
+      verdictTitle: "明日建议节奏：试温档（极轻仓测水温）",
+      badgeText: "试温档", badgeClass: "b-amber",
+      verdictNote: "存量轮动特征明显，仅以轻仓感受核心承接，断板或早盘不及预期果断离场，严禁盘中追杂毛。",
+      rows: [
+        { left: "主线 #1 · 机器人（高标分歧 · 盯承接）", badge: "主线分歧提示", cls: "b-amber" },
+        { left: "风险雷达 · 3 条微盘概念尾盘 14:30 后脉冲", badge: "尾盘偷袭排雷", cls: "b-red" },
+        { left: "明日观察池已收紧至 3 只高辨识度核心", badge: "宁缺毋滥", cls: "b-blue" }
+      ]
+    },
+    defense: {
+      lights: [
+        { name: "量能灯", color: "#64748b", status: "明显缩量", sub: "较近 60 日均量 0.74x" },
+        { name: "情绪灯", color: "#64748b", status: "低位走弱 ↓", sub: "跌停与大面扩散 · 退潮寻底" },
+        { name: "主线灯", color: "#64748b", status: "无合格主线", sub: "电风扇一日游占比过高" }
+      ],
+      verdictBg: "rgba(148, 163, 184, 0.08)",
+      verdictBorder: "rgba(148, 163, 184, 0.32)",
+      verdictTitle: "明日建议节奏：防守档（空仓观望为主）",
+      badgeText: "防守档 · 管住手", badgeClass: "b-slate",
+      verdictNote: "市场处于缩量退潮区间，系统已自动清空明日可买池，仅保留风向锚观察破局信号，守住净值第一。",
+      rows: [
+        { left: "明日可买观察池：已自动置空（0 只）", badge: "防守保护开启", cls: "b-slate" },
+        { left: "风格退化守卫：接力类近 30 日大面率抬升", badge: "主动降频预警", cls: "b-amber" },
+        { left: "今日复盘建议：复核历史交割纪律，等待冰点修复", badge: "只看不买", cls: "b-blue" }
+      ]
+    }
+  };
+
+  function renderSim(mode) {
+    const d = simData[mode];
+    document.querySelectorAll(".sim-tab").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+    document.getElementById("simLights").innerHTML = d.lights.map((l) => `
+      <div class="light-box">
+        <div class="light-head"><span class="dot-lamp" style="background:${l.color};box-shadow:0 0 10px ${l.color};"></span>${l.name}</div>
+        <div class="light-status" style="color:${l.color === "#64748b" ? "#cbd5e1" : "#fff"};">${l.status}</div>
+        <div class="light-sub">${l.sub}</div>
+      </div>
+    `).join("");
+    const vb = document.getElementById("simVerdictBox");
+    vb.style.background = d.verdictBg;
+    vb.style.borderColor = d.verdictBorder;
+    document.getElementById("simVerdictTitle").textContent = d.verdictTitle;
+    const badge = document.getElementById("simVerdictBadge");
+    badge.className = `badge ${d.badgeClass}`;
+    badge.textContent = d.badgeText;
+    document.getElementById("simVerdictNote").textContent = d.verdictNote;
+    document.getElementById("simList").innerHTML = d.rows.map((r) => `
+      <div class="sim-row">
+        <span>${r.left}</span>
+        <span class="badge ${r.cls}">${r.badge}</span>
+      </div>
+    `).join("");
+  }
+
+  document.querySelectorAll(".sim-tab").forEach((btn) => {
+    btn.addEventListener("click", () => renderSim(btn.dataset.mode));
+  });
+  renderSim("attack");
+
+  // 2. Six-Module Interactive Feature Tabs
+  const featData = {
+    lights: {
+      badge: "模块 01 · 先管仓位",
+      title: "三维仓位红绿灯：随市场自动校准，先锁仓位再找机会",
+      desc: "不再套用容易过时的“万亿成交”固定门槛，自动对比近期市场真实水位，用量能、情绪、主线三盏灯直接给出明日仓位上限。",
+      points: [
+        "量能灯自动对照近 3 个月均量，牛熊周期自适应不失真",
+        "情绪灯同时看历史位置与强弱方向，拒绝误读幸存者高溢价",
+        "防守日自动提示管住手、清空可买观察池，源头拦住大回撤"
+      ],
+      visualTitle: "仓位节奏自动映射示意",
+      visualRows: [
+        ["进攻档", "真主线 + 情绪转强 + 量能配合 → 积极聚焦核心", "b-red"],
+        ["试温档", "震荡分歧 / 缩量局部主线 → 极轻仓测承接", "b-amber"],
+        ["防守档", "退潮寻底 / 缩量无主线 → 空仓等待破局", "b-slate"]
+      ]
+    },
+    mainline: {
+      badge: "模块 02 · 辨清真伪",
+      title: "5 维真主线资金归因 & 白盒盘口排雷",
+      desc: "解决短线复盘最大痛点：一只涨停股挂着十几个概念，DX 用盘后分钟点火顺序、纯正同侪密度与权威消息，一秒还原背后真正的主力方向。",
+      points: [
+        "每只强势股锚定唯一主驱主线，精准识别双线共振与独立逻辑",
+        "盘后分钟级拆解首封、开板次数与分时承接，揪出尾盘偷袭与派发",
+        "10 日 / 30 日严重异动偏离与明日安全空间自动测算，提前避雷"
+      ],
+      visualTitle: "盘口归因与白盒排雷证据",
+      visualRows: [
+        ["09:34 首封硬板 · 同侪纯血密度 68%", "主驱：算力硬件", "b-teal"],
+        ["14:42 尾盘突发拉升 · 日内承接弱", "排雷：尾盘偷袭", "b-red"],
+        ["10 日偏离 +94.2% · 次日空间 +4.1%", "异动：临近红线", "b-amber"]
+      ]
+    },
+    watchlist: {
+      badge: "模块 03 · 盘后定池",
+      title: "明日聚焦观察池 & 「昨日计划 → 今日兑现」闭环",
+      desc: "盘后把几千只股票精炼到最核心的几只，次日早盘只需盯紧计划池，绝不被盘中临时弹窗牵着鼻子走。",
+      points: [
+        "高度重合的子母概念自动合并为主线家族，防止单一题材占满清单",
+        "严格区分“风向锚（只看不追）”与“核心聚焦标的”，给出清晰防守锚位",
+        "每天自动复盘昨天观察池在今天的真实走势，持续进化盘感"
+      ],
+      visualTitle: "明日观察池执行参考卡",
+      visualRows: [
+        ["风向锚 · 高标一字龙头", "只看不追 · 观察板块承接", "b-amber"],
+        ["核心聚焦 · 干净早盘强封", "4 灯体检全绿 · 附防守锚位", "b-teal"],
+        ["昨日观察池今日兑现追踪", "自动记录溢价、封板与大面", "b-blue"]
+      ]
+    },
+    xray: {
+      badge: "模块 04 · 一屏穿透",
+      title: "多日轮动热度矩阵 & 交互式个股全景透视",
+      desc: "把跨日主线持续性、6 阶段情绪周期和个股 60 日交互式 K 线整合在同一套轻快终端内，彻底告别多软件来回切换。",
+      points: [
+        "天数加权识别“一日游”与“电风扇轮动”，防止被单日反弹骗仓",
+        "60 日 K 线支持滚轮缩放、拖拽平移与十字准星悬停",
+        "同屏聚合适配细粒度概念逻辑、权威催化时间轴与历史上榜记录"
+      ],
+      visualTitle: "多维联动穿透视图",
+      visualRows: [
+        ["25 日主线热度矩阵", "一眼区分主升持续与一日游", "b-red"],
+        ["60 日交互式缩放 K 线", "滚轮缩放 · 拖拽 · 十字准星", "b-blue"],
+        ["概念逻辑 + 权威催化轴", "清晰还原历次上榜主线记录", "b-teal"]
+      ]
+    },
+    scorecard: {
+      badge: "模块 05 · 诚实后验",
+      title: "4 年零未来函数实战成绩单 & 策略失效预警灯",
+      desc: "不拿精选截图糊弄人。严格冻结历史收盘时点数据，完整保留失败样本，用跨 4 年牛熊成绩单检验逻辑，在风格切换前提前亮灯预警。",
+      points: [
+        "自动化因果自检护栏，严格保证绝不偷看任何未来数据",
+        "支持 1 月 / 1 季 / 1 年 / 2 年 / 4 年窗口及红绿灯环境切片检验",
+        "近 30–60 日表现相对长期基线滑坡时，失效预警灯自动提醒降频"
+      ],
+      visualTitle: "历史后验与守卫状态",
+      visualRows: [
+        ["跨 4 年牛熊环境切片", "完整计入炸板与次日大面", "b-blue"],
+        ["主线核心载体 · 近 45 日", "守卫灯：表现稳定正常", "b-teal"],
+        ["弱质跟风载体 · 近 45 日", "守卫灯：显著退化预警", "b-red"]
+      ]
+    },
+    ledger: {
+      badge: "模块 06 · 管住自己",
+      title: "零落盘交割单体检：一眼看见坏习惯偷走了多少利润",
+      desc: "拖拽券商交割单即可完成全链路行为纪律审计，精确对比“真实曲线”与“去掉破戒单后的合规曲线”，全程纯内存运行绝不落盘。",
+      points: [
+        "专治下跌补仓、持仓反复做 T、亏损扛单超时、跌破止损不止损等七大坏习惯",
+        "自动评估阶段闭环笔数、盈亏比与回撤，提供客观扩仓评估尺",
+        "绝不落盘、绝不入库、绝不上传云端，彻底守护个人交易隐私"
+      ],
+      visualTitle: "交割纪律审计与隐私护盾",
+      visualRows: [
+        ["实盘曲线 vs 合规曲线", "直观量化破戒行为损失", "b-amber"],
+        ["七大破戒习惯逐笔定位", "补仓 / 做 T / 扛单 / 急换", "b-red"],
+        ["纯内存无状态 · 关闭即焚", "0 落盘 · 0 入库 · 隔离 AI", "b-teal"]
+      ]
+    }
+  };
+
+  function renderFeat(key) {
+    const f = featData[key];
+    document.querySelectorAll(".feat-btn").forEach((b) => b.classList.toggle("active", b.dataset.feat === key));
+    document.getElementById("featPanel").innerHTML = `
+      <div>
+        <span class="badge b-red" style="margin-bottom:14px;">${f.badge}</span>
+        <h3 style="font-size:24px;line-height:1.3;margin-bottom:12px;">${f.title}</h3>
+        <p style="font-size:15px;color:var(--muted);line-height:1.72;">${f.desc}</p>
+        <ul class="feat-points">
+          ${f.points.map((p) => `<li><span class="chk">✓</span><span>${p}</span></li>`).join("")}
+        </ul>
+      </div>
+      <div class="feat-visual">
+        <div style="font-size:12.5px;color:var(--amber);font-weight:700;margin-bottom:14px;letter-spacing:0.06em;">${f.visualTitle}</div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          ${f.visualRows.map(([k, v, cls]) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+              <strong style="font-size:13.5px;color:#f8fafc;">${k}</strong>
+              <span class="badge ${cls}">${v}</span>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  document.querySelectorAll(".feat-btn").forEach((btn) => {
+    btn.addEventListener("click", () => renderFeat(btn.dataset.feat));
+  });
+  renderFeat("lights");
+
+  // 3. FAQ Accordion
+  document.querySelectorAll(".faq-q").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      btn.parentElement.classList.toggle("open");
+    });
+  });
+
+  // 4. Demo Modal
+  const modal = document.getElementById("demoModal");
+  const toast = document.getElementById("demoToast");
+  document.querySelectorAll(".open-demo-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      toast.style.display = "none";
+      modal.classList.add("open");
+    });
+  });
+  document.getElementById("closeModalBtn").addEventListener("click", () => modal.classList.remove("open"));
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.remove("open");
+  });
+  document.getElementById("demoForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    toast.style.display = "block";
+  });
+})();
+</script>
+</body>
+</html>
