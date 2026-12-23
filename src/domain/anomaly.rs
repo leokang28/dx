@@ -16,26 +16,49 @@ fn round_opt(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite()).map(round6)
 }
 
-/// Approximate daily limit-up threshold by A-share board & ST status.
+/// Date when ChiNext (`300/301/302`) switched from 10% (ST 5%) approval-system limits
+/// to 20% registration-reform limits (including ST) and 5-day no-limit IPO rules.
+const CHINEXT_REFORM_DATE: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2020, 8, 24) {
+    Some(d) => d,
+    None => unreachable!(),
+};
+
+/// Date when Main Board (`00/60`) registration-reform 5-day no-limit IPO rules took effect.
+const MAIN_BOARD_REFORM_DATE: chrono::NaiveDate = match chrono::NaiveDate::from_ymd_opt(2023, 4, 10)
+{
+    Some(d) => d,
+    None => unreachable!(),
+};
+
+fn is_chinext_code(code: &str) -> bool {
+    code.starts_with("300") || code.starts_with("301") || code.starts_with("302")
+}
+
+fn is_star_code(code: &str) -> bool {
+    code.starts_with("688") || code.starts_with("689")
+}
+
+/// Date-aware approximate daily limit-up threshold by A-share board, ST status & historical regime.
 /// - BSE (`.BJ`): 30% (including ST)
-/// - ChiNext (`300/301/302`) & STAR (`688/689`): 20% (including ST post-reform)
+/// - STAR (`688/689`): 20% (including ST, launched 2019-07-22)
+/// - ChiNext (`300/301/302`): 20% (including ST) on/after `2020-08-24`; prior to `2020-08-24`, 10% (ST 5%)
 /// - Main board ST (`00/60` with `ST`): 5%
 /// - Main board non-ST: 10%
-pub fn approx_limit_threshold(code: &str, name: &str) -> f64 {
+pub fn approx_limit_threshold_on(code: &str, name: &str, session_date: chrono::NaiveDate) -> f64 {
     if code.ends_with(".BJ") {
         0.295
-    } else if code.starts_with("300")
-        || code.starts_with("301")
-        || code.starts_with("302")
-        || code.starts_with("688")
-        || code.starts_with("689")
-    {
+    } else if is_star_code(code) || (is_chinext_code(code) && session_date >= CHINEXT_REFORM_DATE) {
         0.195
     } else if name.contains("ST") {
         0.047
     } else {
         0.095
     }
+}
+
+/// Approximate daily limit-up threshold under the current post-reform A-share regime.
+pub fn approx_limit_threshold(code: &str, name: &str) -> f64 {
+    approx_limit_threshold_on(code, name, CHINEXT_REFORM_DATE)
 }
 
 /// Official statutory daily price-limit ratio (`0.05` / `0.10` / `0.20` / `0.30`).
@@ -68,7 +91,7 @@ pub fn limit_price_band(prev_close: f64, code: &str, name: &str) -> Option<(f64,
 }
 
 /// Registration-reform IPO exemption: first 5 trading sessions have no daily price limit
-/// (applies to ChiNext/STAR/BSE and main-board IPOs listed on or after 2023-04-10).
+/// (STAR since 2019-07-22, ChiNext IPOs listed >= 2020-08-24, BSE, and Main Board IPOs >= 2023-04-10).
 pub fn is_registration_ipo_no_limit(
     code: &str,
     list_date: Option<chrono::NaiveDate>,
@@ -78,14 +101,10 @@ pub fn is_registration_ipo_no_limit(
     let Some(ld) = list_date else {
         return false;
     };
-    let main_reform_date = chrono::NaiveDate::from_ymd_opt(2023, 4, 10).expect("valid date");
-    let is_reg_board = code.starts_with("300")
-        || code.starts_with("301")
-        || code.starts_with("302")
-        || code.starts_with("688")
-        || code.starts_with("689")
+    let is_reg_board = is_star_code(code)
         || code.ends_with(".BJ")
-        || ld >= main_reform_date;
+        || (is_chinext_code(code) && ld >= CHINEXT_REFORM_DATE)
+        || ld >= MAIN_BOARD_REFORM_DATE;
     if !is_reg_board || session_date < ld {
         return false;
     }
@@ -93,6 +112,78 @@ pub fn is_registration_ipo_no_limit(
         Some(n) => (1..=5).contains(&n),
         None => (session_date - ld).num_days() < 7,
     }
+}
+
+/// Detect pre-registration approval-system unopened IPOs (`未开板核准制新股`), whose IPO day-1
+/// (+44% cap) and consecutive unopened one-word 10% boards (`low >= high * 0.998`) are lottery
+/// price-discovery boards rather than tradable secondary-market relay sentiment.
+///
+/// Applies strictly to Main Board IPOs listed before `2023-04-10` and ChiNext IPOs listed before
+/// `2020-08-24`. Once the stock opens its board on any session (`low < high * 0.998`), this
+/// returns `false` on that session and every subsequent session.
+pub fn is_unopened_approval_ipo(
+    code: &str,
+    name: &str,
+    list_date: Option<chrono::NaiveDate>,
+    open_days: &[chrono::NaiveDate],
+    pos: usize,
+    bars: &std::collections::HashMap<chrono::NaiveDate, super::market_catalog::CompactDailyBar>,
+) -> bool {
+    let Some(ld) = list_date else {
+        return false;
+    };
+    let Some(&session_date) = open_days.get(pos) else {
+        return false;
+    };
+    if session_date < ld || is_star_code(code) || code.ends_with(".BJ") {
+        return false;
+    }
+    let is_approval_ipo = if is_chinext_code(code) {
+        ld < CHINEXT_REFORM_DATE
+    } else {
+        ld < MAIN_BOARD_REFORM_DATE
+    };
+    if !is_approval_ipo {
+        return false;
+    }
+    if session_date == ld {
+        return true;
+    }
+    // Only consider stocks whose listing date falls inside the active lookback window (~36 sessions);
+    // stocks listed earlier than `open_days[0]` are well past any unopened IPO phase.
+    let Some(&first_open) = open_days.first() else {
+        return false;
+    };
+    if ld < first_open {
+        return false;
+    }
+    let ld_pos = open_days[..=pos].partition_point(|&d| d < ld);
+    if ld_pos >= pos {
+        return true;
+    }
+    for k in (ld_pos + 1)..=pos {
+        let d_cur = open_days[k];
+        let d_prev = open_days[k - 1];
+        let Some(cur) = bars.get(&d_cur).filter(|b| b.is_traded()) else {
+            return false;
+        };
+        let (Some(ac_now), Some(prev_ac)) = (
+            cur.adj_close(),
+            bars.get(&d_prev).and_then(|b| b.adj_close()),
+        ) else {
+            return false;
+        };
+        let lim_th = approx_limit_threshold_on(code, name, d_cur);
+        let is_one_word_lu = cur.high.is_finite()
+            && cur.high > 0.0
+            && cur.low.is_finite()
+            && cur.low >= cur.high * 0.998
+            && ((ac_now / prev_ac) - 1.0) >= lim_th;
+        if !is_one_word_lu {
+            return false;
+        }
+    }
+    true
 }
 
 /// Select the closest available benchmark index in `index_daily` for a given A-share security.
@@ -429,6 +520,120 @@ mod tests {
             Some(ld),
             d6,
             Some(6)
+        ));
+    }
+
+    #[test]
+    fn historical_chinext_reform_date_and_unopened_approval_ipo_rules() {
+        use crate::domain::market_catalog::CompactDailyBar;
+        use chrono::NaiveDate;
+        use std::collections::HashMap;
+
+        let pre_reform = NaiveDate::from_ymd_opt(2020, 8, 21).unwrap();
+        let on_reform = NaiveDate::from_ymd_opt(2020, 8, 24).unwrap();
+        assert_eq!(
+            approx_limit_threshold_on("300001.SZ", "特锐德", pre_reform),
+            0.095
+        );
+        assert_eq!(
+            approx_limit_threshold_on("300001.SZ", "*ST特锐", pre_reform),
+            0.047
+        );
+        assert_eq!(
+            approx_limit_threshold_on("300001.SZ", "特锐德", on_reform),
+            0.195
+        );
+        assert_eq!(
+            approx_limit_threshold_on("300001.SZ", "*ST特锐", on_reform),
+            0.195
+        );
+        // STAR was 20% even before ChiNext reform.
+        assert_eq!(
+            approx_limit_threshold_on("688001.SH", "华兴源创", pre_reform),
+            0.195
+        );
+        // Pre-reform ChiNext IPO is NOT a 5-day no-limit registration IPO.
+        assert!(!is_registration_ipo_no_limit(
+            "300860.SZ",
+            Some(pre_reform),
+            pre_reform,
+            Some(1)
+        ));
+        assert!(is_registration_ipo_no_limit(
+            "300861.SZ",
+            Some(on_reform),
+            on_reform,
+            Some(1)
+        ));
+
+        // Approval-system Main Board IPO: day 1 (+44%), days 2-3 unopened one-word 10%,
+        // day 4 opens board (low < high) and re-seals -> secondary-market tradable from day 4!
+        let days = vec![
+            NaiveDate::from_ymd_opt(2023, 3, 2).unwrap(),
+            NaiveDate::from_ymd_opt(2023, 3, 3).unwrap(), // list_date
+            NaiveDate::from_ymd_opt(2023, 3, 6).unwrap(), // day 2 one-word
+            NaiveDate::from_ymd_opt(2023, 3, 7).unwrap(), // day 3 one-word
+            NaiveDate::from_ymd_opt(2023, 3, 8).unwrap(), // day 4 opens & re-seals
+            NaiveDate::from_ymd_opt(2023, 3, 9).unwrap(), // day 5 re-seals one-word
+        ];
+        let mk = |o: f64, h: f64, l: f64, c: f64| CompactDailyBar {
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+            adj_factor: 1.0,
+            volume: 100_000,
+            amount: 10_000_000.0,
+            turnover: Some(1.0),
+            float_cap_cny: Some(1e9),
+        };
+        let mut bars = HashMap::new();
+        bars.insert(days[1], mk(12.0, 14.4, 12.0, 14.4));
+        bars.insert(days[2], mk(15.84, 15.84, 15.84, 15.84));
+        bars.insert(days[3], mk(17.42, 17.42, 17.42, 17.42));
+        bars.insert(days[4], mk(18.50, 19.16, 18.10, 19.16));
+        bars.insert(days[5], mk(21.08, 21.08, 21.08, 21.08));
+
+        let ld = Some(days[1]);
+        assert!(is_unopened_approval_ipo(
+            "001337.SZ",
+            "四川黄金",
+            ld,
+            &days,
+            1,
+            &bars
+        ));
+        assert!(is_unopened_approval_ipo(
+            "001337.SZ",
+            "四川黄金",
+            ld,
+            &days,
+            2,
+            &bars
+        ));
+        assert!(is_unopened_approval_ipo(
+            "001337.SZ",
+            "四川黄金",
+            ld,
+            &days,
+            3,
+            &bars
+        ));
+        assert!(!is_unopened_approval_ipo(
+            "001337.SZ",
+            "四川黄金",
+            ld,
+            &days,
+            4,
+            &bars
+        ));
+        assert!(!is_unopened_approval_ipo(
+            "001337.SZ",
+            "四川黄金",
+            ld,
+            &days,
+            5,
+            &bars
         ));
     }
 }

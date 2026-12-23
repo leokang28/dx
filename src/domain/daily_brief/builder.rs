@@ -2,8 +2,8 @@
 use super::*;
 use crate::domain::{
     anomaly::{
-        approx_limit_threshold, benchmark_for_stock, classify_news_catalyst_quality,
-        compute_stock_anomaly, is_registration_ipo_no_limit,
+        approx_limit_threshold_on, benchmark_for_stock, classify_news_catalyst_quality,
+        compute_stock_anomaly, is_registration_ipo_no_limit, is_unopened_approval_ipo,
     },
     darkline::{
         DarkLineCandidate, EmergingClueStock, EmergingDarkLineClue, detect_emerging_dark_lines,
@@ -272,8 +272,9 @@ pub fn build_daily_linkage_brief_with_microstructure(
                 .count()
         });
         let ipo_no_lim =
-            is_registration_ipo_no_limit(&m.code, m.list_date, market_session_date, td_since_list);
-        let lim_th = approx_limit_threshold(&m.code, &m.name);
+            is_registration_ipo_no_limit(&m.code, m.list_date, market_session_date, td_since_list)
+                || is_unopened_approval_ipo(&m.code, &m.name, m.list_date, open_days, t0_pos, bars);
+        let lim_th = approx_limit_threshold_on(&m.code, &m.name, market_session_date);
         let open_ret = prev_ac
             .zip(cur.adj_open())
             .map(|(c0, o1)| (o1 / c0) - 1.0)
@@ -337,13 +338,27 @@ pub fn build_daily_linkage_brief_with_microstructure(
             let mut st = 0usize;
             let mut p = end_pos;
             while p > 0 {
-                let cur_b = bars.get(&open_days[p]).filter(|b| b.is_traded());
+                let d_p = open_days[p];
+                let td_p = m.list_date.map(|ld| {
+                    open_days[..=p]
+                        .iter()
+                        .rev()
+                        .take_while(|&&d| d >= ld)
+                        .count()
+                });
+                if is_registration_ipo_no_limit(&m.code, m.list_date, d_p, td_p)
+                    || is_unopened_approval_ipo(&m.code, &m.name, m.list_date, open_days, p, bars)
+                {
+                    break;
+                }
+                let day_lim = approx_limit_threshold_on(&m.code, &m.name, d_p);
+                let cur_b = bars.get(&d_p).filter(|b| b.is_traded());
                 let prev_b = bars.get(&open_days[p - 1]);
                 let hit = match (
                     cur_b.and_then(|b| b.adj_close()),
                     prev_b.and_then(|b| b.adj_close()),
                 ) {
-                    (Some(c1), Some(c0)) => ((c1 / c0) - 1.0) >= lim_th,
+                    (Some(c1), Some(c0)) => ((c1 / c0) - 1.0) >= day_lim,
                     _ => false,
                 };
                 if hit {
@@ -375,7 +390,33 @@ pub fn build_daily_linkage_brief_with_microstructure(
         let prev2_ac = (t0_pos >= 2)
             .then(|| bars.get(&open_days[t0_pos - 2]).and_then(|b| b.adj_close()))
             .flatten();
+        let prev_lim_th = if t0_pos > 0 {
+            approx_limit_threshold_on(&m.code, &m.name, open_days[t0_pos - 1])
+        } else {
+            lim_th
+        };
+        let prev_ipo_exempt = t0_pos > 0
+            && (is_unopened_approval_ipo(
+                &m.code,
+                &m.name,
+                m.list_date,
+                open_days,
+                t0_pos - 1,
+                bars,
+            ) || is_registration_ipo_no_limit(
+                &m.code,
+                m.list_date,
+                open_days[t0_pos - 1],
+                m.list_date.map(|ld| {
+                    open_days[..t0_pos]
+                        .iter()
+                        .rev()
+                        .take_while(|&&d| d >= ld)
+                        .count()
+                }),
+            ));
         let prev_touched_limit_up_broken = !is_st
+            && !prev_ipo_exempt
             && prev_streak_days == 0
             && prev_bar.zip(prev2_ac).is_some_and(|(pb, c0)| {
                 pb.is_traded()
@@ -383,7 +424,7 @@ pub fn build_daily_linkage_brief_with_microstructure(
                     && pb.high > 0.0
                     && pb.adj_factor.is_finite()
                     && pb.adj_factor > 0.0
-                    && ((pb.high * pb.adj_factor / c0) - 1.0) >= lim_th
+                    && ((pb.high * pb.adj_factor / c0) - 1.0) >= prev_lim_th
             });
         let prev_was_high_broken =
             !is_st && prev_streak_days == 0 && t0_pos >= 2 && count_streak_at(t0_pos - 2) >= 2;
@@ -2565,7 +2606,11 @@ pub fn build_daily_linkage_brief_with_microstructure(
         let mut big_loss_stocks = Vec::new();
         let mut anomaly_watch = Vec::new();
         let mut all_by_amt: Vec<&StockSnapshot> = stock_snaps.values().collect();
-        all_by_amt.sort_by(|a, b| b.amount_cny.total_cmp(&a.amount_cny));
+        all_by_amt.sort_by(|a, b| {
+            b.amount_cny
+                .total_cmp(&a.amount_cny)
+                .then_with(|| a.code.cmp(&b.code))
+        });
         let top30_slice = &all_by_amt[..all_by_amt.len().min(30)];
         let top30_rets: Vec<f64> = top30_slice.iter().filter_map(|s| s.daily_ret).collect();
         let top30_amount_avg_ret = finite_mean(&top30_rets);
@@ -3334,8 +3379,10 @@ pub fn build_daily_linkage_brief_with_microstructure(
             .map(|s| s.security_id.as_str())
             .collect();
 
+        let mut ordered_snaps: Vec<&StockSnapshot> = stock_snaps.values().collect();
+        ordered_snaps.sort_by(|a, b| a.code.cmp(&b.code));
         let mut cands = Vec::new();
-        for st in stock_snaps.values() {
+        for st in ordered_snaps {
             if st.is_st {
                 continue;
             }

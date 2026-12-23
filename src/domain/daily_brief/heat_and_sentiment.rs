@@ -1,7 +1,10 @@
 //! Board heat percentile scoring, sentiment stage classification, and mainline family grouping.
 use super::*;
 use crate::domain::{
-    anomaly::{StockAnomalyMonitor, approx_limit_threshold, is_registration_ipo_no_limit},
+    anomaly::{
+        StockAnomalyMonitor, approx_limit_threshold_on, is_registration_ipo_no_limit,
+        is_unopened_approval_ipo,
+    },
     market_catalog::{CompactDailyBar, SecurityMeta},
     microstructure::StockMicrostructure,
     news_scoring::POLICY_BACKING_LOOKBACK_DAYS,
@@ -480,8 +483,9 @@ pub(super) fn eval_historical_stage_at(
                 .take_while(|&&d| d >= ld)
                 .count()
         });
-        let ipo_no_lim = is_registration_ipo_no_limit(&m.code, m.list_date, d_cur, td_since_list);
-        let lim_th = approx_limit_threshold(&m.code, &m.name);
+        let ipo_no_lim = is_registration_ipo_no_limit(&m.code, m.list_date, d_cur, td_since_list)
+            || is_unopened_approval_ipo(&m.code, &m.name, m.list_date, open_days, pos, bars);
+        let lim_th = approx_limit_threshold_on(&m.code, &m.name, d_cur);
         let prev_ac = bars.get(&d_prev).and_then(|b| b.adj_close());
         let dret = prev_ac
             .map(|c0| (ac_now / c0) - 1.0)
@@ -518,10 +522,24 @@ pub(super) fn eval_historical_stage_at(
             let mut st = 1usize;
             let mut p = pos - 1;
             while p > 0 {
-                let b1 = bars.get(&open_days[p]).and_then(|b| b.adj_close());
+                let d_p = open_days[p];
+                let td_p = m.list_date.map(|ld| {
+                    open_days[..=p]
+                        .iter()
+                        .rev()
+                        .take_while(|&&d| d >= ld)
+                        .count()
+                });
+                if is_registration_ipo_no_limit(&m.code, m.list_date, d_p, td_p)
+                    || is_unopened_approval_ipo(&m.code, &m.name, m.list_date, open_days, p, bars)
+                {
+                    break;
+                }
+                let day_lim = approx_limit_threshold_on(&m.code, &m.name, d_p);
+                let b1 = bars.get(&d_p).and_then(|b| b.adj_close());
                 let b0 = bars.get(&open_days[p - 1]).and_then(|b| b.adj_close());
                 if let (Some(c1), Some(c0)) = (b1, b0)
-                    && ((c1 / c0) - 1.0) >= lim_th
+                    && ((c1 / c0) - 1.0) >= day_lim
                 {
                     st += 1;
                     p -= 1;
@@ -537,19 +555,47 @@ pub(super) fn eval_historical_stage_at(
         }
 
         // Yesterday limit-up check (d_prev vs d_prev2)
-        if let (Some(c1), Some(c0)) = (
-            bars.get(&d_prev).and_then(|b| b.adj_close()),
-            bars.get(&d_prev2).and_then(|b| b.adj_close()),
-        ) && ((c1 / c0) - 1.0) >= lim_th
+        let prev_ipo_exempt =
+            is_unopened_approval_ipo(&m.code, &m.name, m.list_date, open_days, pos - 1, bars)
+                || is_registration_ipo_no_limit(
+                    &m.code,
+                    m.list_date,
+                    d_prev,
+                    m.list_date.map(|ld| {
+                        open_days[..pos]
+                            .iter()
+                            .rev()
+                            .take_while(|&&d| d >= ld)
+                            .count()
+                    }),
+                );
+        let prev_lim_th = approx_limit_threshold_on(&m.code, &m.name, d_prev);
+        if !prev_ipo_exempt
+            && let (Some(c1), Some(c0)) = (
+                bars.get(&d_prev).and_then(|b| b.adj_close()),
+                bars.get(&d_prev2).and_then(|b| b.adj_close()),
+            )
+            && ((c1 / c0) - 1.0) >= prev_lim_th
         {
             if let Some(r) = dret {
                 prev_lu_rets.push(r);
             }
+            let prev2_lim_th = approx_limit_threshold_on(&m.code, &m.name, d_prev2);
+            let prev2_ipo_exempt = pos >= 2
+                && is_unopened_approval_ipo(
+                    &m.code,
+                    &m.name,
+                    m.list_date,
+                    open_days,
+                    pos - 2,
+                    bars,
+                );
             let prev2_lu = pos >= 3
+                && !prev2_ipo_exempt
                 && bars
                     .get(&open_days[pos - 3])
                     .and_then(|b| b.adj_close())
-                    .is_some_and(|c_old| ((c0 / c_old) - 1.0) >= lim_th);
+                    .is_some_and(|c_old| ((c0 / c_old) - 1.0) >= prev2_lim_th);
             if prev2_lu {
                 if let Some(r) = dret {
                     prev_cont_rets.push(r);

@@ -2,7 +2,7 @@
 use crate::{
     application::error::Result,
     domain::{
-        anomaly::approx_limit_threshold,
+        anomaly::approx_limit_threshold_on,
         market_catalog::{
             CompactDailyBar, IndexDailyBar, SecurityMeta, exchange_for_code,
             official_sw_industry_specs,
@@ -220,7 +220,7 @@ pub(super) async fn load_day_microstructures(
         ) else {
             continue;
         };
-        let lim_th = approx_limit_threshold(&m.code, &m.name);
+        let lim_th = approx_limit_threshold_on(&m.code, &m.name, market_session_date);
         let is_st = m.name.contains("ST");
         let dret = (ac_now / prev_ac) - 1.0;
         let is_lu = dret.is_finite() && dret >= lim_th;
