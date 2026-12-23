@@ -30,6 +30,12 @@ const state = {
   xraySymbol: "",
   xrayData: null,
   xrayNewsFilter: "direct", // direct | all
+  xrayViewStart: 0,
+  xrayViewEnd: 0,
+  xrayViewKey: "",
+
+  // Custom synthetic columns for Tab 1 stock table (RFC-0012 §4, persisted in non-sensitive dx.ui.v1)
+  customColumns: [],
 
   // Tab 5: Rolling Signal Post-Hoc Scorecard (P1-5)
   scorecardLoaded: false,
@@ -329,7 +335,77 @@ function formatSyntheticColumn(row, template, allowedKeys) {
 // ==================== Wave 3 Track D: URL Hash Sync & Non-Sensitive LocalStorage (RFC-0012 §5) ====================
 const UI_PREFS_STORAGE_KEY = "dx.ui.v1";
 const VALID_TABS = new Set(["daily", "sentiment", "rotation", "xray", "scorecard", "audit"]);
+const CUSTOM_COL_NUMERIC_FIELDS = Object.freeze([
+  "daily_ret",
+  "excess_ret",
+  "ret_3d",
+  "ret_5d",
+  "amount_billion_cny",
+  "amount_ratio_20d",
+  "amount_vs_prev",
+  "turnover_pct",
+  "float_cap_yi",
+  "streak_days",
+  "open_board_count",
+  "news_relevance_score",
+]);
+const CUSTOM_COL_TEMPLATE_KEYS = Object.freeze([
+  "security_id",
+  "security_name",
+  "role_tag",
+  "streak_days",
+  "first_seal_time",
+  "last_seal_time",
+  "open_board_count",
+  "turnover_health",
+  "primary_theme",
+  "anomaly_status",
+  "seal_quality",
+]);
+const MAX_CUSTOM_COLUMNS = 4;
 let _suppressHashSync = false;
+
+function sanitizeCustomColumns(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const validFields = new Set(CUSTOM_COL_NUMERIC_FIELDS);
+  for (const item of raw) {
+    if (out.length >= MAX_CUSTOM_COLUMNS) break;
+    if (!item || typeof item !== "object") continue;
+    const title = String(item.title || "").trim().slice(0, 12);
+    const mode = item.mode === "template" ? "template" : "expr";
+    if (!title) continue;
+    if (mode === "expr") {
+      const field = validFields.has(item.field) ? item.field : "daily_ret";
+      const expr = String(item.expr || "").trim().slice(0, DISPLAY_EXPR_MAX_LEN);
+      if (!expr || evalDisplayExpr(expr, 1) === null) continue;
+      const template = String(item.template || "{n}").trim().slice(0, 48) || "{n}";
+      const colorMode = ["sign", "invert", "neutral"].includes(item.colorMode) ? item.colorMode : "neutral";
+      out.push({
+        id: String(item.id || `cc_${out.length + 1}`).slice(0, 32),
+        title,
+        mode,
+        field,
+        expr,
+        template,
+        colorMode,
+      });
+    } else {
+      const template = String(item.template || "").trim().slice(0, 48);
+      if (!template) continue;
+      out.push({
+        id: String(item.id || `cc_${out.length + 1}`).slice(0, 32),
+        title,
+        mode,
+        field: "",
+        expr: "",
+        template,
+        colorMode: "neutral",
+      });
+    }
+  }
+  return out;
+}
 
 function loadUiPrefs() {
   try {
@@ -346,6 +422,7 @@ function loadUiPrefs() {
     if (typeof prefs.scorecardDays === "number" && Number.isFinite(prefs.scorecardDays)) state.scorecardDays = prefs.scorecardDays;
     if (typeof prefs.scorecardGroup === "string") state.scorecardGroup = prefs.scorecardGroup;
     if (typeof prefs.scorecardRegime === "string") state.scorecardRegime = prefs.scorecardRegime;
+    if (Array.isArray(prefs.customColumns)) state.customColumns = sanitizeCustomColumns(prefs.customColumns);
   } catch (_) {
     // Graceful fallback when localStorage is unavailable or corrupted.
   }
@@ -366,6 +443,7 @@ function saveUiPrefs() {
       scorecardDays: state.scorecardDays,
       scorecardGroup: state.scorecardGroup,
       scorecardRegime: state.scorecardRegime,
+      customColumns: sanitizeCustomColumns(state.customColumns),
     };
     localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(payload));
   } catch (_) {
@@ -415,6 +493,7 @@ function applyUiPrefsToControls() {
   $$("#scorecard-days-tabs .seg").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === state.scorecardDays));
   $$("#sc-group-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.scgroup === state.scorecardGroup));
   $$("#sc-regime-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.regime === state.scorecardRegime));
+  if (typeof updateCustomColsButtonLabel === "function") updateCustomColsButtonLabel();
 }
 
 if (typeof window !== "undefined") {
@@ -925,6 +1004,7 @@ document.addEventListener("keydown", (e) => {
     closeWatchlistModal();
     closeAiStreamModal();
     if (typeof closeHitlModal === "function") closeHitlModal();
+    if (typeof closeCustomColsModal === "function") closeCustomColsModal();
   }
 });
 $("#btn-modal-copy").addEventListener("click", async () => {

@@ -122,13 +122,16 @@
               <span class="pane-title">概念内个股强度</span>
               <span class="pane-meta num" id="drill-stocks-meta"></span>
             </div>
-            <div class="seg-track seg-compact" id="stock-sort-tabs">
-              <button class="seg active" data-sort="echelon" title="游资梯队排序：连板高度→20/30cm涨停→10cm早封→成交额">梯队</button>
-              <button class="seg" data-sort="ret">涨幅</button>
-              <button class="seg" data-sort="ret5d" title="按近5日累计涨幅排序，直达板块趋势主升真龙">5日</button>
-              <button class="seg" data-sort="amt" title="按当日成交额排序，直达百亿容量中军">成交</button>
-              <button class="seg" data-sort="rel" title="优先展示与今日催化消息业务逻辑最契合的核心标的">契合</button>
-              <button class="seg" data-sort="low" title="按近3日涨幅从低到高，筛选低位未抢跑标的">低位</button>
+            <div class="ctrl-group">
+              <div class="seg-track seg-compact" id="stock-sort-tabs">
+                <button class="seg active" data-sort="echelon" title="游资梯队排序：连板高度→20/30cm涨停→10cm早封→成交额">梯队</button>
+                <button class="seg" data-sort="ret">涨幅</button>
+                <button class="seg" data-sort="ret5d" title="按近5日累计涨幅排序，直达板块趋势主升真龙">5日</button>
+                <button class="seg" data-sort="amt" title="按当日成交额排序，直达百亿容量中军">成交</button>
+                <button class="seg" data-sort="rel" title="优先展示与今日催化消息业务逻辑最契合的核心标的">契合</button>
+                <button class="seg" data-sort="low" title="按近3日涨幅从低到高，筛选低位未抢跑标的">低位</button>
+              </div>
+              <button id="btn-custom-cols" class="ctrl-btn ctrl-xs" title="基于无 eval 声明式表达式/合成模板为个股表追加自定义列（最多4列，本地偏好持久化）">自定义列</button>
             </div>
           </div>
 
@@ -592,6 +595,91 @@
           <span class="pane-meta num" id="hitl-fp-meta"></span>
         </div>
         <pre id="hitl-preview-body" class="modal-pre hitl-preview-pre"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal for Custom Synthetic Column Editor (RFC-0012 §4 Zero-Eval Engine) -->
+  <div id="custom-cols-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-sheet-cc">
+      <div class="modal-head">
+        <div class="head-title-wrap">
+          <span class="pane-title">自定义合成列编辑器</span>
+          <span class="tag tag-cyan">无 eval 安全引擎 · 最多 4 列</span>
+        </div>
+        <div class="head-actions">
+          <button id="btn-cc-clear" class="ctrl-btn">清空全部</button>
+          <button id="btn-cc-close" class="ctrl-btn">完成</button>
+        </div>
+      </div>
+      <div class="cc-body">
+        <div class="cc-section">
+          <div class="cc-label">一键安全预设</div>
+          <div class="cc-presets" id="cc-presets">
+            <button class="family-chip" data-cc-preset="ret3d_pct">3日涨跌(%)</button>
+            <button class="family-chip" data-cc-preset="vol_ratio">20日量比</button>
+            <button class="family-chip" data-cc-preset="float_cap">流通市值(亿)</button>
+            <button class="family-chip" data-cc-preset="seal_role">首封·角色(合成)</button>
+          </div>
+        </div>
+        <div class="cc-section">
+          <div class="cc-label">新增自定义列</div>
+          <div class="cc-form-grid">
+            <label class="cc-field">
+              <span>列标题</span>
+              <input id="cc-title" class="ctrl-input" type="text" maxlength="12" placeholder="如 3日偏离" />
+            </label>
+            <label class="cc-field">
+              <span>计算模式</span>
+              <select id="cc-mode" class="ctrl-select">
+                <option value="expr">数值表达式 (evalDisplayExpr)</option>
+                <option value="template">多字段合成模板 (formatSyntheticColumn)</option>
+              </select>
+            </label>
+            <label class="cc-field" id="cc-field-wrap">
+              <span>源数值字段 (x)</span>
+              <select id="cc-field" class="ctrl-select">
+                <option value="daily_ret">daily_ret · 今日涨跌</option>
+                <option value="excess_ret">excess_ret · 超额收益</option>
+                <option value="ret_3d">ret_3d · 近3日涨幅</option>
+                <option value="ret_5d">ret_5d · 近5日涨幅</option>
+                <option value="amount_billion_cny">amount_billion_cny · 成交额(亿)</option>
+                <option value="amount_ratio_20d">amount_ratio_20d · 20日量比</option>
+                <option value="amount_vs_prev">amount_vs_prev · 较昨日量比</option>
+                <option value="turnover_pct">turnover_pct · 换手率(%)</option>
+                <option value="float_cap_yi">float_cap_yi · 流通市值(亿)</option>
+                <option value="streak_days">streak_days · 连板天数</option>
+                <option value="open_board_count">open_board_count · 开板次数</option>
+                <option value="news_relevance_score">news_relevance_score · 消息契合度</option>
+              </select>
+            </label>
+            <label class="cc-field" id="cc-expr-wrap">
+              <span>安全数学表达式（仅支持 x / +-*/% / abs,round,floor,ceil,min,max,clamp,sqrt,log10）</span>
+              <input id="cc-expr" class="ctrl-input num" type="text" maxlength="120" value="round(x * 100, 1)" />
+            </label>
+            <label class="cc-field">
+              <span id="cc-template-label">显示模板（{n} 表示结果数值）</span>
+              <input id="cc-template" class="ctrl-input num" type="text" maxlength="48" value="{n}%" />
+            </label>
+            <label class="cc-field" id="cc-color-wrap">
+              <span>着色策略</span>
+              <select id="cc-color" class="ctrl-select">
+                <option value="neutral">中性灰白</option>
+                <option value="sign">A股极性（正红负绿）</option>
+                <option value="invert">反向极性（正绿负红）</option>
+              </select>
+            </label>
+          </div>
+          <div class="cc-preview-row">
+            <span class="c-muted">实时安全试算：</span>
+            <span id="cc-live-preview" class="num">—</span>
+            <button id="btn-cc-add" class="ctrl-btn ctrl-btn-accent" style="margin-left:auto;">添加此列</button>
+          </div>
+        </div>
+        <div class="cc-section">
+          <div class="cc-label">已启用列（持久化到浏览器本地偏好 dx.ui.v1）</div>
+          <div id="cc-active-list" class="cc-active-list"></div>
+        </div>
       </div>
     </div>
   </div>

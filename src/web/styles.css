@@ -3020,3 +3020,144 @@ html, body {
   line-height: 1.48;
   max-height: 48vh;
 }
+
+/* ================= Custom Synthetic Column Editor Modal (RFC-0012 §4) ================= */
+.modal-sheet-cc {
+  width: min(680px, 94vw);
+  max-height: 86vh;
+}
+
+.cc-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cc-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.cc-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.cc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.cc-field.hidden {
+  display: none;
+}
+
+.cc-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.cc-active-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cc-active-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+}
+
+.cc-active-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ================= Interactive X-Ray K-Line HUD & Controls ================= */
+.xray-kline-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.xray-kline-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 4px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+  font-size: 10.5px;
+  min-height: 24px;
+}
+
+.xray-kline-hud {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.xray-kline-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.xray-kline-svg-box {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  user-select: none;
+}
+
+.xray-kline-svg-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.xray-kline-svg-box.dragging svg {
+  cursor: grabbing;
+}
