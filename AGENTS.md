@@ -16,7 +16,7 @@
    - 严禁破坏运行中的旧生产实例（`dx-postgres-1` / schema 22）及 `.local/backups/` 历史备份；v2 使用独立数据库 `dx_v2` 与 `schema_identity (schema_family = 'dx-v2', schema_version = '3.0.0')`。
    - 交割单体检接口（`POST /api/v2/charter/audit-ledger`）必须保持纯内存无状态计算，严禁将个人交割单流水落盘、写入 PostgreSQL 或通过 MCP 自动暴露；AI 交割单教练必须走非对称二次确认令牌（HITL）显式授权。
 4. **数值类型分层**：
-   - 交割单资金、价格、股数、佣金、印花税等账务字段严格使用 `rust_decimal::Decimal`（`src/domain/ledger_audit.rs`）。
+   - 交割单资金、价格、股数、佣金、印花税等账务字段严格使用 `rust_decimal::Decimal`（`src/domain/ledger_audit/`）。
    - 截面热度分位、情绪统计、轮动与信号后验指标使用确定性有限 `f64`（禁止 `NaN`/`Inf`）。
 5. **信任边界与 4 表精简存储**：
    - 写时校验并封存 `content_hash`，读时直接反序列化已封存产物（兼容原始与归一化 `boards_by_code` 封存格式）并核对哈希，**禁止读路径重算全量模型**；跨日轮动与多日后验优先读取行内 `rotation_summary` / `sentiment_summary`，配合不可变旧行派生缓存避免 TOAST 解压放大。
@@ -24,8 +24,8 @@
    - 坚持 **4 表精简模型**（`migrations/0001_lean_schema.sql` + `0002_sentiment_summary.sql` + `0003_perf_indexes.sql`：`schema_identity`、`cls_concept_board`、`news_enrichment`、`daily_brief`）；`daily_brief` 只追加不变性由单一 `daily_brief_append_only` 触发器保证。
 6. **配置、行情与出站调用收敛（静态单测锁定）**：
    - 双层配置模板见 [config/dx-deploy.example.toml](config/dx-deploy.example.toml) 与 [config/dx-policy.example.toml](config/dx-policy.example.toml)；全部可枚举配置值集中声明并可通过 `dx policy-check --describe` 或 `GET /api/v2/system/config-schema` 查询。
-   - 严禁在 `src/infrastructure/deploy_config.rs` 与 `src/infrastructure/source_database.rs` 之外散落 `std::env::var` 读取（由回归单测强制约束）。
-   - 严禁在 `src/infrastructure/market_provider.rs` 之外硬编码 `public.stock_*` / `tradingdays` / `index_daily` 表名（由回归单测强制约束）；所有上游行情查询统一经 `MarketSqlProfile`（`legacy_ifind` / `dx_contract_v1`）或 `MarketRead v1` HTTP 协议执行。
+   - 严禁在 `src/infrastructure/deploy_config/`、`src/domain/policy_config.rs` 与 `src/infrastructure/source_database.rs` 之外散落 `std::env::var` 读取（由回归单测强制约束）。
+   - 严禁在 `src/infrastructure/market_provider/` 之外硬编码 `public.stock_*` / `tradingdays` / `index_daily` 表名（由回归单测强制约束）；所有上游行情查询统一经 `MarketSqlProfile`（`legacy_ifind` / `dx_contract_v1`）或 `MarketRead v1` HTTP 协议执行。
    - 所有出站 HTTP 调用统一复用共享 `OutboundHttpClient`（TLS / Auth / Keep-Alive / 熔断重试 / 凭据脱敏）。
 
 ## 2. 质量与部署门禁

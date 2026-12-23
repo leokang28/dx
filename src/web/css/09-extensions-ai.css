@@ -1,0 +1,354 @@
+/* ================= Wave 0: Dark-Line Clues & Disclosures ================= */
+.darkline-strip,
+.disclosure-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.darkline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 169, 60, 0.28);
+  background: rgba(229, 169, 60, 0.08);
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.darkline-chip.actionable {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.darkline-chip:hover {
+  border-color: var(--amber);
+  background: rgba(229, 169, 60, 0.18);
+}
+
+.darkline-chip .dl-tag {
+  font-size: 9.5px;
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.disclosure-pill {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  padding: 1px 7px;
+  cursor: help;
+}
+
+/* ================= Wave 1: Topbar Capability Matrix Pill ================= */
+.cap-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  border: 1px solid var(--line-strong);
+  cursor: help;
+}
+
+.cap-pill.cap-ok {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.cap-pill.cap-fb {
+  color: var(--amber);
+  border-color: rgba(229, 169, 60, 0.35);
+  background: rgba(229, 169, 60, 0.08);
+}
+
+.cap-pill.cap-warn {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* ================= Wave 3: Tab 5 OOS Style Guardian Badges ================= */
+.guard-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  cursor: help;
+}
+
+.guard-pill.g-healthy {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.guard-pill.g-watch {
+  color: var(--amber);
+  border-color: rgba(229, 169, 60, 0.45);
+  background: rgba(229, 169, 60, 0.12);
+}
+
+.guard-pill.g-retired {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.guard-pill.g-insuff {
+  color: var(--ink-3);
+  border-color: var(--line);
+  background: transparent;
+}
+
+/* ================= Wave 3 Track D: Controlled UI Slots & Error Boundary ================= */
+.slot-host {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 10px;
+}
+
+.slot-host.slot-inline {
+  flex-direction: row;
+  align-items: center;
+  padding: 0;
+}
+
+.slot-err-card {
+  font-size: 11px;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px dashed rgba(239, 68, 68, 0.45);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+/* ================= AI NDJSON Streaming & Asymmetric HITL Modals ================= */
+.modal-sheet-ai {
+  width: min(820px, 94vw);
+  max-height: 86vh;
+}
+
+.modal-sheet-hitl {
+  width: min(720px, 94vw);
+  max-height: 84vh;
+}
+
+.ai-guardrail-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  background: rgba(229, 169, 60, 0.08);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.ai-prompt-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.ai-prompt-bar.hidden {
+  display: none;
+}
+
+.ai-prompt-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-stream-pre {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+}
+
+.hitl-notice-bar {
+  padding: 9px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--amber-text);
+  background: rgba(229, 169, 60, 0.1);
+  border-bottom: 1px solid var(--amber-line);
+  flex-shrink: 0;
+}
+
+.hitl-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.hitl-preview-pre {
+  font-size: 11.5px;
+  line-height: 1.48;
+  max-height: 48vh;
+}
+
+/* ================= Custom Synthetic Column Editor Modal (RFC-0012 §4) ================= */
+.modal-sheet-cc {
+  width: min(680px, 94vw);
+  max-height: 86vh;
+}
+
+.cc-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cc-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.cc-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.cc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.cc-field.hidden {
+  display: none;
+}
+
+.cc-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.cc-active-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cc-active-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+}
+
+.cc-active-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ================= Interactive X-Ray K-Line HUD & Controls ================= */
+.xray-kline-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.xray-kline-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 4px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+  font-size: 10.5px;
+  min-height: 24px;
+}
+
+.xray-kline-hud {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.xray-kline-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.xray-kline-svg-box {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  user-select: none;
+}
+
+.xray-kline-svg-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.xray-kline-svg-box.dragging svg {
+  cursor: grabbing;
+}

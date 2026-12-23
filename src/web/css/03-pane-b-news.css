@@ -1,0 +1,239 @@
+/* ================= Pane B: Selected Concept KPI Bar & News Stream ================= */
+.concept-kpi-bar {
+  height: 46px;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.ckpi {
+  background: var(--bg-void);
+  padding: 5px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ckpi span {
+  font-size: 10px;
+  color: var(--ink-3);
+  line-height: 1.2;
+}
+
+.ckpi strong {
+  margin-top: 1px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ckpi-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  margin-left: 3px;
+}
+
+/* White-box 5-dimension short-term heat breakdown strip (26px) */
+.heat-strip {
+  height: 26px;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.heat-strip.hidden {
+  display: none;
+}
+
+.heat-dim {
+  background: #0c0c10;
+  padding: 2px 7px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  cursor: help;
+}
+
+.heat-dim-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.heat-dim-lbl {
+  color: var(--ink-3);
+}
+
+.heat-dim-val {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.heat-dim-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.heat-dim-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(229, 169, 60, 0.55), rgba(239, 68, 68, 0.9));
+}
+
+.heat-dim-fill.mid {
+  background: rgba(229, 169, 60, 0.78);
+}
+
+.heat-dim-fill.low {
+  background: rgba(161, 161, 170, 0.45);
+}
+
+/* White-box Diagnostic / Risk Strip in Pane B (Unified A-Share Polarity: Red+=Pos, Amber!=Warn, Green-=Neg, Neutral=Fact) */
+.trap-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--line);
+  border-left: 2px solid transparent;
+  font-size: 11px;
+}
+
+.trap-strip.has-pos {
+  border-left-color: var(--up);
+}
+
+.trap-strip.has-warn {
+  border-left-color: var(--amber);
+}
+
+.trap-strip.has-neg {
+  border-left-color: var(--down);
+}
+
+.trap-strip.hidden {
+  display: none;
+}
+
+.trap-sep {
+  width: 1px;
+  height: 11px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.trap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.trap-sym {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.9;
+}
+
+.trap-pill.pos {
+  background: var(--up-bg);
+  color: var(--up-text);
+  border: 1px solid var(--up-line);
+}
+
+.trap-pill.warn,
+.trap-pill.medium,
+.trap-pill.warning {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border: 1px solid var(--amber-line);
+}
+
+.trap-pill.neg,
+.trap-pill.high {
+  background: var(--down-bg);
+  color: var(--down-text);
+  border: 1px solid var(--down-line);
+}
+
+.trap-pill.fact,
+.trap-pill.ignite {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+/* Compact 4-dot white-box aesthetic indicator (details on hover, zero clutter) */
+.aes-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.aes-circle {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+  cursor: help;
+}
+.aes-circle.pass {
+  background: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.aes-circle.warn {
+  background: #ef4444;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.42);
+}
+.aes-circle.unknown {
+  background: transparent;
+  border: 1.5px solid #52525b;
+}
+
+/* Horizontal 09:30 -> 15:00 intraday ignition timeline */
+.ignite-timeline {
+  padding: 4px 10px 6px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+.ignite-timeline.hidden {
+  display: none;
+}
+.ignite-tl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+.ignite-timeline svg {
+  width: 100%;
+  height: 36px;
+  display: block;
+}

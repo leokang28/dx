@@ -1,0 +1,297 @@
+/* ================= Next-Day Focused Watchlist Strip (Pane C) & Modal ================= */
+.watchlist-strip {
+  flex-shrink: 0;
+  padding: 7px 10px;
+  background: #0b0c10;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wl-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wl-strip-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wl-copy-mini {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.16s var(--ease-smooth);
+}
+
+.wl-copy-mini:hover {
+  color: var(--ink);
+  border-color: var(--cyan-line);
+  background: var(--cyan-bg);
+}
+
+.wl-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.wl-card {
+  position: relative;
+  padding: 6px 8px 6px 10px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, transform 0.16s var(--ease-spring);
+  min-width: 0;
+}
+
+.wl-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--ink-3);
+}
+
+.wl-card.kind-primary::before { background: var(--up); }
+.wl-card.kind-anchor::before { background: var(--amber); }
+.wl-card.kind-elastic::before,
+.wl-card.kind-core_cap::before { background: var(--cyan); }
+.wl-card.kind-trend::before { background: var(--ivory); }
+
+.wl-card:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-hover);
+  transform: translateY(-1px);
+}
+
+.wl-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.wl-card-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wl-card-meta {
+  font-size: 10.5px;
+  color: var(--ink-2);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wl-card-note {
+  font-size: 10px;
+  color: var(--ink-3);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wl-row-focus td:first-child {
+  box-shadow: inset 2px 0 0 var(--up);
+}
+
+.wl-row-anchor td:first-child {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.modal-sheet-wl {
+  width: min(960px, 94vw);
+  max-width: 960px;
+}
+
+.wl-gate-bar {
+  padding: 7px 14px;
+  background: #0b0c10;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wl-gate-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wl-recon-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.04);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.wl-recon-label {
+  font-size: 11px;
+  color: var(--cyan-text);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wl-recon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wl-recon-pill:hover {
+  border-color: var(--line-focus);
+}
+
+.wl-gate-bar.warn {
+  background: rgba(229, 169, 60, 0.08);
+  border-bottom-color: var(--amber-line);
+}
+
+.wl-gate-bar.danger {
+  background: rgba(239, 68, 68, 0.09);
+  border-bottom-color: var(--up-line);
+}
+
+.wl-modal-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wl-board-block {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.wl-board-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.wl-board-hdr-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.wl-board-hdr-left:hover {
+  color: var(--cyan-text);
+}
+
+.wl-modal-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  table-layout: fixed;
+}
+
+.wl-modal-table th,
+.wl-modal-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.wl-modal-table tr:last-child td {
+  border-bottom: none;
+}
+
+.wl-modal-table th {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  font-weight: 600;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
+.wl-modal-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+
+.wl-cell-stock {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wl-cell-sub {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.wl-cell-note {
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

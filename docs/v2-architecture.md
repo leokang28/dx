@@ -34,10 +34,10 @@ DX 采用六角防腐架构，将全部外部依赖收敛至 **11 项原子能�
 ```
 
 ### 1.1 双层配置与集中枚举目录
-* **部署拓扑配置**（`src/infrastructure/deploy_config.rs`，模板 [../config/dx-deploy.example.toml](../config/dx-deploy.example.toml)）：集中解析 `DX_DEPLOY_CONFIG` 与环境变量覆盖，声明部署档位（`DeployProfile`）、11 项能力模式（`CapabilityMode`）与合法 Provider（`CapabilityProvider`，受 `CapabilityId::allowed_providers()` 白名单校验）、行情视图协议（`MarketSqlProfile`: `legacy_ifind` / `dx_contract_v1`，视图脚本见 [../deploy/sql/ifind_to_dx_views.sql](../deploy/sql/ifind_to_dx_views.sql)）、出站鉴权/超时/熔断、推送渠道（`NotificationChannelKind`）、Open API 令牌、LLM 与归一化封存开关。
+* **部署拓扑配置**（`src/infrastructure/deploy_config/`，模板 [../config/dx-deploy.example.toml](../config/dx-deploy.example.toml)）：集中解析 `DX_DEPLOY_CONFIG` 与环境变量覆盖，声明部署档位（`DeployProfile`）、11 项能力模式（`CapabilityMode`）与合法 Provider（`CapabilityProvider`，受 `CapabilityId::allowed_providers()` 白名单校验）、行情视图协议（`MarketSqlProfile`: `legacy_ifind` / `dx_contract_v1`，视图脚本见 [../deploy/sql/ifind_to_dx_views.sql](../deploy/sql/ifind_to_dx_views.sql)）、出站鉴权/超时/熔断、推送渠道（`NotificationChannelKind`）、Open API 令牌、LLM 与归一化封存开关。
 * **业务策略配置**（`src/domain/policy_config.rs`，模板 [../config/dx-policy.example.toml](../config/dx-policy.example.toml)）：集中管理 5 维热度权重、3 灯相对体制阈值、盯盘过滤时间/换手与宪章风控阈值，支持零 I/O 静态冒烟校验（`dx policy-check`）并计算 `policy_version` + `policy_sha256` 写入响应与前端动态消费。
 * **枚举与配置自省**：`dx policy-check --describe` 与 `GET /api/v2/system/config-schema` 统一输出所有可枚举配置值与说明。
-* **收敛护栏**：单元测试永久锁定 `src/infrastructure/market_provider.rs` 之外禁止硬编码 `public.*` 行情表名、`deploy_config.rs` / `source_database.rs` 之外禁止散落 `std::env::var` 读取。
+* **收敛护栏**：单元测试永久锁定 `src/infrastructure/market_provider/` 之外禁止硬编码 `public.*` 行情表名、`src/infrastructure/deploy_config/` / `policy_config.rs` / `source_database.rs` 之外禁止散落 `std::env::var` 读取。
 
 ---
 
@@ -102,28 +102,29 @@ DX 采用六角防腐架构，将全部外部依赖收敛至 **11 项原子能�
 
 ---
 
-## 4. 源码模块映射
+## 4. 源码模块映射（模块化目录结构，所有 `.rs` / `.js` / `.css` 文件均 `<= 500` 行）
 
 | 路径 | 职责 |
 |---|---|
-| `src/domain/daily_brief/` | `types.rs` / `builder.rs` / `heat_and_sentiment.rs` / `macro_lights.rs` / `watchlist.rs` / `compact.rs` / `markdown.rs` |
+| `src/domain/daily_brief/` | `types/`、`builder/`（14 阶段流水线）、`heat_and_sentiment/`、`macro_lights/`、`watchlist/`、`compact/`、`markdown.rs`、`tests/` |
 | `src/domain/policy.rs` & `policy_config.rs` | 业务策略参数模型、静态冒烟校验、指纹生成与前端动态策略载荷 |
-| `src/domain/microstructure.rs` | 收盘后分钟线微结构提取（封板质量、炸板次数、尾盘偷袭、换手健康与角色标签） |
-| `src/domain/anomaly.rs` & `darkline.rs` | 10 日 / 30 日严重异动安全空间与探索性暗线萌芽发现 |
-| `src/domain/market_catalog.rs` | 证券主数据、概念词典、别名边界匹配与申万行业映射 |
-| `src/domain/news_enrichment.rs` & `news_scoring.rs` | 异步新闻富化、L1 五级权威度评分、跨日政策衰减与 L2 合并护栏 |
-| `src/domain/scorecard.rs` & `pit_audit.rs` | 滚动严格 PIT 记分卡、风格退化守卫与运行时 PIT 因果自审计 |
-| `src/domain/ledger_audit.rs` | 纯 Rust `Decimal` 交割单闭环还原、行为纪律审计与三级扩仓闸门 |
-| `src/domain/notify.rs` | 多渠道推送事件模型、冷却与边沿复位防骚扰状态机 |
-| `src/infrastructure/deploy_config.rs` | 唯一部署配置与环境变量解析层、集中枚举与配置 Schema 目录 |
-| `src/infrastructure/capability_matrix.rs` | 11 项全链路能力状态聚合与健康探测 |
-| `src/infrastructure/http_client.rs` & `ports.rs` | 统一出站安全 HTTP 客户端（rustls/Auth/Keep-Alive/熔断重试）与六角端口 Trait |
-| `src/infrastructure/market_provider.rs` & `source_database.rs` | 唯一行情表名映射（`MarketSqlProfile`）、`MarketRead v1` 客户端与只读上游连接池 |
+| `src/domain/microstructure/` | 收盘后分钟线微结构提取（封板质量、炸板次数、尾盘偷袭、换手健康与角色标签） |
+| `src/domain/anomaly/` & `darkline/` | 10 日 / 30 日严重异动安全空间与探索性暗线萌芽发现 |
+| `src/domain/market_catalog/` | 证券主数据、概念词典、别名边界匹配与申万行业映射 |
+| `src/domain/news_enrichment.rs` & `news_scoring/` | 异步新闻富化、L1 五级权威度评分、跨日政策衰减与 L2 合并护栏 |
+| `src/domain/scorecard/` & `pit_audit/` | 滚动严格 PIT 记分卡、风格退化守卫与运行时 PIT 因果自审计 |
+| `src/domain/ledger_audit/` | 纯 Rust `Decimal` 交割单闭环还原、行为纪律审计与三级扩仓闸门 |
+| `src/domain/notify/` | 多渠道推送事件模型、冷却与边沿复位防骚扰状态机 |
+| `src/infrastructure/deploy_config/` | 唯一部署配置与环境变量解析层（`types` / `loader` / `schema` / `tests`） |
+| `src/infrastructure/capability_matrix/` | 11 项全链路能力状态聚合与健康探测 |
+| `src/infrastructure/http_client/` & `ports.rs` | 统一出站安全 HTTP 客户端（`url_auth` / `transport`）与六角端口 Trait |
+| `src/infrastructure/market_provider/` & `source_database.rs` | 唯一行情表名映射（`sql_profile`）、`MarketRead v1` 客户端（`http_client`）与只读上游连接池 |
 | `src/infrastructure/cache.rs` & `store.rs` | 有界真 LRU / SingleFlight / 预压缩字节缓存、不可变旧行缓存与 3 阶段启动预热 |
-| `src/infrastructure/daily_brief/` | `loaders.rs` / `queries.rs` / `runner.rs`（持久化、交易日门禁、回填、归一化读写与记分卡加载） |
-| `src/infrastructure/news_enrichment.rs` & `knowledge_gateway.rs` | CDC 增量富化消费者与 `NewsFeed` / `SemanticSearch` / `EventExtract` 适配器 |
-| `src/infrastructure/stock_xray.rs` & `ledger_audit.rs` | 个股搜索/透视与交割单只读行情对齐服务（双支持 SQL & `MarketRead v1`） |
-| `src/infrastructure/concepts_import.rs` & `verify_deps.rs` | 标准概念谱系导入器与 `dx verify-deps` 契约/PIT 验收器 |
-| `src/infrastructure/notify.rs` & `ai_assistant.rs` & `mcp_server.rs` | 多渠道推送投递、NDJSON AI 简评/HITL 教练与 stdio MCP 协议服务 |
-| `src/api/v2.rs` & `open_gateway.rs` & `openapi.rs` | `/api/v2/*` 路由、Scoped Open API 鉴权网关与 OpenAPI 3.1 生成 |
-| `src/web/` | 嵌入式零 Node 6-Tab Web 终端（`index.html`、`styles.css`、`js/*.js`） |
+| `src/infrastructure/daily_brief/` | `loaders.rs`、`queries/`（轮动/记分卡/详情/旧行兼容）、`runner/`（持久化/交易日门禁/回填/守护） |
+| `src/infrastructure/news_enrichment/` & `knowledge_gateway/` | CDC 增量富化消费者（`daemon` / `enricher`）与 `NewsFeed` / `SemanticSearch` / `EventExtract` 适配器 |
+| `src/infrastructure/stock_xray/` & `ledger_audit.rs` | 个股搜索/目录缓存/K 线透视（`catalog` / `kline` / `types`）与交割单只读行情对齐服务 |
+| `src/infrastructure/concepts_import.rs` & `verify_deps/` | 标准概念谱系导入器与 `dx verify-deps` 契约/PIT 验收器（`db_checks` / `service_checks` / `runner`） |
+| `src/infrastructure/notify.rs` & `ai_assistant/` & `mcp_server/` | 多渠道推送投递、NDJSON AI 简评/HITL 教练（`hitl` / `deterministic` / `streaming`）与 stdio MCP 协议服务（`bridge`） |
+| `src/api/v2/` & `open_gateway/` & `openapi.rs` | `/api/v2/*` 路由（`assets` / `brief_handlers` / `ai_handlers`）、Scoped Open API 网关（`rules` / `tokens` / `middleware`）与 OpenAPI 3.1 生成 |
+| `src/web/` | 嵌入式零 Node 6-Tab Web 终端（`index.html`、`css/01..09-*.css`、21 个有序模块化 `js/*.js`） |
+| `tests/workbench/` | 独立 PG 17 端到端集成测试（`main` / `seed` / `verify_core` / `verify_gateway_ai`） |
