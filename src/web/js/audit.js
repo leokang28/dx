@@ -514,7 +514,7 @@ $$("#audit-range-presets .seg").forEach((btn) => {
       const day = String(d.getDate()).padStart(2, "0");
       sinceVal = `${y}-${m}-${day}`;
     } else if (p === "charter") {
-      sinceVal = (state.systemPolicy && state.systemPolicy.policy && state.systemPolicy.policy.charter_start_date) || "2026-12-22";
+      sinceVal = getActivePolicy().charterStartDate;
     }
     state.auditSince = sinceVal;
     const inp = $("#audit-since-input");

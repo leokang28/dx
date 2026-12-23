@@ -387,10 +387,11 @@ function renderPulseRibbon(p, s) {
   const mainDetail = ml && ml.mainline
     ? `<br/>主线灯：<b>${esc(ml.mainline.label)}</b> — ${esc(ml.mainline.detail)}`
     : "";
+  const pol = getActivePolicy();
   const charterTip = esc(
     `<b>3灯相对体制 · 仓位建议：${charter.label}</b><br/>` +
       `判定依据：${charter.reason}${volDetail}${emoDetail}${mainDetail}<br/>` +
-      `买入窗口：<b>仅 09:30–10:00</b>（黄金 09:30–09:45）· <b>10:30–14:30 只卖不买</b><br/>` +
+      `买入窗口：<b>仅 ${pol.charterAudit.buyWindowStart}–${pol.charterAudit.buyWindowEnd}</b> · <b>${pol.charterAudit.forbidWindowStart}–${pol.charterAudit.forbidWindowEnd} 只卖不买</b><br/>` +
       `退出纪律：${charter.exitRule}<br/>` +
       `<span style="color:#7dd3fc;">点击打开「明日重点盯盘」查看早盘核心与 10cm 首板备选池</span>`
   );
@@ -1472,11 +1473,12 @@ function renderBoardStockTable(board) {
     ...rawTops.filter((s) => s.is_one_word).map((s) => s.streak_days || 1)
   );
   const totalMktAmt = (state.brief && state.brief.market_pulse && state.brief.market_pulse.total_amount_billion_cny) || 0;
+  const wlPol = getActivePolicy().watchlist;
   const isCleanCoreBoard =
     state.rankMode === "hot" &&
     (!board.trap || board.trap.verdict === "clean") &&
     (board.rank || 99) <= 5 &&
-    (totalMktAmt <= 0 || (board.board_amount_billion_cny || 0) / totalMktAmt >= 0.020);
+    (totalMktAmt <= 0 || (board.board_amount_billion_cny || 0) / totalMktAmt >= wlPol.minBoardMktShare);
   const customCols = sanitizeCustomColumns(state.customColumns);
   updateCustomColsButtonLabel();
 
@@ -1506,8 +1508,8 @@ function renderBoardStockTable(board) {
           : s.role_tag === "尾盘偷袭"
             ? `<span class="tag tag-down" data-tip="${esc(`尾盘偷袭拉板（14:30后成交占比 ${fmtPlainPct(s.late_session_amt_ratio, 0)}）`)}">尾盘</span>`
             : "";
-    const isLateSeal = s.seal_quality === "late_raid" || (s.first_seal_time && s.first_seal_time >= "14:15");
-    const isEarlySeal = !isLateSeal && s.first_seal_time && s.first_seal_time <= "10:00";
+    const isLateSeal = s.seal_quality === "late_raid" || (s.first_seal_time && s.first_seal_time >= wlPol.lateRaidCutoff);
+    const isEarlySeal = !isLateSeal && s.first_seal_time && s.first_seal_time <= wlPol.earlySealCutoff;
     const isSafeStreak = (s.streak_days || 0) >= 2 && s.anomaly_status !== "imminent" && s.anomaly_status !== "triggered";
     const carrierTag = s.is_one_word && (s.streak_days || 1) >= 3
       ? `<span class="tag tag-amber" data-tip="≥3板高位一字顶板（买不到且通道获利盘厚，谨防一致过热后分歧回撤）">高位一字</span>`
@@ -1519,9 +1521,9 @@ function renderBoardStockTable(board) {
               : isCleanCoreBoard && s.streak_days === 2 && isSafeStreak
                 ? `<span class="tag tag-up" data-tip="首选启动载体：排雷稳健主线内的异动安全2板换手（2年实证：T+1 +2.37% · 2进3晋级29% · 3日高+10%）">★2板核心</span>`
                 : isCleanCoreBoard && isEarlySeal && isSafeStreak
-                  ? `<span class="tag tag-cyan" data-tip="排雷稳健主线内的早盘(≤10:00)硬封异动安全连板核心">早盘核心</span>`
+                  ? `<span class="tag tag-cyan" data-tip="${esc(`排雷稳健主线内的早盘(≤${wlPol.earlySealCutoff})硬封异动安全连板核心`)}">早盘核心</span>`
                   : isCleanCoreBoard && isEarlySeal
-                    ? `<span class="tag tag-ivory" data-tip="排雷稳健主线内的早盘(≤10:00)硬封换手首板">早盘硬封</span>`
+                    ? `<span class="tag tag-ivory" data-tip="${esc(`排雷稳健主线内的早盘(≤${wlPol.earlySealCutoff})硬封换手首板`)}">早盘硬封</span>`
                     : "")
           : "";
     const sealTip = esc(

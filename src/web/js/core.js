@@ -62,13 +62,40 @@ const state = {
   systemPolicy: null,
 };
 
+function getActivePolicy() {
+  const p = (state.systemPolicy && state.systemPolicy.policy) || {};
+  const wl = p.watchlist || {};
+  const ca = p.charter_audit || {};
+  return {
+    charterStartDate: p.charter_start_date || "2026-12-22",
+    watchlist: {
+      maxFamilies: isNum(wl.max_families) ? wl.max_families : 2,
+      maxTotalStocks: isNum(wl.max_total_stocks) ? wl.max_total_stocks : 6,
+      minBoardMktShare: isNum(wl.min_board_mkt_share) ? wl.min_board_mkt_share : 0.020,
+      earlySealCutoff: typeof wl.early_seal_cutoff === "string" && wl.early_seal_cutoff ? wl.early_seal_cutoff : "10:00",
+      lateRaidCutoff: typeof wl.late_raid_cutoff === "string" && wl.late_raid_cutoff ? wl.late_raid_cutoff : "14:15",
+      maxOpenBoardCount: isNum(wl.max_open_board_count) ? wl.max_open_board_count : 2,
+      minPrimaryAmountYi: isNum(wl.min_primary_amount_yi) ? wl.min_primary_amount_yi : 2.0,
+    },
+    charterAudit: {
+      buyWindowStart: typeof ca.buy_window_start === "string" && ca.buy_window_start ? ca.buy_window_start : "09:30",
+      buyWindowEnd: typeof ca.buy_window_end === "string" && ca.buy_window_end ? ca.buy_window_end : "10:00",
+      forbidWindowStart: typeof ca.forbid_window_start === "string" && ca.forbid_window_start ? ca.forbid_window_start : "10:30",
+      forbidWindowEnd: typeof ca.forbid_window_end === "string" && ca.forbid_window_end ? ca.forbid_window_end : "14:30",
+    },
+  };
+}
+
 async function loadSystemStatusAndPolicy() {
   try {
     const [caps, pol] = await Promise.all([
       apiJson("/api/v2/system/capabilities").catch(() => null),
       apiJson("/api/v2/system/policy").catch(() => null),
     ]);
-    if (pol) state.systemPolicy = pol;
+    if (pol) {
+      state.systemPolicy = pol;
+      if (state.brief && typeof renderDailyBrief === "function") renderDailyBrief();
+    }
     if (caps) {
       state.systemCapabilities = caps;
       renderSystemCapabilitiesPill(caps);

@@ -32,18 +32,19 @@ function selectBoardWatchlist(board) {
   const out = [];
   const used = new Set();
 
+  const wlPol = getActivePolicy().watchlist;
   const nonSt = (s) => !String(s.security_name || "").includes("ST");
   const isLate = (s) =>
     s.seal_quality === "late_raid" ||
-    Boolean(s.first_seal_time && s.first_seal_time >= "14:15") ||
-    Boolean(s.last_seal_time && s.last_seal_time >= "14:15");
+    Boolean(s.first_seal_time && s.first_seal_time >= wlPol.lateRaidCutoff) ||
+    Boolean(s.last_seal_time && s.last_seal_time >= wlPol.lateRaidCutoff);
   const isMessy = (s) =>
-    (isNum(s.open_board_count) && s.open_board_count >= 3) ||
+    (isNum(s.open_board_count) && s.open_board_count > wlPol.maxOpenBoardCount) ||
     s.turnover_health === "爆量分歧" ||
     s.turnover_health === "突发爆量" ||
     s.turnover_health === "高位强换手";
   const isEarly = (s) =>
-    !isLate(s) && !isMessy(s) && Boolean(s.first_seal_time && s.first_seal_time <= "10:00");
+    !isLate(s) && !isMessy(s) && Boolean(s.first_seal_time && s.first_seal_time <= wlPol.earlySealCutoff);
   const isAnomRisk = (s) => s.anomaly_status === "imminent" || s.anomaly_status === "triggered";
   const is20cm = (s) =>
     String(s.security_id || "").startsWith("30") ||
@@ -112,7 +113,7 @@ function selectBoardWatchlist(board) {
     } else {
       slotLabel = "分歧高标";
       const flags = [];
-      if (isNum(anchorPick.open_board_count) && anchorPick.open_board_count >= 3) flags.push(`${anchorPick.open_board_count}炸`);
+      if (isNum(anchorPick.open_board_count) && anchorPick.open_board_count > wlPol.maxOpenBoardCount) flags.push(`${anchorPick.open_board_count}炸`);
       if (anchorPick.turnover_health) flags.push(anchorPick.turnover_health);
       note = `${st}板分歧高标(${flags.length ? flags.join("·") : "分歧换手"})·明早观察弱转强承接与风向（高波动防核按钮）`;
     }
@@ -145,14 +146,14 @@ function selectBoardWatchlist(board) {
   // Slot 2: 主力盯盘 (max 2) — clean 10cm strong turnover seals first (fallback to 20cm only if no 10cm exists)
   let primaries = cleanLimitUps.filter((s) => !is20cm(s));
   if (!primaries.length) primaries = [...cleanLimitUps];
-  if (primaries.some((s) => (s.amount_billion_cny || 0) >= 2.0)) {
-    primaries = primaries.filter((s) => (s.amount_billion_cny || 0) >= 2.0);
+  if (primaries.some((s) => (s.amount_billion_cny || 0) >= wlPol.minPrimaryAmountYi)) {
+    primaries = primaries.filter((s) => (s.amount_billion_cny || 0) >= wlPol.minPrimaryAmountYi);
   }
   const sealBucket = (s) => {
     const t = s.first_seal_time;
     if (!t) return 3;
     if (t <= "09:40") return 0;
-    if (t <= "10:00") return 1;
+    if (t <= wlPol.earlySealCutoff) return 1;
     return 2;
   };
   const isPurePrimary = (s) => s.primary_theme_code === board.board_code ? 1 : 0;
@@ -254,11 +255,12 @@ function renderBoardIgnitionTimeline(board) {
   const padR = 16;
   const pw = W - padL - padR;
   const xOf = (tm) => padL + (tm / 240) * pw;
+  const wlPol = getActivePolicy().watchlist;
   const kindOf = (s) => {
     if (s.is_one_word || s.seal_quality === "one_word") return "one_word";
-    if (s.seal_quality === "late_raid" || s.first_seal_time >= "14:15" || (s.last_seal_time && s.last_seal_time >= "14:15")) return "late_raid";
+    if (s.seal_quality === "late_raid" || s.first_seal_time >= wlPol.lateRaidCutoff || (s.last_seal_time && s.last_seal_time >= wlPol.lateRaidCutoff)) return "late_raid";
     if (s.seal_quality === "re_sealed_divergence" || (isNum(s.open_board_count) && s.open_board_count >= 2)) return "divergence";
-    if (s.first_seal_time <= "10:00") return "early";
+    if (s.first_seal_time <= wlPol.earlySealCutoff) return "early";
     return "mid";
   };
   const colorMap = {
@@ -273,7 +275,7 @@ function renderBoardIgnitionTimeline(board) {
     early: "早盘强封",
     mid: "盘中稳封",
     divergence: "分歧回封(≥2炸)",
-    late_raid: "尾盘/回封(≥14:15)",
+    late_raid: `尾盘/回封(≥${wlPol.lateRaidCutoff})`,
   };
   // Stack overlapping seal minutes vertically so markers stay clickable
   const sorted = [...sealed].sort((a, b) => a.first_seal_time.localeCompare(b.first_seal_time));
@@ -394,7 +396,7 @@ function renderBoardWatchlist(board) {
   const codesText = picks.map((p) => p.stock.security_id.slice(0, 6)).join("\n");
   host.innerHTML = `
     <div class="wl-strip-head">
-      <span class="wl-strip-title">明日重点盯盘 <span class="c-muted num">(${picks.length}只 · 强封核心与风向高标 · 仅09:30-10:00确认)</span></span>
+      <span class="wl-strip-title">明日重点盯盘 <span class="c-muted num">(${picks.length}只 · 强封核心与风向高标 · 仅${esc(getActivePolicy().charterAudit.buyWindowStart)}-${esc(getActivePolicy().charterAudit.buyWindowEnd)}确认)</span></span>
       <button class="wl-copy-mini" id="btn-board-wl-copy" title="复制本板块重点盯盘 6 位股票代码">复制代码</button>
     </div>
     <div class="wl-cards">${cardsHtml}</div>
@@ -536,7 +538,7 @@ function openNextDayWatchlistModal() {
     <div class="wl-gate-left" data-tip="${gateTip}">
       <span class="tag ${charter.tagClass}">宪章 · ${esc(charter.label)}</span>
       ${gateLights}
-      <span class="c-sub">主买 <b>09:30–10:00</b></span>
+      <span class="c-sub">主买 <b>${esc(getActivePolicy().charterAudit.buyWindowStart)}–${esc(getActivePolicy().charterAudit.buyWindowEnd)}</b></span>
     </div>
     <span class="pane-meta num" style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;" data-tip="审美4点从左到右：共振 · 主动 · 承接 · 无雷（蓝=达标，红=短板，空心=待观察）">审美：<span class="aes-circle pass"></span>达标 <span class="aes-circle warn"></span>短板 <span class="aes-circle unknown"></span>待察</span>
   `;
