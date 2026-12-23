@@ -9,6 +9,7 @@ use crate::{
         },
         microstructure::{MinuteBar, StockMicrostructure, compute_stock_microstructure},
     },
+    infrastructure::market_provider::MarketSqlProfile,
 };
 use chrono::{Duration, NaiveDate};
 use sqlx::{PgPool, Row};
@@ -20,6 +21,7 @@ use tokio::sync::Semaphore;
 
 pub(super) async fn load_securities_and_indices(
     mkt_pool: &PgPool,
+    profile: MarketSqlProfile,
     bar_start: NaiveDate,
     bar_end: NaiveDate,
 ) -> Result<(
@@ -45,29 +47,13 @@ pub(super) async fn load_securities_and_indices(
         idx_codes.push(major.into());
     }
 
-    let sec_fut = sqlx::query(
-        "SELECT code, coalesce(name,'') AS name, coalesce(exchange,'') AS exchange,
-                coalesce(industry,'') AS industry, coalesce(status,'') AS status,
-                list_date, delist_date
-         FROM public.stock_info ORDER BY code",
-    )
-    .fetch_all(mkt_pool);
+    let sec_fut = sqlx::query(profile.stock_info_all_sql()).fetch_all(mkt_pool);
 
-    let idx_fut = sqlx::query(
-        "SELECT time::date AS d, code,
-                coalesce(open, 0.0)::float8 AS open,
-                coalesce(high, 0.0)::float8 AS high,
-                coalesce(low, 0.0)::float8 AS low,
-                coalesce(close, 0.0)::float8 AS close,
-                coalesce(volume, 0)::bigint AS volume,
-                coalesce(amount, 0.0)::float8 AS amount
-         FROM public.index_daily
-         WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp",
-    )
-    .bind(&idx_codes)
-    .bind(bar_start)
-    .bind(bar_end)
-    .fetch_all(mkt_pool);
+    let idx_fut = sqlx::query(profile.index_daily_range_sql())
+        .bind(&idx_codes)
+        .bind(bar_start)
+        .bind(bar_end)
+        .fetch_all(mkt_pool);
 
     let (sec_res, idx_res) = tokio::join!(sec_fut, idx_fut);
     let sec_rows = sec_res?;
@@ -113,6 +99,7 @@ pub(super) async fn load_securities_and_indices(
 
 pub(super) async fn load_stock_daily_range(
     mkt_pool: &PgPool,
+    profile: MarketSqlProfile,
     valid_codes: &HashSet<String>,
     bar_start: NaiveDate,
     bar_end: NaiveDate,
@@ -127,29 +114,17 @@ pub(super) async fn load_stock_daily_range(
 
     let sem = Arc::new(Semaphore::new(4));
     let mut join_set = tokio::task::JoinSet::new();
+    let window_sql = profile.stock_daily_window_sql();
     for (w_start, w_end) in windows {
         let pool_c = mkt_pool.clone();
         let sem_c = sem.clone();
         join_set.spawn(async move {
             let _permit = sem_c.acquire_owned().await;
-            sqlx::query(
-                "SELECT time::date AS d, code,
-                        coalesce(open, 0.0)::float8 AS open,
-                        coalesce(high, 0.0)::float8 AS high,
-                        coalesce(low, 0.0)::float8 AS low,
-                        coalesce(close, 0.0)::float8 AS close,
-                        coalesce(adj_factor, 0.0)::float8 AS adj_factor,
-                        coalesce(volume, 0)::bigint AS volume,
-                        coalesce(amount, 0.0)::float8 AS amount,
-                        turnover::float8 AS turnover,
-                        floatcapital::float8 AS float_cap_cny
-                 FROM public.stock_daily
-                 WHERE time >= $1::timestamp AND time < $2::timestamp",
-            )
-            .bind(w_start)
-            .bind(w_end)
-            .fetch_all(&pool_c)
-            .await
+            sqlx::query(window_sql)
+                .bind(w_start)
+                .bind(w_end)
+                .fetch_all(&pool_c)
+                .await
         });
     }
 

@@ -296,14 +296,10 @@ impl PgStore {
             return Some(cat);
         }
         let mkt = self.get_market_readonly_pool().await?;
-        let rows = sqlx::query(
-            "SELECT code, coalesce(name, '') AS name, coalesce(industry, '') AS industry
-             FROM public.stock_info
-             ORDER BY code",
-        )
-        .fetch_all(&mkt)
-        .await
-        .ok()?;
+        let rows = sqlx::query(self.market_sql_profile().stock_info_all_sql())
+            .fetch_all(&mkt)
+            .await
+            .ok()?;
         let mut items = Vec::with_capacity(rows.len());
         let mut by_code = HashMap::with_capacity(rows.len());
         let mut by_name = HashMap::with_capacity(rows.len());
@@ -682,26 +678,13 @@ impl PgStore {
             let fetch_calendar_days = (window_days as i64) * 2 + 50;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
-            sqlx::query(
-                "SELECT time::date AS d,
-                        coalesce(open, 0.0)::float8 AS open,
-                        coalesce(high, 0.0)::float8 AS high,
-                        coalesce(low, 0.0)::float8 AS low,
-                        coalesce(close, 0.0)::float8 AS close,
-                        coalesce(adj_factor, 1.0)::float8 AS adj_factor,
-                        coalesce(volume, 0)::bigint AS volume,
-                        coalesce(amount, 0.0)::float8 AS amount,
-                        turnover::float8 AS turnover
-                 FROM public.stock_daily
-                 WHERE code = $1 AND time >= $2::timestamp AND time < $3::timestamp
-                 ORDER BY time ASC",
-            )
-            .bind(&security_id)
-            .bind(start_d)
-            .bind(end_d)
-            .fetch_all(mkt)
-            .await
-            .unwrap_or_default()
+            sqlx::query(self.market_sql_profile().single_stock_daily_sql())
+                .bind(&security_id)
+                .bind(start_d)
+                .bind(end_d)
+                .fetch_all(mkt)
+                .await
+                .unwrap_or_default()
         };
 
         let hits_limit = (window_days as i64).clamp(30, 240);
@@ -743,16 +726,12 @@ impl PgStore {
             let fetch_calendar_days = (window_days as i64) * 2 + 65;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
-            sqlx::query_scalar::<_, NaiveDate>(
-                "SELECT days FROM public.tradingdays
-                 WHERE days >= $1 AND days <= $2 AND days = tradingdays
-                 ORDER BY days ASC",
-            )
-            .bind(start_d)
-            .bind(end_d)
-            .fetch_all(mkt)
-            .await
-            .unwrap_or_default()
+            sqlx::query_scalar::<_, NaiveDate>(self.market_sql_profile().trading_days_range_sql())
+                .bind(start_d)
+                .bind(end_d)
+                .fetch_all(mkt)
+                .await
+                .unwrap_or_default()
         };
 
         let (bench_code, _) = benchmark_for_stock(&security_id);
@@ -763,18 +742,13 @@ impl PgStore {
             let fetch_calendar_days = (window_days as i64) * 2 + 65;
             let start_d = today_sh - Duration::days(fetch_calendar_days);
             let end_d = today_sh + Duration::days(1);
-            let rows = sqlx::query(
-                "SELECT time::date AS d, coalesce(close, 0.0)::float8 AS close
-                 FROM public.index_daily
-                 WHERE code = $1 AND time >= $2::timestamp AND time < $3::timestamp
-                 ORDER BY time ASC",
-            )
-            .bind(bench_code)
-            .bind(start_d)
-            .bind(end_d)
-            .fetch_all(mkt)
-            .await
-            .unwrap_or_default();
+            let rows = sqlx::query(self.market_sql_profile().single_index_close_sql())
+                .bind(bench_code)
+                .bind(start_d)
+                .bind(end_d)
+                .fetch_all(mkt)
+                .await
+                .unwrap_or_default();
             let mut mp = HashMap::with_capacity(rows.len());
             for r in rows {
                 if let (Ok(d), Ok(c)) =

@@ -19,7 +19,7 @@ pub use compact::{
     COMPACT_BRIEF_SCHEMA_VERSION, CompactDailyBriefSummary, CompactEmergingClue,
     CompactMacroLights, CompactMainlineItem, CompactMarketPulse, CompactWatchItem,
     NORMALIZED_BRIEF_SCHEMA_VERSION, NormalizedBriefEnvelope, build_compact_daily_brief_summary,
-    build_compact_daily_brief_summary_with_policy,
+    build_compact_daily_brief_summary_with_policy, decode_stored_brief_json,
 };
 pub use heat_and_sentiment::classify_sentiment_stage;
 use heat_and_sentiment::{

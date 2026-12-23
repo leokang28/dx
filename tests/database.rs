@@ -207,3 +207,77 @@ async fn concepts_import_file_validates_and_upserts_idempotently(pool: PgPool) {
     assert_eq!(cnt, 2);
     assert_eq!(core_cnt, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn normalized_brief_storage_roundtrips_with_exact_content_hash(pool: PgPool) {
+    use chrono::NaiveDate;
+    use dx::domain::daily_brief::{
+        DAILY_BRIEF_VERSION, DailyLinkageBrief, LinkageQuadrants, MarketPulse, compute_brief_hash,
+    };
+
+    let store = PgStore::new(pool.clone());
+    let d = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+    let mut brief = DailyLinkageBrief {
+        version: DAILY_BRIEF_VERSION.into(),
+        report_date: d,
+        market_session_date: d,
+        is_trading_day: true,
+        as_of: Utc::now(),
+        as_of_shanghai: "2026-12-23 21:00:00".into(),
+        total_news_scanned: 10,
+        daytime_news_total: 6,
+        evening_news_total: 4,
+        market_pulse: MarketPulse {
+            traded_stocks: 5000,
+            up_count: 3000,
+            down_count: 1800,
+            flat_count: 200,
+            limit_up_approx_count: 60,
+            limit_down_approx_count: 5,
+            strong_5pct_count: 150,
+            weak_5pct_count: 30,
+            equal_weight_mean_ret: Some(0.01),
+            median_ret: Some(0.008),
+            total_amount_billion_cny: 1500.0,
+            major_indices: vec![],
+        },
+        sentiment: None,
+        quadrants: LinkageQuadrants {
+            resonance_leaders: vec![],
+            pure_capital_movers: vec![],
+            news_silent_or_fade: vec![],
+            evening_watch: vec![],
+        },
+        mainline_families: vec![],
+        emerging_clues: vec![],
+        concept_catalog_updated_at: None,
+        top_hot_concepts: vec![],
+        top_strong_concepts: vec![],
+        top_weak_concepts: vec![],
+        all_sw_industries: vec![],
+        evening_buzz_concepts: vec![],
+        silent_news_concepts: vec![],
+        summary_bullets: vec!["归一化落盘验证".into()],
+        disclosures: vec![],
+        content_hash: String::new(),
+    };
+    brief.content_hash = compute_brief_hash(&brief).unwrap();
+
+    // Persist in normalized `boards_by_code` envelope format and read back via `get_daily_brief`.
+    store
+        .persist_daily_brief_with_mode(&brief, true)
+        .await
+        .unwrap();
+    let raw_has_dict: bool = sqlx::query_scalar(
+        "SELECT (brief_json ? 'boards_by_code') FROM daily_brief WHERE report_date = $1",
+    )
+    .bind(d)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(raw_has_dict);
+
+    let loaded = store.get_daily_brief(Some(d)).await.unwrap();
+    assert_eq!(loaded.content_hash, brief.content_hash);
+    assert_eq!(loaded.summary_bullets, brief.summary_bullets);
+}

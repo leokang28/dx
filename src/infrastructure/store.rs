@@ -19,6 +19,7 @@ use crate::{
         daily_brief::MainlineRotationResponse,
         deploy_config::DxDeployConfig,
         knowledge_gateway::{KnowledgeGateway, NewsFeedClient},
+        market_provider::{MarketReadHttpClient, MarketSqlProfile},
         notify::NotificationDispatcher,
         ports::CapabilityId,
     },
@@ -117,6 +118,8 @@ pub struct PgStore {
     pub(crate) news_readonly_pool: Arc<tokio::sync::Mutex<Option<PgPool>>>,
     pub(crate) news_feed_client: Option<NewsFeedClient>,
     pub(crate) knowledge_gateway: Option<KnowledgeGateway>,
+    pub(crate) market_read_client: Option<MarketReadHttpClient>,
+    pub(crate) market_sql_profile: MarketSqlProfile,
     pub(crate) deploy_config: Arc<DxDeployConfig>,
     pub(crate) loaded_policy: Arc<LoadedPolicy>,
     pub(crate) capability_matrix_cache: Arc<LruCache<(), CapabilityMatrixResponse>>,
@@ -139,8 +142,11 @@ impl PgStore {
     ) -> Self {
         let news_binding = deploy_config.binding(CapabilityId::NewsFeedWindow);
         let rag_binding = deploy_config.binding(CapabilityId::RagSimilarNews);
+        let mkt_binding = deploy_config.binding(CapabilityId::MarketDaily);
         let news_feed_client = NewsFeedClient::from_binding(&news_binding);
         let knowledge_gateway = KnowledgeGateway::from_binding(&rag_binding);
+        let market_read_client = MarketReadHttpClient::from_binding(&mkt_binding);
+        let market_sql_profile = MarketSqlProfile::from_binding(&mkt_binding);
         let notification_dispatcher = NotificationDispatcher::from_deploy_config(&deploy_config);
         let open_api_gateway = OpenApiGatewayState::from_config(deploy_config.open_api.clone());
         Self {
@@ -163,6 +169,8 @@ impl PgStore {
             news_readonly_pool: Arc::new(tokio::sync::Mutex::new(None)),
             news_feed_client,
             knowledge_gateway,
+            market_read_client,
+            market_sql_profile,
             deploy_config: Arc::new(deploy_config),
             loaded_policy: Arc::new(loaded_policy),
             capability_matrix_cache: Arc::new(LruCache::new(2)),
@@ -189,6 +197,14 @@ impl PgStore {
 
     pub fn open_api_gateway(&self) -> &OpenApiGatewayState {
         &self.open_api_gateway
+    }
+
+    pub fn market_sql_profile(&self) -> MarketSqlProfile {
+        self.market_sql_profile
+    }
+
+    pub fn market_read_http_client(&self) -> Option<&MarketReadHttpClient> {
+        self.market_read_client.as_ref()
     }
 
     pub fn has_news_db_configured(&self) -> bool {

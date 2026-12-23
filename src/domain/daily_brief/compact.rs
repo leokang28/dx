@@ -353,6 +353,19 @@ impl NormalizedBriefEnvelope {
     }
 }
 
+/// Transparently decode either a legacy flat `DailyLinkageBrief` JSON blob OR a deduplicated
+/// `NormalizedBriefEnvelope` (`boards_by_code`, RFC-0009 §3.1) into `DailyLinkageBrief`.
+pub fn decode_stored_brief_json(
+    val: serde_json::Value,
+) -> std::result::Result<DailyLinkageBrief, serde_json::Error> {
+    if val.get("boards_by_code").is_some() {
+        let env: NormalizedBriefEnvelope = serde_json::from_value(val)?;
+        Ok(env.into_brief())
+    } else {
+        serde_json::from_value(val)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

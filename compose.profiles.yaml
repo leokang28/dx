@@ -1,0 +1,29 @@
+# Graded Deployment Profile Overlay (L0 / L1 / L2, RFC-0006 §4.1)
+#
+# Usage examples (without modifying default production `compose.yaml` behavior):
+#   - L0 minimal core (market + concepts only, zero news/RAG):
+#       docker compose -f compose.yaml -f compose.profiles.yaml --profile l0 up -d app brief-scheduler
+#   - L1 news + notifications:
+#       docker compose -f compose.yaml -f compose.profiles.yaml --profile l1 up -d
+#   - L2 full semantic + L2 extract:
+#       docker compose -f compose.yaml -f compose.profiles.yaml --profile l2 up -d
+
+services:
+  app:
+    environment:
+      DX_DEPLOY_PROFILE: ${DX_DEPLOY_PROFILE:-L2}
+      DX_DEPLOY_FILE: ${DX_DEPLOY_FILE:-}
+      DX_POLICY_FILE: ${DX_POLICY_FILE:-}
+      DX_NORMALIZED_BRIEF_STORAGE: ${DX_NORMALIZED_BRIEF_STORAGE:-0}
+  brief-scheduler:
+    environment:
+      DX_DEPLOY_PROFILE: ${DX_DEPLOY_PROFILE:-L2}
+      DX_DEPLOY_FILE: ${DX_DEPLOY_FILE:-}
+      DX_POLICY_FILE: ${DX_POLICY_FILE:-}
+      DX_NORMALIZED_BRIEF_STORAGE: ${DX_NORMALIZED_BRIEF_STORAGE:-0}
+  news-enricher:
+    profiles: [l1, l2]
+    environment:
+      DX_DEPLOY_PROFILE: ${DX_DEPLOY_PROFILE:-L2}
+      DX_DEPLOY_FILE: ${DX_DEPLOY_FILE:-}
+      DX_POLICY_FILE: ${DX_POLICY_FILE:-}

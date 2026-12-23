@@ -11,9 +11,13 @@ pub fn news_options(path: &Path) -> Result<PgConnectOptions> {
 }
 
 pub fn market_options(path: &Path) -> Result<PgConnectOptions> {
-    // The local EXTERNAL_DB_PASSWORD comment explicitly defines $$ as one $.
-    // This convention does not apply to NEWS_DB_PASSWORD or other fields.
-    source_options(path, "EXTERNAL_DB_", true)
+    // Default keeps legacy `$$ -> $` decoding for backward compatibility with local `.env`;
+    // external deployments can set `legacy_dollar_escape = false` in `dx-deploy.toml`.
+    market_options_with_escape(path, true)
+}
+
+pub fn market_options_with_escape(path: &Path, decode_dollar: bool) -> Result<PgConnectOptions> {
+    source_options(path, "EXTERNAL_DB_", decode_dollar)
 }
 
 fn source_options(path: &Path, prefix: &str, decode_password: bool) -> Result<PgConnectOptions> {

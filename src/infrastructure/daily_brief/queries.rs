@@ -8,7 +8,8 @@ use crate::{
     application::error::{AppError, Result},
     domain::{
         daily_brief::{
-            DailyLinkageBrief, MacroHistorySample, compute_brief_hash, render_daily_brief_markdown,
+            DailyLinkageBrief, MacroHistorySample, compute_brief_hash, decode_stored_brief_json,
+            render_daily_brief_markdown,
         },
         error::DomainError,
         scorecard::{
@@ -19,7 +20,8 @@ use crate::{
     },
     infrastructure::{
         cache::CachedHttpBody,
-        source_database::market_options,
+        ports::CapabilityId,
+        source_database::market_options_with_escape,
         store::{LegacyRotationBoardExtra, LegacyRotationExtras, PgStore},
     },
 };
@@ -82,7 +84,11 @@ impl PgStore {
             return Some(p.clone());
         }
         let env_file = resolve_source_env_file_for_read()?;
-        let opts = market_options(&env_file).ok()?;
+        let decode_dollar = self
+            .deploy_config()
+            .binding(CapabilityId::MarketDaily)
+            .legacy_dollar_escape;
+        let opts = market_options_with_escape(&env_file, decode_dollar).ok()?;
         let pool = connect_readonly_pool(opts, 8, "SET statement_timeout='25s'")
             .await
             .ok()?;
@@ -793,7 +799,7 @@ impl PgStore {
                         "missing stored brief JSON for legacy scorecard fallback",
                     )
                 })?;
-            let brief: DailyLinkageBrief = serde_json::from_value(fb_val).map_err(|_| {
+            let brief: DailyLinkageBrief = decode_stored_brief_json(fb_val).map_err(|_| {
                 DomainError::new(
                     "invariant_violation",
                     "daily_brief",
@@ -983,7 +989,7 @@ impl PgStore {
         let brief_val: serde_json::Value = row.try_get("brief_json")?;
         // Offload 3 MB JSON deserialization + SHA-256 hash verification off Tokio async worker threads.
         tokio::task::spawn_blocking(move || -> Result<DailyLinkageBrief> {
-            let brief: DailyLinkageBrief = serde_json::from_value(brief_val).map_err(|_| {
+            let brief: DailyLinkageBrief = decode_stored_brief_json(brief_val).map_err(|_| {
                 DomainError::new("invariant_violation", "daily_brief", "invalid stored brief")
             })?;
             let expected = compute_brief_hash(&brief)?;
@@ -1019,7 +1025,7 @@ impl PgStore {
         let stored_hash: String = row.try_get("content_hash")?;
         let brief_val: serde_json::Value = row.try_get("brief_json")?;
         let brief = tokio::task::spawn_blocking(move || -> Result<DailyLinkageBrief> {
-            let brief: DailyLinkageBrief = serde_json::from_value(brief_val).map_err(|_| {
+            let brief: DailyLinkageBrief = decode_stored_brief_json(brief_val).map_err(|_| {
                 DomainError::new("invariant_violation", "daily_brief", "invalid stored brief")
             })?;
             let expected = compute_brief_hash(&brief)?;

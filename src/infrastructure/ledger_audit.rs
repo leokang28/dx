@@ -1,12 +1,12 @@
 //! Stateless in-memory broker ledger audit service: fetches strictly read-only upstream
 //! market bars (reusing `PgStore`'s shared RDS pool) and batched prior-session `daily_brief`
 //! context (never persisting user ledger rows anywhere).
-use super::{source_database::market_options, store::PgStore};
+use super::{market_provider::MarketSqlProfile, source_database::market_options, store::PgStore};
 use crate::{
     application::error::Result,
     domain::{
         daily_brief::{
-            DailyLinkageBrief, build_next_day_watchlist_with_policy, compute_brief_hash,
+            build_next_day_watchlist_with_policy, compute_brief_hash, decode_stored_brief_json,
             evaluate_charter_position_tier_with_policy, evaluate_macro_lights_with_policy,
         },
         ledger_audit::{
@@ -89,31 +89,21 @@ async fn load_market_context(
     let start = min_date - Duration::days(45);
     let end = max_date + Duration::days(15);
 
-    // Run `tradingdays` and `stock_daily` concurrently over the shared pool!
-    let days_fut = sqlx::query_scalar::<_, NaiveDate>(
-        "SELECT days FROM public.tradingdays
-         WHERE days >= $1 AND days <= $2 AND days = tradingdays
-         ORDER BY days",
-    )
-    .bind(start)
-    .bind(end)
-    .fetch_all(&pool);
+    let profile = store
+        .map(PgStore::market_sql_profile)
+        .unwrap_or(MarketSqlProfile::IfindLegacy);
 
-    let bars_fut = sqlx::query(
-        "SELECT code, time::date AS d,
-                coalesce(open, 0.0)::float8 AS open,
-                coalesce(high, 0.0)::float8 AS high,
-                coalesce(low, 0.0)::float8 AS low,
-                coalesce(close, 0.0)::float8 AS close,
-                coalesce(adj_factor, 1.0)::float8 AS adj_factor
-         FROM public.stock_daily
-         WHERE code = ANY($1) AND time >= $2::timestamp AND time < $3::timestamp
-         ORDER BY code, time",
-    )
-    .bind(codes)
-    .bind(start)
-    .bind(end + Duration::days(1))
-    .fetch_all(&pool);
+    // Run trading days and stock daily concurrently over the shared pool using active SQL profile!
+    let days_fut = sqlx::query_scalar::<_, NaiveDate>(profile.trading_days_range_sql())
+        .bind(start)
+        .bind(end)
+        .fetch_all(&pool);
+
+    let bars_fut = sqlx::query(profile.stock_daily_for_codes_sql())
+        .bind(codes)
+        .bind(start)
+        .bind(end + Duration::days(1))
+        .fetch_all(&pool);
 
     let (days_res, bars_res) = tokio::join!(days_fut, bars_fut);
     if should_close {
@@ -276,7 +266,7 @@ async fn load_brief_cross_check(
             let computed = tokio::task::spawn_blocking(move || {
                 let mut batch_out = Vec::with_capacity(raw_items.len());
                 for (rd, stored_hash, brief_val) in raw_items {
-                    let Ok(brief) = serde_json::from_value::<DailyLinkageBrief>(brief_val) else {
+                    let Ok(brief) = decode_stored_brief_json(brief_val) else {
                         continue;
                     };
                     let Ok(expected) = compute_brief_hash(&brief) else {

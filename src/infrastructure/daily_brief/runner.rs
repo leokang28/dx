@@ -8,8 +8,8 @@ use crate::{
     application::error::Result,
     domain::{
         daily_brief::{
-            DAILY_BRIEF_VERSION, DailyLinkageBrief, build_daily_linkage_brief_with_policy,
-            compute_brief_hash, next_shanghai_trigger,
+            DAILY_BRIEF_VERSION, DailyLinkageBrief, NormalizedBriefEnvelope,
+            build_daily_linkage_brief_with_policy, compute_brief_hash, next_shanghai_trigger,
         },
         error::DomainError,
         market_catalog::{
@@ -20,7 +20,8 @@ use crate::{
         news_scoring::POLICY_BACKING_LOOKBACK_DAYS,
     },
     infrastructure::{
-        source_database::{market_options, news_options},
+        ports::CapabilityId,
+        source_database::{market_options_with_escape, news_options},
         store::PgStore,
     },
 };
@@ -35,8 +36,27 @@ use uuid::Uuid;
 
 impl PgStore {
     /// Persist an immutable sealed `DailyLinkageBrief` revision into `dx_v2.daily_brief`.
+    /// Honors `DX_NORMALIZED_BRIEF_STORAGE=1` to store deduplicated `boards_by_code` envelopes
+    /// (RFC-0009 §3.1) while keeping `content_hash` 100% compatible with legacy readers.
     pub async fn persist_daily_brief(&self, brief: &DailyLinkageBrief) -> Result<()> {
-        let json_val = serde_json::to_value(brief).unwrap();
+        let normalized = std::env::var("DX_NORMALIZED_BRIEF_STORAGE")
+            .ok()
+            .is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+        self.persist_daily_brief_with_mode(brief, normalized).await
+    }
+
+    pub async fn persist_daily_brief_with_mode(
+        &self,
+        brief: &DailyLinkageBrief,
+        normalized: bool,
+    ) -> Result<()> {
+        let json_val = if normalized {
+            serde_json::to_value(NormalizedBriefEnvelope::from_brief(brief)).unwrap()
+        } else {
+            serde_json::to_value(brief).unwrap()
+        };
         let rotation_summary = build_rotation_summary(brief);
         let sentiment_summary = build_sentiment_summary(brief);
         let hash_prefix: String = brief.content_hash.chars().take(12).collect();
@@ -206,29 +226,28 @@ impl PgStore {
             now_utc
         };
 
-        let mkt_pool =
-            connect_readonly_pool(market_options(env_file)?, 4, "SET statement_timeout='45s'")
-                .await?;
+        let mkt_binding = self.deploy_config().binding(CapabilityId::MarketDaily);
+        let mkt_profile = self.market_sql_profile();
+        let mkt_pool = connect_readonly_pool(
+            market_options_with_escape(env_file, mkt_binding.legacy_dollar_escape)?,
+            4,
+            "SET statement_timeout='45s'",
+        )
+        .await?;
 
-        // 1. Verify `report_date` is an open trading day in `public.tradingdays` and has landed bars
-        //    concurrently over the 4-connection pool.
+        // 1. Verify `report_date` is an open trading day and has landed bars concurrently.
         let cal_start = report_date - Duration::days(85);
-        let open_days_fut = sqlx::query_scalar::<_, NaiveDate>(
-            "SELECT days FROM public.tradingdays
-             WHERE days >= $1 AND days <= $2 AND days = tradingdays
-             ORDER BY days",
-        )
-        .bind(cal_start)
-        .bind(report_date)
-        .fetch_all(&mkt_pool);
+        let open_days_fut =
+            sqlx::query_scalar::<_, NaiveDate>(mkt_profile.trading_days_range_sql())
+                .bind(cal_start)
+                .bind(report_date)
+                .fetch_all(&mkt_pool);
 
-        let latest_bar_fut = sqlx::query_scalar::<_, Option<NaiveDate>>(
-            "SELECT max(time)::date FROM public.stock_daily
-             WHERE time >= $1::timestamp AND time < $2::timestamp",
-        )
-        .bind(report_date - Duration::days(15))
-        .bind(report_date + Duration::days(1))
-        .fetch_one(&mkt_pool);
+        let latest_bar_fut =
+            sqlx::query_scalar::<_, Option<NaiveDate>>(mkt_profile.latest_bar_date_sql())
+                .bind(report_date - Duration::days(15))
+                .bind(report_date + Duration::days(1))
+                .fetch_one(&mkt_pool);
 
         let (open_days_res, latest_bar_res) = tokio::join!(open_days_fut, latest_bar_fut);
         let open_days_all = match open_days_res {
@@ -440,7 +459,7 @@ impl PgStore {
 
         let (cls_res, sec_res, news_res, enrichments_res) = tokio::join!(
             self.load_cls_concept_boards(Some(as_of)),
-            load_securities_and_indices(&mkt_pool, bar_start, bar_end),
+            load_securities_and_indices(&mkt_pool, mkt_profile, bar_start, bar_end),
             news_fut,
             self.load_news_enrichments_in_window(policy_from, as_of),
         );
@@ -450,7 +469,8 @@ impl PgStore {
         let enrichments = enrichments_res.unwrap_or_default();
 
         let bars_by_sec =
-            load_stock_daily_range(&mkt_pool, &valid_codes, bar_start, bar_end).await?;
+            load_stock_daily_range(&mkt_pool, mkt_profile, &valid_codes, bar_start, bar_end)
+                .await?;
 
         // 3b. P1-1: Bounded strictly-post-close `stock_minute` microstructure extraction.
         let microstructures: HashMap<String, StockMicrostructure> = if open_days.len() >= 2 {
@@ -520,37 +540,37 @@ impl PgStore {
         }
         let started = std::time::Instant::now();
         let (cls_boards, concept_catalog_updated_at) = self.load_cls_concept_boards(None).await?;
-        let mkt_pool =
-            connect_readonly_pool(market_options(env_file)?, 4, "SET statement_timeout='90s'")
-                .await?;
+        let mkt_binding = self.deploy_config().binding(CapabilityId::MarketDaily);
+        let mkt_profile = self.market_sql_profile();
+        let mkt_pool = connect_readonly_pool(
+            market_options_with_escape(env_file, mkt_binding.legacy_dollar_escape)?,
+            4,
+            "SET statement_timeout='90s'",
+        )
+        .await?;
         let news_pool =
             connect_readonly_pool(news_options(env_file)?, 1, "SET statement_timeout='90s'")
                 .await?;
 
         let cal_start = from_date - Duration::days(105);
-        let all_open_days: Vec<NaiveDate> = sqlx::query_scalar(
-            "SELECT days FROM public.tradingdays
-             WHERE days >= $1 AND days <= $2 AND days = tradingdays
-             ORDER BY days",
-        )
-        .bind(cal_start)
-        .bind(to_date)
-        .fetch_all(&mkt_pool)
-        .await?;
+        let all_open_days: Vec<NaiveDate> =
+            sqlx::query_scalar(mkt_profile.trading_days_range_sql())
+                .bind(cal_start)
+                .bind(to_date)
+                .fetch_all(&mkt_pool)
+                .await?;
         if all_open_days.is_empty() {
             mkt_pool.close().await;
             news_pool.close().await;
             return Err(DomainError::invalid("tradingdays", "no trading days found").into());
         }
 
-        let latest_bar_day: Option<NaiveDate> = sqlx::query_scalar(
-            "SELECT max(time)::date FROM public.stock_daily
-             WHERE time >= $1::timestamp AND time < $2::timestamp",
-        )
-        .bind(to_date - Duration::days(25))
-        .bind(to_date + Duration::days(1))
-        .fetch_one(&mkt_pool)
-        .await?;
+        let latest_bar_day: Option<NaiveDate> =
+            sqlx::query_scalar(mkt_profile.latest_bar_date_sql())
+                .bind(to_date - Duration::days(25))
+                .bind(to_date + Duration::days(1))
+                .fetch_one(&mkt_pool)
+                .await?;
         let effective_to = latest_bar_day.map(|d| d.min(to_date)).unwrap_or(to_date);
 
         let target_days: Vec<NaiveDate> = all_open_days
@@ -630,7 +650,8 @@ impl PgStore {
         let global_bar_end = *pending_days.last().expect("nonempty") + Duration::days(1);
 
         let (securities, valid_codes, index_bars) =
-            load_securities_and_indices(&mkt_pool, global_bar_start, global_bar_end).await?;
+            load_securities_and_indices(&mkt_pool, mkt_profile, global_bar_start, global_bar_end)
+                .await?;
 
         tracing::info!(
             from = %from_date,
@@ -657,7 +678,8 @@ impl PgStore {
             let bar_end = chunk_last + Duration::days(1);
 
             let bars_by_sec =
-                load_stock_daily_range(&mkt_pool, &valid_codes, bar_start, bar_end).await?;
+                load_stock_daily_range(&mkt_pool, mkt_profile, &valid_codes, bar_start, bar_end)
+                    .await?;
 
             // Load chunk news from NEWS_DB in <= 30-day slices (include 3 prior sessions for dark-line memory).
             let prev_before_chunk = if first_idx >= 3 {
