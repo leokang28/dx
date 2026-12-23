@@ -15,10 +15,10 @@
 
 ## 2. 双层隔离原则
 
-| 配置层 | 推荐文件名 | 职责边界 | 对业务哈希的影响 | 脱敏与版本管理 |
+| 配置层 | 逻辑文档标识 | 职责边界 | 对业务哈希的影响 | 脱敏与版本管理 |
 | :--- | :--- | :--- | :---: | :--- |
-| **部署配置层** | `dx-deploy.toml` | 11 项外部能力绑定模式（`disabled`/`managed`/`external`）、服务端点 URL、鉴权环境变量名（`token_env`）、超时与熔断阈值、开放接口鉴权与推送目标 | **零影响** | 仅存环境变量引用名，严禁明文写入密钥 |
-| **业务策略层** | `dx-policy.toml` | 3 灯宏观阈值、5 维热度权重、盯盘硬过滤参数、交割单纪律与台阶晋级规则、关键词/别名补充词典 | 产生规范 `policy_hash` | 100% 无密钥，可安全纳入版本控制与跨机分享 |
+| **部署配置层** | `deploy-config`（可采用 JSON/YAML/TOML 等结构化文档） | 11 项外部能力绑定模式（`disabled`/`managed`/`external`）、服务端点 URL、鉴权环境变量名（`token_env`）、超时与熔断阈值、开放接口鉴权与推送目标 | **零影响** | 仅存环境变量引用名，严禁明文写入密钥 |
+| **业务策略层** | `policy-config`（可采用 JSON/YAML/TOML 等结构化文档） | 3 灯宏观阈值、5 维热度权重、盯盘硬过滤参数、交割单纪律与台阶晋级规则、关键词/别名补充词典 | 产生规范 `policy_hash` | 100% 无密钥，可安全纳入版本控制与跨机分享 |
 
 核心不变式：
 1. **默认等价性**：未提供外部策略文件时，内置默认策略 MUST 与基准业务规则数值 100% 等价；
@@ -27,62 +27,66 @@
 
 ---
 
-## 3. 业务策略配置规范（`dx-policy.toml`）
+## 3. 业务策略配置规范（`policy-config`）
 
-### 3.1 结构定义
+### 3.1 结构定义（序列化格式无关示例）
 
-```toml
-policy_version = "dx-policy-v1"
-charter_start_date = "2026-12-22"
-
-[macro_lights]
-volume_expand_ratio = 1.15
-volume_shrink_ratio = 0.85
-emotion_low_pct = 0.30
-emotion_high_pct = 0.70
-mainline_min_limit_up = 5
-mainline_min_board_ret = 0.025
-mainline_min_mkt_share = 0.010
-
-[heat_weights]
-weighted_excess = 0.25
-volume_liquidity = 0.25
-leader_echelon = 0.25
-close_resilience = 0.15
-news_catalyst = 0.10
-capacity_floor_share = 0.020
-capacity_min_damper = 0.76
-
-[watchlist]
-max_families = 2
-max_total_stocks = 6
-min_board_mkt_share = 0.020
-early_seal_cutoff = "10:00"
-late_raid_cutoff = "14:15"
-max_open_board_count = 2
-min_primary_amount_yi = 2.0
-
-[charter_audit]
-buy_window_start = "09:30"
-buy_window_end = "10:00"
-forbid_window_start = "10:30"
-forbid_window_end = "14:30"
-min_order_amount_cny = 5000.0
-quick_switch_secs = 300
-cooldown_secs = 3600
-max_loss_hold_days = 2
-hard_stop_loss_pct = 0.10
-
-[[charter_audit.stages]]
-stage = 1
-name = "Stage 1 · 验证期"
-attack_cap_pct = 30
-thermo_cap_pct = 10
-defense_cap_pct = 0
-min_closed_trades = 30
-min_compliant_pf = 1.30
-max_severe_rate = 0.05
-max_drawdown_pct = 0.10
+```json
+{
+  "policy_version": "policy-v1",
+  "charter_start_date": "2026-12-22",
+  "macro_lights": {
+    "volume_expand_ratio": 1.15,
+    "volume_shrink_ratio": 0.85,
+    "emotion_low_pct": 0.30,
+    "emotion_high_pct": 0.70,
+    "mainline_min_limit_up": 5,
+    "mainline_min_board_ret": 0.025,
+    "mainline_min_mkt_share": 0.010
+  },
+  "heat_weights": {
+    "weighted_excess": 0.25,
+    "volume_liquidity": 0.25,
+    "leader_echelon": 0.25,
+    "close_resilience": 0.15,
+    "news_catalyst": 0.10,
+    "capacity_floor_share": 0.020,
+    "capacity_min_damper": 0.76
+  },
+  "watchlist": {
+    "max_families": 2,
+    "max_total_stocks": 6,
+    "min_board_mkt_share": 0.020,
+    "early_seal_cutoff": "10:00",
+    "late_raid_cutoff": "14:15",
+    "max_open_board_count": 2,
+    "min_primary_amount_yi": 2.0
+  },
+  "charter_audit": {
+    "buy_window_start": "09:30",
+    "buy_window_end": "10:00",
+    "forbid_window_start": "10:30",
+    "forbid_window_end": "14:30",
+    "min_order_amount_cny": 5000.0,
+    "quick_switch_secs": 300,
+    "cooldown_secs": 3600,
+    "max_loss_hold_days": 2,
+    "hard_stop_loss_pct": 0.10,
+    "stages": [
+      {
+        "stage": 1,
+        "name": "Stage 1 · 验证期",
+        "attack_cap_pct": 30,
+        "thermo_cap_pct": 10,
+        "defense_cap_pct": 0,
+        "min_closed_trades": 30,
+        "min_compliant_pf": 1.30,
+        "max_severe_rate": 0.05,
+        "max_drawdown_pct": 0.10
+      }
+    ]
+  }
+}
 ```
 
 ### 3.2 零 I/O 静态冒烟校验规则（Static Smoke Validation）
@@ -104,7 +108,7 @@ max_drawdown_pct = 0.10
 
 ---
 
-## 4. 部署拓扑配置规范（`dx-deploy.toml`）
+## 4. 部署拓扑配置规范（`deploy-config`）
 
 ### 4.1 分级预设（Deploy Profile）
 部署配置支持顶层 `deploy_profile` 字段，取值限定为：
@@ -121,7 +125,7 @@ max_drawdown_pct = 0.10
 - `auth_header` 与 `token_env`：鉴权请求头名称与**环境变量名**（运行期从环境变量读取实际密钥，严禁在配置字段中鼓励明文存储 Secret）；
 - `timeout_secs`（`1..=120`）、`max_retries`（`0..=5`）、`circuit_breaker_threshold`（`1..=50`）、`circuit_breaker_cooldown_secs`（`5..=600`）。
 
-优先级规则：显式环境变量覆盖 > `dx-deploy.toml` 显式能力块 > `deploy_profile` 预设默认值。
+优先级规则：显式环境变量覆盖 > `deploy-config` 显式能力块 > `deploy_profile` 预设默认值。
 
 ---
 
