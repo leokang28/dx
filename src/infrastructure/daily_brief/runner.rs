@@ -1,8 +1,8 @@
 //! Post-close daily brief generation, backfill, persistence, and 21:00 scheduler daemon.
 use super::{
     DailyBriefBackfillReport, TradingDayBriefOutcome, TradingSessionGate, build_rotation_summary,
-    build_sentiment_summary, connect_readonly_fast, connect_readonly_pool,
-    evaluate_trading_session_gate, loaders::*, write_brief_markdown,
+    build_sentiment_summary, connect_readonly_pool, evaluate_trading_session_gate, loaders::*,
+    write_brief_markdown,
 };
 use crate::{
     application::error::Result,
@@ -17,7 +17,6 @@ use crate::{
         news_scoring::POLICY_BACKING_LOOKBACK_DAYS,
     },
     infrastructure::{
-        knowledge_gateway::{DEFAULT_NEWS_FEED_URL, NewsFeedClient},
         source_database::{market_options, news_options},
         store::PgStore,
     },
@@ -315,14 +314,21 @@ impl PgStore {
         };
 
         // 2-4. Load CLS concepts, securities+indices, news-feed/NEWS_DB, and CDC enrichments concurrently!
+        let news_binding = self
+            .deploy_config
+            .binding(crate::infrastructure::ports::CapabilityId::NewsFeedWindow);
         let news_fut = async {
-            let feed_url = std::env::var("DX_NEWS_FEED_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_NEWS_FEED_URL.into());
+            if news_binding.mode == crate::infrastructure::deploy_config::CapabilityMode::Disabled {
+                tracing::info!(
+                    "news_feed_window disabled by deploy_config (L0 mode); skipping news load"
+                );
+                return Ok::<Vec<EnrichedNewsArticle>, crate::application::error::AppError>(
+                    Vec::new(),
+                );
+            }
             let mut articles = Vec::new();
             let mut loaded_from_feed = false;
-            if let Ok(feed_client) = NewsFeedClient::from_url(&feed_url) {
+            if let Some(feed_client) = self.news_feed_client() {
                 match feed_client
                     .fetch_articles_in_window(news_fetch_from, as_of)
                     .await
@@ -356,21 +362,36 @@ impl PgStore {
                         });
                         loaded_from_feed = true;
                         tracing::info!(
-                            feed_url = %feed_url,
                             count = articles.len(),
-                            "loaded authoritative daily news from news-feed-service"
+                            "loaded authoritative daily news from shared news_feed_client"
                         );
                     }
                     Ok(_) => {
-                        tracing::warn!(feed_url = %feed_url, "news-feed-service returned 0 articles in window; falling back to NEWS_DB");
+                        tracing::warn!(
+                            "news-feed-service returned 0 articles in window; checking NEWS_DB fallback"
+                        );
                     }
                     Err(e) => {
-                        tracing::warn!(feed_url = %feed_url, error = %e, "news-feed-service unavailable; falling back to NEWS_DB");
+                        tracing::warn!(error = %e, "news-feed-service unavailable; checking NEWS_DB fallback");
                     }
                 }
             }
-            if !loaded_from_feed {
-                let news_pool = connect_readonly_fast(news_options(env_file)?).await?;
+            if !loaded_from_feed && news_binding.fallback_news_db {
+                let news_pool = {
+                    let mut guard = self.news_readonly_pool.lock().await;
+                    if let Some(existing) = guard.as_ref() {
+                        existing.clone()
+                    } else {
+                        let fresh = connect_readonly_pool(
+                            news_options(env_file)?,
+                            2,
+                            "SET statement_timeout='45s'",
+                        )
+                        .await?;
+                        *guard = Some(fresh.clone());
+                        fresh
+                    }
+                };
                 let news_rows = sqlx::query(
                     "SELECT public_id, source, published_at,
                             coalesce(title,'') AS title,

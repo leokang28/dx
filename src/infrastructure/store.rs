@@ -7,12 +7,15 @@ use crate::{
     application::error::Result,
     domain::{
         ledger_audit::BriefDayContext, market_catalog::ConceptMemberInfo, policy::content_hash,
-        scorecard::SignalScorecardResponse,
+        policy_config::LoadedPolicy, scorecard::SignalScorecardResponse,
     },
     infrastructure::{
         cache::{CachedHttpBody, LruCache, SingleFlight},
+        capability_matrix::CapabilityMatrixResponse,
         daily_brief::MainlineRotationResponse,
+        deploy_config::DxDeployConfig,
         knowledge_gateway::{KnowledgeGateway, NewsFeedClient},
+        ports::CapabilityId,
     },
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -105,12 +108,31 @@ pub struct PgStore {
     pub(crate) upstream_stock_info_cache: Arc<RwLock<Option<Arc<CachedUpstreamStocks>>>>,
     pub(crate) singleflight: Arc<SingleFlight>,
     pub(crate) market_readonly_pool: Arc<tokio::sync::Mutex<Option<PgPool>>>,
+    pub(crate) news_readonly_pool: Arc<tokio::sync::Mutex<Option<PgPool>>>,
     pub(crate) news_feed_client: Option<NewsFeedClient>,
     pub(crate) knowledge_gateway: Option<KnowledgeGateway>,
+    pub(crate) deploy_config: Arc<DxDeployConfig>,
+    pub(crate) loaded_policy: Arc<LoadedPolicy>,
+    pub(crate) capability_matrix_cache: Arc<LruCache<(), CapabilityMatrixResponse>>,
 }
 
 impl PgStore {
     pub fn new(pool: PgPool) -> Self {
+        let deploy_config = DxDeployConfig::load(None).unwrap_or_default();
+        let loaded_policy =
+            LoadedPolicy::load(None).unwrap_or_else(|_| LoadedPolicy::builtin_default());
+        Self::with_configs(pool, deploy_config, loaded_policy)
+    }
+
+    pub fn with_configs(
+        pool: PgPool,
+        deploy_config: DxDeployConfig,
+        loaded_policy: LoadedPolicy,
+    ) -> Self {
+        let news_binding = deploy_config.binding(CapabilityId::NewsFeedWindow);
+        let rag_binding = deploy_config.binding(CapabilityId::RagSimilarNews);
+        let news_feed_client = NewsFeedClient::from_binding(&news_binding);
+        let knowledge_gateway = KnowledgeGateway::from_binding(&rag_binding);
         Self {
             pool,
             scorecard_cache: Arc::new(LruCache::new(16)),
@@ -127,13 +149,43 @@ impl PgStore {
             upstream_stock_info_cache: Arc::new(RwLock::new(None)),
             singleflight: Arc::new(SingleFlight::new()),
             market_readonly_pool: Arc::new(tokio::sync::Mutex::new(None)),
-            news_feed_client: NewsFeedClient::from_env(),
-            knowledge_gateway: KnowledgeGateway::from_env(),
+            news_readonly_pool: Arc::new(tokio::sync::Mutex::new(None)),
+            news_feed_client,
+            knowledge_gateway,
+            deploy_config: Arc::new(deploy_config),
+            loaded_policy: Arc::new(loaded_policy),
+            capability_matrix_cache: Arc::new(LruCache::new(2)),
         }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub fn deploy_config(&self) -> &DxDeployConfig {
+        &self.deploy_config
+    }
+
+    pub fn loaded_policy(&self) -> &LoadedPolicy {
+        &self.loaded_policy
+    }
+
+    pub fn has_news_db_configured(&self) -> bool {
+        let candidate = std::env::var("DX_SOURCE_ENV_FILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                ["/run/dx/source.env", ".env"]
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .find(|p| p.is_file())
+            });
+        candidate
+            .as_deref()
+            .and_then(|p| super::source_database::news_options(p).ok())
+            .is_some()
     }
 
     pub(crate) fn news_feed_client(&self) -> Option<&NewsFeedClient> {

@@ -67,10 +67,6 @@ async fn connect_readonly_pool(
         .await?)
 }
 
-async fn connect_readonly_fast(options: PgConnectOptions) -> Result<PgPool> {
-    connect_readonly_pool(options, 1, "SET statement_timeout='45s'").await
-}
-
 #[derive(Debug)]
 pub enum TradingDayBriefOutcome {
     /// Real trading day with landed post-close daily bars; persisted & exported.

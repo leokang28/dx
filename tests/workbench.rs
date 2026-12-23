@@ -617,6 +617,35 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert_eq!(audit_json["severe_violation_trades"], 0);
     assert_eq!(audit_json["trades"][0]["compliant"], true);
 
+    // System capabilities matrix (11 atomic capabilities) & active policy endpoints (RFC-0006/0007)
+    let cap_json = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/system/capabilities")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cap_json["capabilities"].as_array().unwrap().len(), 11);
+    let pol_json = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/system/policy")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pol_json["policy_version"], "dx-policy-v1");
+    assert_eq!(pol_json["policy_hash"].as_str().unwrap().len(), 64);
+
     // Similar news rejects empty query with 400
     let bad_rag = app
         .oneshot(

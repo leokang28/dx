@@ -509,11 +509,26 @@ async fn audit_charter_ledger(
     Ok(Json(serde_json::to_value(report).unwrap()))
 }
 
+async fn get_system_capabilities(
+    State(store): State<PgStore>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let matrix = store.get_capability_matrix().await?;
+    Ok(Json(serde_json::to_value(matrix).unwrap()))
+}
+
+async fn get_system_policy(
+    State(store): State<PgStore>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(serde_json::to_value(store.loaded_policy()).unwrap()))
+}
+
 pub(super) fn routes() -> Router<PgStore> {
     Router::new()
         .route("/", get(index_html))
         .route("/assets/styles.css", get(styles_css))
         .route("/assets/app.js", get(app_js))
+        .route("/api/v2/system/capabilities", get(get_system_capabilities))
+        .route("/api/v2/system/policy", get(get_system_policy))
         .route("/api/v2/daily-brief/list", get(list_daily_briefs))
         .route("/api/v2/daily-brief/rotation", get(get_mainline_rotation))
         .route("/api/v2/daily-brief/scorecard", get(get_signal_scorecard))
