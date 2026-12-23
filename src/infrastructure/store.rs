@@ -102,6 +102,7 @@ pub struct PgStore {
     pub(crate) rotation_cache: Arc<LruCache<RotationCacheKey, MainlineRotationResponse>>,
     pub(crate) rotation_body_cache: Arc<LruCache<RotationCacheKey, CachedHttpBody>>,
     pub(crate) brief_response_cache: Arc<LruCache<BriefResponseCacheKey, CachedHttpBody>>,
+    pub(crate) compact_brief_cache: Arc<LruCache<BriefResponseCacheKey, CachedHttpBody>>,
     pub(crate) markdown_cache: Arc<LruCache<String, CachedHttpBody>>,
     pub(crate) xray_body_cache: Arc<LruCache<XrayCacheKey, CachedHttpBody>>,
     pub(crate) similar_news_cache: Arc<LruCache<SimilarNewsCacheKey, CachedHttpBody>>,
@@ -143,6 +144,7 @@ impl PgStore {
             rotation_cache: Arc::new(LruCache::new(32)),
             rotation_body_cache: Arc::new(LruCache::new(32)),
             brief_response_cache: Arc::new(LruCache::new(32)),
+            compact_brief_cache: Arc::new(LruCache::new(64)),
             markdown_cache: Arc::new(LruCache::new(48)),
             xray_body_cache: Arc::new(LruCache::new(64)),
             similar_news_cache: Arc::new(LruCache::new(64)),
@@ -212,6 +214,21 @@ impl PgStore {
         body: CachedHttpBody,
     ) {
         self.brief_response_cache.insert(key, body);
+    }
+
+    pub(crate) fn get_cached_compact_brief(
+        &self,
+        key: &BriefResponseCacheKey,
+    ) -> Option<CachedHttpBody> {
+        self.compact_brief_cache.get(key)
+    }
+
+    pub(crate) fn put_cached_compact_brief(
+        &self,
+        key: BriefResponseCacheKey,
+        body: CachedHttpBody,
+    ) {
+        self.compact_brief_cache.insert(key, body);
     }
 
     /// Idempotent bi-temporal merge-upsert for a fine-grained CLS concept board & constituent list.

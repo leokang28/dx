@@ -340,7 +340,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     store.persist_daily_brief(&weekend_brief).await.unwrap();
 
     // 4. Exercise ALL HTTP terminal routes!
-    let app = router(store);
+    let app = router(store.clone());
 
     // Embedded Web UI assets (3-tab clean terminal, zero 2025 archive clutter)
     let html_resp = app
@@ -618,6 +618,50 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
     assert_eq!(audit_json["trades"][0]["compliant"], true);
 
     // System capabilities matrix (11 atomic capabilities) & active policy endpoints (RFC-0006/0007)
+    // Compact Daily Brief Summary (< 20 KiB, RFC-0009 §3.2) & range-aware cache probe invariance (§4)
+    let compact_uri = format!("/api/v2/daily-brief/compact?date={day1}");
+    let compact_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&compact_uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compact_resp.status(), StatusCode::OK);
+    let compact_bytes = to_bytes(compact_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(
+        compact_bytes.len() < 20 * 1024,
+        "compact brief exceeded 20 KiB: {} bytes",
+        compact_bytes.len()
+    );
+    let compact_json: Value = serde_json::from_slice(&compact_bytes).unwrap();
+    assert_eq!(compact_json["schema_version"], "dx-brief-compact-v1");
+    assert_eq!(compact_json["report_date"], day1.to_string());
+    assert!(!compact_json["top_mainlines"].as_array().unwrap().is_empty());
+
+    // Range-aware probe invariance: ingesting a later trading day MUST NOT change historical probe max_ingested.
+    let probe_d1_before = store.probe_daily_brief_cache_key(Some(day1)).await.unwrap();
+    let mut future_brief = store.get_daily_brief(Some(day2)).await.unwrap();
+    let future_day = day2 + chrono::Duration::days(2);
+    future_brief.report_date = future_day;
+    future_brief.market_session_date = future_day;
+    future_brief.is_trading_day = true;
+    future_brief.content_hash = dx::domain::daily_brief::compute_brief_hash(&future_brief).unwrap();
+    store.persist_daily_brief(&future_brief).await.unwrap();
+
+    let probe_d1_after = store.probe_daily_brief_cache_key(Some(day1)).await.unwrap();
+    let probe_latest_after = store.probe_daily_brief_cache_key(None).await.unwrap();
+    assert_eq!(
+        probe_d1_before.max_ingested, probe_d1_after.max_ingested,
+        "historical date cache probe must remain invariant when T+1 is ingested"
+    );
+    assert_eq!(probe_latest_after.report_date, future_brief.report_date);
+    assert!(probe_latest_after.max_ingested > probe_d1_after.max_ingested);
     let cap_json = body_json(
         app.clone()
             .oneshot(

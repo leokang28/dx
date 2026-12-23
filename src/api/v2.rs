@@ -3,9 +3,10 @@ use super::error::{ApiError, json_rejection};
 use crate::{
     domain::{
         daily_brief::{
-            PrevDayReconciliation, PrevDayWatchReconciliationItem, build_market_anchors,
-            build_next_day_watchlist_full, build_next_day_watchlist_with_lights,
-            evaluate_charter_position_tier_with_lights, evaluate_macro_lights,
+            PrevDayReconciliation, PrevDayWatchReconciliationItem,
+            build_compact_daily_brief_summary, build_market_anchors, build_next_day_watchlist_full,
+            build_next_day_watchlist_with_lights, evaluate_charter_position_tier_with_lights,
+            evaluate_macro_lights,
         },
         error::DomainError,
         ledger_audit::LedgerAuditOptions,
@@ -338,6 +339,51 @@ async fn get_daily_brief(
     Ok(body.into_response("application/json", accepts_gzip(&headers)))
 }
 
+async fn get_daily_brief_compact(
+    State(store): State<PgStore>,
+    headers: HeaderMap,
+    q: Result<Query<DailyBriefQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let q = query_ok(q)?;
+    let probe = store.probe_daily_brief_cache_key(q.date).await?;
+    let cache_key = (
+        probe.content_hash.clone(),
+        probe.prev_content_hash.clone(),
+        probe.max_ingested,
+    );
+    if let Some(cached) = store.get_cached_compact_brief(&cache_key) {
+        return Ok(cached.into_response("application/json", accepts_gzip(&headers)));
+    }
+    let flight_key = format!(
+        "compact:{}:{:?}:{:?}",
+        probe.content_hash, probe.prev_content_hash, probe.max_ingested
+    );
+    let _flight = store.singleflight.lock(&flight_key).await;
+    if let Some(cached) = store.get_cached_compact_brief(&cache_key) {
+        return Ok(cached.into_response("application/json", accepts_gzip(&headers)));
+    }
+
+    let (brief_res, macro_history) = tokio::join!(
+        store.get_daily_brief(Some(probe.report_date)),
+        store.load_recent_macro_history(probe.market_session_date, 121),
+    );
+    let brief = brief_res?;
+    let body = tokio::task::spawn_blocking(move || {
+        let lights = evaluate_macro_lights(&brief, &macro_history);
+        let wl = build_next_day_watchlist_with_lights(&brief, Some(&lights));
+        let summary = build_compact_daily_brief_summary(&brief, &lights, &wl);
+        let plain = Bytes::from(serde_json::to_vec(&summary).unwrap_or_default());
+        CachedHttpBody::from_bytes(plain)
+    })
+    .await
+    .map_err(|_| {
+        ApiError(DomainError::new("internal", "daily_brief", "compact encode failed").into())
+    })?;
+
+    store.put_cached_compact_brief(cache_key, body.clone());
+    Ok(body.into_response("application/json", accepts_gzip(&headers)))
+}
+
 async fn get_daily_brief_markdown(
     State(store): State<PgStore>,
     headers: HeaderMap,
@@ -533,6 +579,7 @@ pub(super) fn routes() -> Router<PgStore> {
         .route("/api/v2/daily-brief/rotation", get(get_mainline_rotation))
         .route("/api/v2/daily-brief/scorecard", get(get_signal_scorecard))
         .route("/api/v2/daily-brief/latest", get(get_daily_brief))
+        .route("/api/v2/daily-brief/compact", get(get_daily_brief_compact))
         .route(
             "/api/v2/daily-brief/markdown",
             get(get_daily_brief_markdown),

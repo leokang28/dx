@@ -2,6 +2,7 @@
 //! Strictly point-in-time (`<= as_of`): split into focused submodules preserving
 //! exact public exports and sealed `content_hash` compatibility.
 mod builder;
+mod compact;
 mod heat_and_sentiment;
 mod macro_lights;
 mod markdown;
@@ -11,6 +12,11 @@ mod types;
 mod watchlist;
 
 pub use builder::{build_daily_linkage_brief, build_daily_linkage_brief_with_microstructure};
+pub use compact::{
+    COMPACT_BRIEF_SCHEMA_VERSION, CompactDailyBriefSummary, CompactEmergingClue,
+    CompactMacroLights, CompactMainlineItem, CompactMarketPulse, CompactWatchItem,
+    NORMALIZED_BRIEF_SCHEMA_VERSION, NormalizedBriefEnvelope, build_compact_daily_brief_summary,
+};
 pub use heat_and_sentiment::classify_sentiment_stage;
 use heat_and_sentiment::{
     RawHeatMetrics, StockSnapshot, attach_heat_scores, build_mainline_families,
