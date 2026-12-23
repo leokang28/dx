@@ -135,6 +135,15 @@ enum Command {
         #[arg(long)]
         file: std::path::PathBuf,
     },
+    /// 无副作用外部数据与服务契约一致性验收（含外部 RAG PIT `before` 防泄漏阻断探针）。
+    VerifyDeps {
+        #[arg(long)]
+        deploy_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        env_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        skip_db: bool,
+    },
 }
 
 #[tokio::main]
@@ -180,12 +189,47 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    if let Command::VerifyDeps {
+        deploy_file,
+        env_file,
+        skip_db,
+    } = args.command
+    {
+        let deploy =
+            dx::infrastructure::deploy_config::DxDeployConfig::load(deploy_file.as_deref())?;
+        let pool = if !skip_db {
+            match args.database_url.as_deref() {
+                Some(url) if !url.trim().is_empty() => Some(database::connect(url).await?),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let report = dx::infrastructure::verify_deps::run_verify_deps(
+            pool.as_ref(),
+            &deploy,
+            env_file.as_deref(),
+        )
+        .await;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report.overall == dx::infrastructure::verify_deps::VerifyCheckStatus::Fail {
+            anyhow::bail!(
+                "verify-deps failed ({} failed, {} warned, {} passed)",
+                report.failed,
+                report.warned,
+                report.passed
+            );
+        }
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
     let pool = database::connect(&database_url).await?;
     match args.command {
-        Command::AuditPit { .. } | Command::PolicyCheck { .. } => unreachable!(),
+        Command::AuditPit { .. } | Command::PolicyCheck { .. } | Command::VerifyDeps { .. } => {
+            unreachable!()
+        }
         Command::ConceptsImport { file } => {
             let store = PgStore::new(pool);
             let report = store.import_concepts_file(&file).await?;

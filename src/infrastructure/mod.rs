@@ -13,3 +13,4 @@ pub mod ports;
 pub mod source_database;
 pub mod stock_xray;
 pub mod store;
+pub mod verify_deps;
