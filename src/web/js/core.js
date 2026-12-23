@@ -85,6 +85,354 @@ function renderSystemCapabilitiesPill(caps) {
   el.className = `cap-pill num ${tone}`;
   el.setAttribute("data-tip", tip);
   el.textContent = `${caps.deploy_profile} ${s.usable || 0}/${caps.capabilities.length}${s.degraded ? ` · 降${s.degraded}` : ""}`;
+  renderControlledSlot("topbar.status.extra", $("#slot-topbar-status-extra"), { capabilities: caps, policy: state.systemPolicy });
+}
+
+// ==================== Wave 3 Track D: Controlled UI Slots (RFC-0012 §3) ====================
+const ALLOWED_UI_SLOTS = Object.freeze([
+  "topbar.status.extra",
+  "daily.overview.extra",
+  "daily.board.extra",
+  "xray.panels.extra",
+]);
+const _slotItems = new Map(ALLOWED_UI_SLOTS.map((name) => [name, []]));
+
+function registerControlledSlot(item) {
+  if (!item || typeof item !== "object") return false;
+  const id = typeof item.id === "string" ? item.id.trim() : "";
+  const slot = typeof item.slot === "string" ? item.slot.trim() : "";
+  if (!id || !_slotItems.has(slot) || typeof item.render !== "function") return false;
+  const list = _slotItems.get(slot);
+  const idx = list.findIndex((x) => x.id === id);
+  const normalized = {
+    id,
+    slot,
+    order: typeof item.order === "number" && Number.isFinite(item.order) ? item.order : 100,
+    render: item.render,
+  };
+  if (idx >= 0) list[idx] = normalized;
+  else list.push(normalized);
+  return true;
+}
+
+function renderControlledSlot(slotName, containerEl, ctx) {
+  if (!containerEl || !_slotItems.has(slotName)) return;
+  const list = [..._slotItems.get(slotName)].sort(
+    (a, b) => a.order - b.order || a.id.localeCompare(b.id)
+  );
+  containerEl.innerHTML = "";
+  if (!list.length) {
+    containerEl.classList.add("hidden");
+    return;
+  }
+  containerEl.classList.remove("hidden");
+  for (const item of list) {
+    const mount = document.createElement("div");
+    mount.className = "slot-item";
+    mount.dataset.slotId = item.id;
+    try {
+      item.render(mount, ctx || {});
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : "render error";
+      mount.innerHTML = `<div class="slot-err-card">扩展项异常 [${esc(item.id)}]: ${esc(msg)}</div>`;
+    }
+    containerEl.appendChild(mount);
+  }
+}
+
+// ==================== Wave 3 Track D: Zero-Eval Display Expression Engine (RFC-0012 §4) ====================
+const DISPLAY_EXPR_MAX_LEN = 120;
+const DISPLAY_EXPR_MAX_DEPTH = 8;
+const SAFE_MATH_FNS = Object.assign(Object.create(null), {
+  abs: (a) => Math.abs(a),
+  round: (a, d = 0) => {
+    const p = Math.pow(10, Math.min(6, Math.max(0, Math.trunc(d))));
+    return Math.round(a * p) / p;
+  },
+  floor: (a) => Math.floor(a),
+  ceil: (a) => Math.ceil(a),
+  min: (...args) => (args.length ? Math.min(...args) : NaN),
+  max: (...args) => (args.length ? Math.max(...args) : NaN),
+  clamp: (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
+  sqrt: (a) => (a < 0 ? NaN : Math.sqrt(a)),
+  log10: (a) => (a <= 0 ? NaN : Math.log10(a)),
+});
+
+function tokenizeDisplayExpr(src) {
+  const tokens = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+      i += 1;
+      continue;
+    }
+    if ((ch >= "0" && ch <= "9") || (ch === "." && i + 1 < n && src[i + 1] >= "0" && src[i + 1] <= "9")) {
+      let j = i;
+      let dots = 0;
+      while (j < n && ((src[j] >= "0" && src[j] <= "9") || src[j] === ".")) {
+        if (src[j] === ".") dots += 1;
+        j += 1;
+      }
+      if (dots > 1) return null;
+      const num = Number(src.slice(i, j));
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ t: "num", v: num });
+      i = j;
+      continue;
+    }
+    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_") {
+      let j = i;
+      while (j < n && /[a-zA-Z0-9_]/.test(src[j])) j += 1;
+      tokens.push({ t: "id", v: src.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if ("+-*/%(),".includes(ch)) {
+      tokens.push({ t: "op", v: ch });
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+function evalDisplayExpr(expr, x) {
+  if (typeof expr !== "string") return null;
+  const trimmed = expr.trim();
+  if (!trimmed || trimmed.length > DISPLAY_EXPR_MAX_LEN) return null;
+  if (typeof x !== "number" || !Number.isFinite(x)) return null;
+  const tokens = tokenizeDisplayExpr(trimmed);
+  if (!tokens || !tokens.length) return null;
+
+  let pos = 0;
+  const peek = () => tokens[pos] || null;
+  const next = () => tokens[pos++] || null;
+
+  function parseExpr(depth) {
+    if (depth > DISPLAY_EXPR_MAX_DEPTH) return null;
+    let left = parseTerm(depth);
+    if (left === null) return null;
+    while (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+      const op = next().v;
+      const right = parseTerm(depth);
+      if (right === null) return null;
+      left = op === "+" ? left + right : left - right;
+      if (!Number.isFinite(left)) return null;
+    }
+    return left;
+  }
+
+  function parseTerm(depth) {
+    if (depth > DISPLAY_EXPR_MAX_DEPTH) return null;
+    let left = parseUnary(depth);
+    if (left === null) return null;
+    while (peek() && peek().t === "op" && (peek().v === "*" || peek().v === "/" || peek().v === "%")) {
+      const op = next().v;
+      const right = parseUnary(depth);
+      if (right === null) return null;
+      if ((op === "/" || op === "%") && right === 0) return null;
+      left = op === "*" ? left * right : op === "/" ? left / right : left % right;
+      if (!Number.isFinite(left)) return null;
+    }
+    return left;
+  }
+
+  function parseUnary(depth) {
+    if (depth > DISPLAY_EXPR_MAX_DEPTH) return null;
+    if (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+      const op = next().v;
+      const val = parseUnary(depth + 1);
+      if (val === null) return null;
+      return op === "-" ? -val : val;
+    }
+    return parsePrimary(depth);
+  }
+
+  function parsePrimary(depth) {
+    if (depth > DISPLAY_EXPR_MAX_DEPTH) return null;
+    const tok = peek();
+    if (!tok) return null;
+    if (tok.t === "num") {
+      next();
+      return tok.v;
+    }
+    if (tok.t === "op" && tok.v === "(") {
+      next();
+      const inner = parseExpr(depth + 1);
+      if (inner === null || !peek() || peek().t !== "op" || peek().v !== ")") return null;
+      next();
+      return inner;
+    }
+    if (tok.t === "id") {
+      next();
+      if (peek() && peek().t === "op" && peek().v === "(") {
+        if (!Object.prototype.hasOwnProperty.call(SAFE_MATH_FNS, tok.v)) return null;
+        const fn = SAFE_MATH_FNS[tok.v];
+        next(); // consume '('
+        const args = [];
+        if (!(peek() && peek().t === "op" && peek().v === ")")) {
+          while (true) {
+            const arg = parseExpr(depth + 1);
+            if (arg === null) return null;
+            args.push(arg);
+            if (args.length > 6) return null;
+            if (peek() && peek().t === "op" && peek().v === ",") {
+              next();
+              continue;
+            }
+            break;
+          }
+        }
+        if (!peek() || peek().t !== "op" || peek().v !== ")") return null;
+        next(); // consume ')'
+        const out = fn(...args);
+        return typeof out === "number" && Number.isFinite(out) ? out : null;
+      }
+      if (tok.v === "x") return x;
+      return null;
+    }
+    return null;
+  }
+
+  const res = parseExpr(0);
+  if (res === null || pos !== tokens.length || !Number.isFinite(res)) return null;
+  return res;
+}
+
+function formatDisplayTemplate(val, template, colorMode = "neutral") {
+  if (!isNum(val)) return `<span class="c-muted">—</span>`;
+  const formattedNum = Number.isInteger(val) ? String(val) : val.toFixed(2);
+  const text = typeof template === "string" && template.includes("{n}")
+    ? template.replace(/\{n\}/g, formattedNum)
+    : formattedNum;
+  let cls = "c-sub";
+  if (colorMode === "sign") cls = val > 0 ? "c-up" : val < 0 ? "c-down" : "c-sub";
+  else if (colorMode === "invert") cls = val > 0 ? "c-down" : val < 0 ? "c-up" : "c-sub";
+  return `<span class="num ${cls}">${esc(text)}</span>`;
+}
+
+function formatSyntheticColumn(row, template, allowedKeys) {
+  if (!row || typeof template !== "string" || !Array.isArray(allowedKeys)) return "—";
+  const allowSet = new Set(allowedKeys);
+  return esc(
+    template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) => {
+      if (!allowSet.has(key) || !Object.prototype.hasOwnProperty.call(row, key)) return "—";
+      const v = row[key];
+      return v === null || v === undefined || v === "" ? "—" : String(v);
+    })
+  );
+}
+
+// ==================== Wave 3 Track D: URL Hash Sync & Non-Sensitive LocalStorage (RFC-0012 §5) ====================
+const UI_PREFS_STORAGE_KEY = "dx.ui.v1";
+const VALID_TABS = new Set(["daily", "sentiment", "rotation", "xray", "scorecard", "audit"]);
+let _suppressHashSync = false;
+
+function loadUiPrefs() {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
+    if (!raw) return;
+    const prefs = JSON.parse(raw);
+    if (!prefs || typeof prefs !== "object") return;
+    if (typeof prefs.rankMode === "string") state.rankMode = prefs.rankMode;
+    if (typeof prefs.stockSort === "string") state.stockSort = prefs.stockSort;
+    if (typeof prefs.overviewVisualMode === "string") state.overviewVisualMode = prefs.overviewVisualMode;
+    if (typeof prefs.rotationDays === "number" && Number.isFinite(prefs.rotationDays)) state.rotationDays = prefs.rotationDays;
+    if (typeof prefs.xrayDays === "number" && Number.isFinite(prefs.xrayDays)) state.xrayDays = prefs.xrayDays;
+    if (typeof prefs.scorecardDays === "number" && Number.isFinite(prefs.scorecardDays)) state.scorecardDays = prefs.scorecardDays;
+    if (typeof prefs.scorecardGroup === "string") state.scorecardGroup = prefs.scorecardGroup;
+    if (typeof prefs.scorecardRegime === "string") state.scorecardRegime = prefs.scorecardRegime;
+  } catch (_) {
+    // Graceful fallback when localStorage is unavailable or corrupted.
+  }
+}
+
+function saveUiPrefs() {
+  try {
+    if (typeof localStorage === "undefined") return;
+    // Privacy redline (RFC-0012 §5.3): STRICTLY persist non-sensitive UI view preferences ONLY;
+    // NEVER store auditLedgerText, auditFilename, auditCapitalWan, or auditData!
+    const payload = {
+      v: 1,
+      rankMode: state.rankMode,
+      stockSort: state.stockSort,
+      overviewVisualMode: state.overviewVisualMode,
+      rotationDays: state.rotationDays,
+      xrayDays: state.xrayDays,
+      scorecardDays: state.scorecardDays,
+      scorecardGroup: state.scorecardGroup,
+      scorecardRegime: state.scorecardRegime,
+    };
+    localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(payload));
+  } catch (_) {
+    // Ignore quota/private-mode errors.
+  }
+}
+
+function parseUrlHash(hashStr) {
+  const raw = String(hashStr ?? (typeof location !== "undefined" ? location.hash : "")).replace(/^#/, "");
+  if (!raw) return {};
+  const params = new URLSearchParams(raw);
+  const out = {};
+  const tab = params.get("tab");
+  if (tab && VALID_TABS.has(tab)) out.tab = tab;
+  const date = params.get("date");
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.date = date;
+  const board = params.get("board");
+  if (board && /^[a-z0-9_.:-]{2,64}$/i.test(board)) out.board = board;
+  const symbol = params.get("symbol");
+  if (symbol && /^[0-9A-Za-z.]{4,16}$/.test(symbol)) out.symbol = symbol;
+  return out;
+}
+
+function syncUrlHash() {
+  if (_suppressHashSync || typeof history === "undefined" || typeof location === "undefined") return;
+  const params = new URLSearchParams();
+  if (state.activeTab && VALID_TABS.has(state.activeTab)) params.set("tab", state.activeTab);
+  if (state.selectedBriefDate) params.set("date", state.selectedBriefDate);
+  if (state.activeTab === "daily" && state.selectedBoardKey) params.set("board", state.selectedBoardKey);
+  if (state.activeTab === "xray" && state.xraySymbol) params.set("symbol", state.xraySymbol);
+  const nextHash = `#${params.toString()}`;
+  if (location.hash !== nextHash) {
+    try {
+      history.replaceState(null, "", nextHash);
+    } catch (_) {
+      // ignore sandboxed history errors
+    }
+  }
+}
+
+function applyUiPrefsToControls() {
+  $$("#rank-mode-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.rankMode));
+  $$("#stock-sort-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.sort === state.stockSort));
+  $$("#overview-chart-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.vmode === state.overviewVisualMode));
+  $$("#rotation-days-tabs .seg").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === state.rotationDays));
+  $$("#xray-days-tabs .seg").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === state.xrayDays));
+  $$("#scorecard-days-tabs .seg").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === state.scorecardDays));
+  $$("#sc-group-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.scgroup === state.scorecardGroup));
+  $$("#sc-regime-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.regime === state.scorecardRegime));
+}
+
+if (typeof window !== "undefined") {
+  window.DX_SLOTS = Object.freeze({
+    allowedSlots: ALLOWED_UI_SLOTS,
+    register: registerControlledSlot,
+    renderSlot: renderControlledSlot,
+  });
+  window.DX_EXPR = Object.freeze({
+    evalDisplayExpr,
+    formatDisplayTemplate,
+    formatSyntheticColumn,
+  });
+  window.DX_UI_STATE = Object.freeze({
+    parseUrlHash,
+    saveUiPrefs,
+    loadUiPrefs,
+  });
 }
 
 // ==================== Helpers ====================
@@ -393,6 +741,7 @@ function switchTab(tab) {
   } else if (tab === "scorecard") {
     if (!state.scorecardLoaded) loadScorecardTab();
   }
+  syncUrlHash();
 }
 
 function jumpToDailyBoard(reportDate, boardCode) {

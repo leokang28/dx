@@ -2923,3 +2923,26 @@ html, body {
   border-color: var(--line);
   background: transparent;
 }
+
+/* ================= Wave 3 Track D: Controlled UI Slots & Error Boundary ================= */
+.slot-host {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 10px;
+}
+
+.slot-host.slot-inline {
+  flex-direction: row;
+  align-items: center;
+  padding: 0;
+}
+
+.slot-err-card {
+  font-size: 11px;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px dashed rgba(239, 68, 68, 0.45);
+  border-radius: 4px;
+  padding: 4px 8px;
+}

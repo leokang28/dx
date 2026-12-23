@@ -130,6 +130,8 @@ async function loadStockXray(symbol) {
     if (seq !== xrayLoadSeq) return;
     state.xrayData = data;
     renderXrayView();
+    renderControlledSlot("xray.panels.extra", $("#slot-xray-panels-extra"), { xray: data, symbol });
+    syncUrlHash();
   } catch (err) {
     if (err && err.name === "AbortError") return;
     $("#xray-kline-chart").innerHTML = `<div class="empty-hint">个股透视加载失败: ${esc(err.message)}</div>`;

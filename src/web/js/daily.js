@@ -198,8 +198,10 @@ function renderDailyBrief() {
   renderMainlineFamilies();
   renderDarklineClues();
   renderBriefDisclosures();
+  renderControlledSlot("daily.overview.extra", $("#slot-daily-overview-extra"), { brief: b, rankMode: state.rankMode });
   renderConceptRank(true);
   renderDrilldown();
+  syncUrlHash();
   if (state.activeTab === "sentiment") renderSentimentTab();
 }
 
@@ -1140,9 +1142,11 @@ function renderDrilldown() {
   });
 
   renderDrillNews(board);
+  renderControlledSlot("daily.board.extra", $("#slot-daily-board-extra"), { brief: state.brief, board });
   renderBoardWatchlist(board);
   renderBoardStockChart(board);
   renderBoardStockTable(board);
+  syncUrlHash();
 }
 
 

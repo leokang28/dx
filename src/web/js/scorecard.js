@@ -363,6 +363,7 @@ $$("#scorecard-days-tabs .seg").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.scorecardDays = Number(btn.dataset.days) || 25;
     $$("#scorecard-days-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    saveUiPrefs();
     loadScorecardTab();
   });
 });
@@ -374,6 +375,7 @@ $$("#sc-group-tabs .seg").forEach((btn) => {
     state.scorecardVerdictFilter = "all";
     $$("#sc-group-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
     $$("#sc-verdict-filter .seg").forEach((b) => b.classList.toggle("active", b.dataset.svf === "all"));
+    saveUiPrefs();
     renderScorecardRuleList();
   });
 });
@@ -382,6 +384,7 @@ $$("#sc-regime-tabs .seg").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.scorecardRegime = btn.dataset.regime || "all";
     $$("#sc-regime-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    saveUiPrefs();
     loadScorecardTab();
   });
 });
@@ -411,6 +414,7 @@ $$("#rotation-days-tabs .seg").forEach((btn) => {
       sentTitle.textContent = `${label}短线情绪周期与赚钱效应`;
     }
     $$("#rotation-days-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    saveUiPrefs();
     loadRotationTab();
   });
 });
@@ -419,6 +423,7 @@ $$("#xray-days-tabs .seg").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.xrayDays = Number(btn.dataset.days) || 60;
     $$("#xray-days-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    saveUiPrefs();
     if (state.xraySymbol) loadStockXray(state.xraySymbol);
   });
 });
@@ -480,6 +485,7 @@ $$("#rank-mode-tabs .seg").forEach((btn) => {
     $$("#rank-mode-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
     const list = getBoardsForMode(state.rankMode);
     state.selectedBoardKey = list.length ? boardKey(list[0]) : "";
+    saveUiPrefs();
     renderConceptScatter();
     renderMainlineFamilies();
     renderConceptRank(true);
@@ -500,6 +506,7 @@ $$("#stock-sort-tabs .seg").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.stockSort = btn.dataset.sort;
     $$("#stock-sort-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    saveUiPrefs();
     const board = getAllBriefBoardsMap().get(state.selectedBoardKey);
     if (board) renderBoardStockTable(board);
   });

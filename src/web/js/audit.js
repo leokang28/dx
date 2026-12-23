@@ -578,7 +578,30 @@ $$("#audit-trade-sort .seg").forEach((btn) => {
   });
 });
 
-// ==================== Boot ====================
+// ==================== Boot (with Non-Sensitive LocalStorage + URL Hash Deep-Link Restore) ====================
+loadUiPrefs();
+applyUiPrefsToControls();
+const _initHash = parseUrlHash(location.hash);
+if (_initHash.board) state.selectedBoardKey = _initHash.board;
+if (_initHash.symbol) state.xraySymbol = _initHash.symbol;
+window.addEventListener("hashchange", () => {
+  const h = parseUrlHash(location.hash);
+  _suppressHashSync = true;
+  try {
+    if (h.date && h.date !== state.selectedBriefDate) loadDailyTab(h.date);
+    if (h.board && h.board !== state.selectedBoardKey) {
+      state.selectedBoardKey = h.board;
+      if (state.brief) renderDrilldown();
+    }
+    if (h.symbol && h.symbol !== state.xraySymbol) openStockXray(h.symbol);
+    else if (h.tab && h.tab !== state.activeTab) switchTab(h.tab);
+  } finally {
+    _suppressHashSync = false;
+  }
+});
 requestAnimationFrame(() => updateNavSlider(true));
 loadSystemStatusAndPolicy();
-loadDailyTab();
+loadDailyTab(_initHash.date || "");
+if (_initHash.tab && _initHash.tab !== "daily") {
+  switchTab(_initHash.tab);
+}
