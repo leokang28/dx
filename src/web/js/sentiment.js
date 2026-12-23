@@ -384,7 +384,7 @@ function renderSentimentLadder(s) {
       state.rankMode = "hot";
       $$("#rank-mode-tabs .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === "hot"));
       switchTab("daily");
-      renderRankList();
+      renderConceptRank();
       selectBoard(key);
     });
   });

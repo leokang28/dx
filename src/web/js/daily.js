@@ -196,6 +196,8 @@ function renderDailyBrief() {
 
   renderConceptScatter();
   renderMainlineFamilies();
+  renderDarklineClues();
+  renderBriefDisclosures();
   renderConceptRank(true);
   renderDrilldown();
   if (state.activeTab === "sentiment") renderSentimentTab();
@@ -432,8 +434,6 @@ function renderPulseRibbon(p, s) {
   if (charterBtn) charterBtn.addEventListener("click", () => openNextDayWatchlistModal());
   const sentBtn = $("#btn-ribbon-sentiment");
   if (sentBtn) sentBtn.addEventListener("click", () => switchTab("sentiment"));
-  const inflBtn = $("#btn-ribbon-inflection");
-  if (inflBtn) inflBtn.addEventListener("click", () => switchTab("sentiment"));
 
   const idxs = p.major_indices || [];
   const maxAbs = Math.max(0.015, ...idxs.map((x) => Math.abs(x.daily_ret || 0)));
@@ -860,7 +860,6 @@ function renderDrilldown() {
       ...topsAll.filter((s) => s.is_one_word).map((s) => s.streak_days || 1)
     );
     // Board anchor-leader status lamp ("龙头不倒热点不息")
-    let anchorStatusHtml = "";
     const sentBroken = (state.brief && state.brief.sentiment && state.brief.sentiment.broken_high_stocks) || [];
     const boardBrokenLeader = sentBroken.find((bs) =>
       (bs.primary_theme_code && bs.primary_theme_code === board.board_code)
@@ -869,55 +868,172 @@ function renderDrilldown() {
     const nonStLeader = topsAll
       .filter((s) => !String(s.security_name || "").includes("ST") && (s.streak_days || 0) >= 2)
       .sort((a, b) => (b.streak_days || 0) - (a.streak_days || 0) || (b.amount_billion_cny || 0) - (a.amount_billion_cny || 0))[0];
+    const posPills = [];
+    const warnPills = [];
+    const negPills = [];
+    const factPills = [];
+    const makePill = (cls, sym, text, tip) =>
+      `<span class="trap-pill ${cls}" data-tip="${esc(tip)}">${sym ? `<span class="trap-sym">${sym}</span>` : ""}${text}</span>`;
+
     if (boardBrokenLeader && isNum(boardBrokenLeader.daily_ret) && boardBrokenLeader.daily_ret <= -0.07) {
-      anchorStatusHtml = `<span class="trap-pill high" data-tip="${esc(`昨日高标 ${esc(boardBrokenLeader.security_name)} 今日大跌 ${fmtPct(boardBrokenLeader.daily_ret, 1)}（负反馈预警），谨慎接力同题材后排`)}">锚标核按钮:${esc(boardBrokenLeader.security_name)}</span>`;
+      negPills.push(
+        makePill(
+          "neg",
+          "▼",
+          `锚标核按钮:${esc(boardBrokenLeader.security_name)}`,
+          `<b>负向硬雷 · 锚标核按钮</b><br/>昨日高标 ${esc(boardBrokenLeader.security_name)} 今日大跌 ${fmtPct(boardBrokenLeader.daily_ret, 1)}（负反馈预警），谨慎接力同题材后排`
+        )
+      );
     } else if (nonStLeader) {
       const st = nonStLeader.streak_days || 2;
       if (nonStLeader.is_one_word) {
-        anchorStatusHtml = `<span class="trap-pill info" data-tip="${esc(`板块最高标 ${esc(nonStLeader.security_name)} (${st}板一字加速)`)}">锚标:${esc(nonStLeader.security_name)}·一字加速</span>`;
+        if (st >= 3) {
+          warnPills.push(
+            makePill(
+              "warn",
+              "!",
+              `锚标:${esc(nonStLeader.security_name)}·${st}板一字`,
+              `<b>警惕一致 · 高位一字加速</b><br/>板块最高标 ${esc(nonStLeader.security_name)} (${st}板一字加速)，通道获利盘厚，谨防高位一致后分歧`
+            )
+          );
+        } else {
+          posPills.push(
+            makePill(
+              "pos",
+              "▲",
+              `锚标:${esc(nonStLeader.security_name)}·一字加速`,
+              `<b>正向支撑 · 启动期高度锚</b><br/>板块最高标 ${esc(nonStLeader.security_name)} (${st}板一字加速)，带动前排换手次强`
+            )
+          );
+        }
       } else if (nonStLeader.touched_limit_up_broken && !nonStLeader.is_limit_up_approx) {
-        anchorStatusHtml = `<span class="trap-pill medium" data-tip="${esc(`板块最高标 ${esc(nonStLeader.security_name)} (${st}板今日断板炸板分歧)`)}">锚标:${esc(nonStLeader.security_name)}·断板分歧</span>`;
+        warnPills.push(
+          makePill(
+            "warn",
+            "!",
+            `锚标:${esc(nonStLeader.security_name)}·断板分歧`,
+            `<b>分歧警示 · 锚标断板</b><br/>板块最高标 ${esc(nonStLeader.security_name)} (${st}板今日断板炸板分歧)，观察次日承接`
+          )
+        );
       } else if (nonStLeader.is_limit_up_approx && (nonStLeader.open_board_count || 0) >= 1) {
-        anchorStatusHtml = `<span class="trap-pill info" data-tip="${esc(`板块最高标 ${esc(nonStLeader.security_name)} (${st}板开板${nonStLeader.open_board_count}次换手回封)`)}">锚标:${esc(nonStLeader.security_name)}·换手分歧</span>`;
+        posPills.push(
+          makePill(
+            "pos",
+            "▲",
+            `锚标:${esc(nonStLeader.security_name)}·换手回封`,
+            `<b>正向支撑 · 充分换手回封</b><br/>板块最高标 ${esc(nonStLeader.security_name)} (${st}板开板${nonStLeader.open_board_count}次换手回封)`
+          )
+        );
       } else if (nonStLeader.is_limit_up_approx) {
-        anchorStatusHtml = `<span class="trap-pill info" data-tip="${esc(`板块最高标 ${esc(nonStLeader.security_name)} (${st}板换手晋级)`)}">锚标:${esc(nonStLeader.security_name)}·换手晋级</span>`;
+        posPills.push(
+          makePill(
+            "pos",
+            "▲",
+            `锚标:${esc(nonStLeader.security_name)}·换手晋级`,
+            `<b>正向支撑 · 锚标换手晋级</b><br/>板块最高标 ${esc(nonStLeader.security_name)} (${st}板换手晋级)`
+          )
+        );
       }
     }
+
     const isColdEvening = state.rankMode === "evening" && !board.front_run_risk && (board.limit_up_count || 0) < 2;
-    const hasTrapItems = tr && ((tr.flags && tr.flags.length) || tr.one_word_limit_up_count > 0);
-    if (hasTrapItems || ignitions.length || isColdEvening || anchorStatusHtml) {
-      trapEl.classList.remove("hidden", "caution", "healthy");
-      if (tr && tr.verdict === "healthy_divergence") trapEl.classList.add("healthy");
-      else if (!hasTrapItems || isColdEvening || (tr && tr.verdict === "caution")) trapEl.classList.add("caution");
-      const flagHtml = tr
-        ? (tr.flags || [])
-            .map(
-              (f) => `<span class="trap-pill ${esc(f.severity)}" data-tip="${esc(`<b>${esc(f.label)}</b><br/>${esc(f.detail)}`)}">${esc(f.label)}</span>`
-            )
-            .join("")
-        : "";
-      const divHtml = tr && tr.high_streak_divergence
-        ? `<span class="trap-pill divergence" data-tip="${esc(`<b>高标与后排撕裂提示</b><br/>板块内已走出 ${tr.max_streak_in_board} 板非ST高标，但整体/后排仍存在回落分歧；保留原警报防盲追后排，请分开观察前排连板与后排承接`)}">含${tr.max_streak_in_board}板高标·高后撕裂</span>`
-        : "";
-      const oneWordHtml = maxOwStreak >= 3
-        ? `<span class="trap-pill warning" data-tip="板块已有 ≥3板连续一字顶板，通道获利盘厚，警惕高位一致后分歧回撤（2年实证：≥3板一字板块换手T+3转负、大亏率18.2%）">${maxOwStreak}板高位一字·防一致</span>`
-        : maxOwStreak === 2
-          ? `<span class="trap-pill info" data-tip="板块启动期出现 2板一字高度锚（买不到），优先锁定同方向早盘(≤10:00)或2板可买换手次强">2板一字高度锚</span>`
-          : tr && tr.one_word_limit_up_count > 0
-            ? `<span class="trap-pill info" data-tip="仅首板孤立一字（未打出连板高度，不作板块锚定依据）">首板一字×${tr.one_word_limit_up_count}</span>`
-            : "";
-      const eveNoteHtml = isColdEvening
-        ? `<span class="trap-pill info" data-tip="2年2305笔实证：脱离盘面资金的纯晚间低位催化次日超额-0.06%，仅作次日早盘竞价资金认账验证，切勿盲追">纯晚间催化·待次日竞价确认</span>`
-        : "";
-      const igniteHtml = ignitions.length
-        ? `<span class="trap-pill ignite" data-tip="按分钟线首封时间先后排序的板块点火/日内先锋">点火：${esc(ignitions.slice(0, 3).join(" → "))}</span>`
-        : "";
-      const prefix = tr && tr.verdict === "healthy_divergence"
-        ? `<span class="c-cyan">分歧：</span>`
-        : tr && tr.flags && tr.flags.length
-          ? `<span class="c-muted">排雷：</span>`
-          : `<span class="c-muted">结构：</span>`;
-      trapEl.innerHTML = prefix + anchorStatusHtml + flagHtml + divHtml + oneWordHtml + eveNoteHtml + igniteHtml +
+    const isHealthyDiv = !!(tr && tr.verdict === "healthy_divergence");
+
+    if (tr && tr.flags && tr.flags.length) {
+      for (const f of tr.flags) {
+        const isHardNeg = f.severity === "high" && !(isHealthyDiv && f.code === "intraday_fade");
+        if (isHardNeg) {
+          negPills.push(
+            makePill("neg", "▼", esc(f.label), `<b>负向硬雷 · ${esc(f.label)}</b><br/>${esc(f.detail)}`)
+          );
+        } else {
+          warnPills.push(
+            makePill("warn", "!", esc(f.label), `<b>警示/分歧 · ${esc(f.label)}</b><br/>${esc(f.detail)}`)
+          );
+        }
+      }
+    }
+    if (tr && tr.high_streak_divergence) {
+      warnPills.push(
+        makePill(
+          "warn",
+          "!",
+          `含${tr.max_streak_in_board}板高标·高后撕裂`,
+          `<b>分歧警示 · 高标与后排撕裂</b><br/>板块内已走出 ${tr.max_streak_in_board} 板非ST高标，但整体/后排仍存在回落分歧；请分开观察前排连板与后排承接`
+        )
+      );
+    }
+    if (maxOwStreak >= 3) {
+      warnPills.push(
+        makePill(
+          "warn",
+          "!",
+          `${maxOwStreak}板高位一字·防一致`,
+          "<b>警示 · 高位一致防回撤</b><br/>板块已有 ≥3板连续一字顶板，通道获利盘厚，警惕高位一致后分歧回撤（实证：≥3板一字板块换手T+3转负）"
+        )
+      );
+    } else if (maxOwStreak === 2) {
+      posPills.push(
+        makePill(
+          "pos",
+          "▲",
+          "2板一字高度锚",
+          "<b>正向支撑 · 启动期2板一字锚</b><br/>板块启动期出现 2板一字高度锚（买不到），优先锁定同方向早盘(≤10:00)或2板可买换手次强"
+        )
+      );
+    } else if (tr && tr.one_word_limit_up_count > 0) {
+      factPills.push(
+        makePill(
+          "fact",
+          "",
+          `首板一字×${tr.one_word_limit_up_count}`,
+          "<b>客观事实</b><br/>仅首板孤立一字（未打出连板高度，不作板块锚定依据）"
+        )
+      );
+    }
+    if (isColdEvening) {
+      warnPills.push(
+        makePill(
+          "warn",
+          "!",
+          "纯晚间催化·待竞价确认",
+          "<b>警示 · 纯晚间低位催化</b><br/>大样本实证：脱离盘面资金的纯晚间低位催化次日超额接近0，仅作次日早盘竞价资金认账验证，切勿盲追"
+        )
+      );
+    }
+    if (ignitions.length) {
+      factPills.push(
+        makePill(
+          "fact",
+          "",
+          `点火：${esc(ignitions.slice(0, 3).join(" → "))}`,
+          "<b>客观事实 · 点火时序</b><br/>按分钟线首封时间先后排序的板块点火/日内先锋"
+        )
+      );
+    }
+
+    const groups = [posPills, warnPills, negPills, factPills].filter((g) => g.length > 0);
+    if (groups.length > 0) {
+      trapEl.classList.remove("hidden", "caution", "healthy", "has-neg", "has-warn", "has-pos");
+      if (negPills.length > 0) trapEl.classList.add("has-neg");
+      else if (warnPills.length > 0) trapEl.classList.add("has-warn");
+      else if (posPills.length > 0) trapEl.classList.add("has-pos");
+
+      const prefixLbl = isHealthyDiv
+        ? "分歧："
+        : negPills.length > 0 && posPills.length === 0
+          ? "排雷："
+          : "诊断：";
+      const prefixTip = esc(
+        "<b>色标统一说明（与顶部三灯同源）</b><br/>" +
+          "<span style='color:#f87171;'>红 ▲</span> 正向支撑（多头加分）<br/>" +
+          "<span style='color:#f1c46b;'>黄 !</span> 分歧/警示（谨慎观察）<br/>" +
+          "<span style='color:#34d399;'>绿 ▼</span> 负向硬雷（证伪/高风险）<br/>" +
+          "<span style='color:#a1a1aa;'>灰 ·</span> 客观盘面事实（点火序/计数）"
+      );
+      const prefix = `<span class="c-muted" style="cursor:help;" data-tip="${prefixTip}">${prefixLbl}</span>`;
+      const bodyHtml = groups.map((g) => g.join("")).join(`<span class="trap-sep"></span>`);
+      trapEl.innerHTML = prefix + bodyHtml +
         (tr && isNum(tr.broken_board_rate) && tr.broken_limit_up_count > 0
           ? `<span class="pane-meta num" style="margin-left:auto;">炸板 ${tr.broken_limit_up_count}家 (${(tr.broken_board_rate * 100).toFixed(0)}%)</span>`
           : "");
@@ -1102,7 +1218,90 @@ function renderDrillNews(board) {
   });
 }
 
+let similarNewsAbort = null;
+let similarNewsReqSeq = 0;
+
+function abortSimilarNewsRequest() {
+  if (similarNewsAbort) {
+    similarNewsAbort.abort();
+    similarNewsAbort = null;
+  }
+  similarNewsReqSeq += 1;
+}
+
+function renderDarklineClues() {
+  const host = $("#darkline-clue-strip");
+  const b = state.brief;
+  if (!host) return;
+  const clues = b && Array.isArray(b.emerging_clues) ? b.emerging_clues : [];
+  if (state.rankMode === "sw" || !clues.length) {
+    host.innerHTML = "";
+    host.classList.add("hidden");
+    return;
+  }
+  const srcLabel = (s) => {
+    if (s === "news_co_mention") return "新闻共现";
+    if (s === "niche_concept") return "细分概念";
+    if (s === "assoc_desc") return "业务聚类";
+    return s || "探索";
+  };
+  const chips = clues
+    .slice(0, 4)
+    .map((c) => {
+      const stocks = c.stocks || [];
+      const firstSym = stocks[0] ? stocks[0].security_id : "";
+      const names = stocks
+        .slice(0, 4)
+        .map((st) => `${st.security_name}${st.streak_days >= 2 ? `(${st.streak_days}板)` : st.is_limit_up ? "(停)" : ""}`)
+        .join(" · ");
+      const actionable = (c.actionable_candidates || []).length > 0;
+      const tip = esc(
+        `<b>探索性暗线：${c.clue_phrase}</b>（${srcLabel(c.clue_source)} · 非主线前排萌芽）<br/>` +
+          `强股 ${c.stock_count} 只（涨停 ${c.limit_up_count} · 最高 ${c.max_streak}板 · 合计 ${fmtYi(c.total_amount_yi)}）<br/>` +
+          `${actionable ? `可换手载体：${c.actionable_candidates.join(" · ")}` : "当前偏一字/观望，留意后续换手放量"}<br/>` +
+          (names ? `关联标的：${names}<br/>` : "") +
+          (c.sample_evidence ? `<span style="color:#a1a1aa;">线索：${c.sample_evidence.slice(0, 110)}</span>` : "") +
+          (firstSym ? `<br/><span style="color:#7dd3fc;">点击进入首只标的个股透视</span>` : "")
+      );
+      return `
+        <button class="darkline-chip ${actionable ? "actionable" : ""}" data-dl-sym="${esc(firstSym)}" data-tip="${tip}">
+          <span class="dl-tag">暗线</span>
+          <span class="dl-name">${esc(c.clue_phrase)}</span>
+          <span class="num c-amber">停${c.limit_up_count}</span>
+        </button>
+      `;
+    })
+    .join("");
+  host.innerHTML = `<span class="fam-lbl" title="探索性未校准暗线萌芽，独立于 Top-12 热板">暗线萌芽</span>${chips}`;
+  host.classList.remove("hidden");
+  host.querySelectorAll("[data-dl-sym]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const sym = el.getAttribute("data-dl-sym");
+      if (sym) openStockXray(sym);
+    });
+  });
+}
+
+function renderBriefDisclosures() {
+  const host = $("#brief-disclosure-strip");
+  const b = state.brief;
+  if (!host) return;
+  const list = b && Array.isArray(b.disclosures) ? b.disclosures.filter(Boolean) : [];
+  if (!list.length) {
+    host.innerHTML = "";
+    host.classList.add("hidden");
+    return;
+  }
+  const tip = esc(`<b>口径与边界披露 (${list.length}条)</b><br/>` + list.map((x, i) => `${i + 1}. ${x}`).join("<br/>"));
+  host.innerHTML = `<span class="disclosure-pill" data-tip="${tip}">口径披露 · ${list.length} 项边界说明（悬停查看）</span>`;
+  host.classList.remove("hidden");
+}
+
 async function openSimilarNewsModal(newsItem) {
+  if (similarNewsAbort) similarNewsAbort.abort();
+  const ac = new AbortController();
+  similarNewsAbort = ac;
+  const seq = ++similarNewsReqSeq;
   openModal(`历史类似催化检索 · ${newsItem.title.slice(0, 26)}…`, "正在向 knowledge-platform (87万新闻库) 检索历史相似催化...");
   try {
     const res = await apiJson("/api/v2/rag/similar-news", {
@@ -1114,7 +1313,9 @@ async function openSimilarNewsModal(newsItem) {
         exclude_public_id: newsItem.public_id,
         limit: 8,
       }),
+      signal: ac.signal,
     });
+    if (seq !== similarNewsReqSeq) return;
     if (!res.available) {
       $("#modal-body").textContent = `历史检索服务暂不可用：${res.note || "knowledge-platform 未连接"}`;
       return;
@@ -1139,6 +1340,8 @@ async function openSimilarNewsModal(newsItem) {
     });
     $("#modal-body").textContent = lines.join("\n");
   } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (seq !== similarNewsReqSeq) return;
     $("#modal-body").textContent = `检索失败：${err.message}`;
   }
 }

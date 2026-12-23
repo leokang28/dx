@@ -54,8 +54,15 @@ async function handleAuditFilePicked(file) {
   }
 }
 
+let auditAbort = null;
+let auditReqSeq = 0;
+
 async function runLedgerAudit() {
   if (!state.auditLedgerText) return;
+  if (auditAbort) auditAbort.abort();
+  const ac = new AbortController();
+  auditAbort = ac;
+  const seq = ++auditReqSeq;
   const btn = $("#btn-audit-run");
   const prevTxt = btn ? btn.textContent : "重算";
   if (btn) {
@@ -76,13 +83,17 @@ async function runLedgerAudit() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: ac.signal,
     });
+    if (seq !== auditReqSeq) return;
     state.auditData = data;
     renderAuditReport(data);
   } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (seq !== auditReqSeq) return;
     $("#audit-file-meta").textContent = `评测失败: ${err.message}`;
   } finally {
-    if (btn) {
+    if (seq === auditReqSeq && btn) {
       btn.disabled = false;
       btn.textContent = prevTxt;
     }

@@ -980,7 +980,7 @@ html, body {
   background: rgba(161, 161, 170, 0.45);
 }
 
-/* White-box One-Day-Trip / Trap Warning Strip in Pane B */
+/* White-box Diagnostic / Risk Strip in Pane B (Unified A-Share Polarity: Red+=Pos, Amber!=Warn, Green-=Neg, Neutral=Fact) */
 .trap-strip {
   flex-shrink: 0;
   display: flex;
@@ -988,35 +988,40 @@ html, body {
   flex-wrap: wrap;
   gap: 5px;
   padding: 5px 10px;
-  background: rgba(239, 68, 68, 0.06);
-  border-bottom: 1px solid rgba(239, 68, 68, 0.22);
+  background: rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--line);
+  border-left: 2px solid transparent;
   font-size: 11px;
 }
 
-.trap-strip.caution {
-  background: rgba(229, 169, 60, 0.06);
-  border-bottom-color: rgba(229, 169, 60, 0.24);
+.trap-strip.has-pos {
+  border-left-color: var(--up);
 }
 
-.trap-strip.healthy {
-  background: rgba(56, 189, 248, 0.06);
-  border-bottom-color: rgba(56, 189, 248, 0.24);
+.trap-strip.has-warn {
+  border-left-color: var(--amber);
 }
 
-.trap-pill.ignite {
-  background: rgba(244, 244, 245, 0.07);
-  border: 1px solid rgba(244, 244, 245, 0.22);
-  color: var(--ink);
+.trap-strip.has-neg {
+  border-left-color: var(--down);
 }
 
 .trap-strip.hidden {
   display: none;
 }
 
+.trap-sep {
+  width: 1px;
+  height: 11px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .trap-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 2px 6px;
   border-radius: 4px;
   font-size: 10.5px;
@@ -1026,22 +1031,39 @@ html, body {
   cursor: help;
 }
 
-.trap-pill.high {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
-  border: 1px solid rgba(239, 68, 68, 0.42);
+.trap-sym {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.9;
 }
 
-.trap-pill.medium {
-  background: rgba(229, 169, 60, 0.14);
-  color: #fcd34d;
-  border: 1px solid rgba(229, 169, 60, 0.36);
+.trap-pill.pos {
+  background: var(--up-bg);
+  color: var(--up-text);
+  border: 1px solid var(--up-line);
 }
 
+.trap-pill.warn,
+.trap-pill.medium,
 .trap-pill.warning {
-  background: rgba(249, 115, 22, 0.16);
-  color: #fdba74;
-  border: 1px solid rgba(249, 115, 22, 0.45);
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border: 1px solid var(--amber-line);
+}
+
+.trap-pill.neg,
+.trap-pill.high {
+  background: var(--down-bg);
+  color: var(--down-text);
+  border: 1px solid var(--down-line);
+}
+
+.trap-pill.fact,
+.trap-pill.ignite {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-weight: 500;
 }
 
 /* Compact 4-dot white-box aesthetic indicator (details on hover, zero clutter) */
@@ -1934,15 +1956,16 @@ html, body {
 }
 
 .trap-pill.divergence {
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.42);
-  color: #7dd3fc;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  color: var(--amber-text);
 }
 
 .trap-pill.info {
-  background: rgba(229, 169, 60, 0.12);
-  border: 1px solid rgba(229, 169, 60, 0.35);
-  color: var(--amber-text);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-weight: 500;
 }
 
 .ladder-camps-box {
@@ -2782,4 +2805,55 @@ html, body {
   .audit-charter-ref { grid-template-columns: 1fr; }
   .ribbon { height: auto; flex-wrap: wrap; padding: 8px 12px; }
   .pane-scroll { max-height: 420px; }
+}
+
+/* ================= Wave 0: Dark-Line Clues & Disclosures ================= */
+.darkline-strip,
+.disclosure-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.darkline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 169, 60, 0.28);
+  background: rgba(229, 169, 60, 0.08);
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.darkline-chip.actionable {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.darkline-chip:hover {
+  border-color: var(--amber);
+  background: rgba(229, 169, 60, 0.18);
+}
+
+.darkline-chip .dl-tag {
+  font-size: 9.5px;
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.disclosure-pill {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  padding: 1px 7px;
+  cursor: help;
 }

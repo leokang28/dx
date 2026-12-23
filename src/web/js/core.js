@@ -296,6 +296,7 @@ function openModal(title, text) {
 }
 
 function closeModal() {
+  if (typeof abortSimilarNewsRequest === "function") abortSimilarNewsRequest();
   $("#modal-backdrop").classList.add("hidden");
 }
 

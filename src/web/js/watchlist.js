@@ -1,8 +1,34 @@
-// Next-day watchlist selector, intraday ignition timeline, board strip, and global modal.
-// ---- Pure First-Principles Next-Day Watchlist Selector (Clean Strong Seals Only, No Padding) ----
+// Next-day watchlist selector (prefers backend single-source-of-truth `next_day_watchlist`),
+// intraday ignition timeline, board strip, and global modal.
 function selectBoardWatchlist(board) {
   if (!board || !Array.isArray(board.top_stocks) || !board.top_stocks.length) return [];
   const stocks = board.top_stocks;
+  // Prefer backend single-source-of-truth picks whenever this board is in `next_day_watchlist`.
+  const backendList = state.brief && Array.isArray(state.brief.next_day_watchlist) ? state.brief.next_day_watchlist : null;
+  if (backendList && backendList.length) {
+    const byId = new Map(stocks.map((s) => [s.security_id, s]));
+    const matched = backendList
+      .filter((w) => w.board_name === board.board_name)
+      .map((w) => ({
+        slot_kind: w.slot_kind,
+        slot_label: w.slot_label,
+        stock: byId.get(w.security_id) || {
+          security_id: w.security_id,
+          security_name: w.security_name,
+          close: w.close_px,
+          daily_ret: null,
+          ret_5d: isNum(w.ret_5d_bps) ? w.ret_5d_bps / 10000 : null,
+          amount_billion_cny: isNum(w.amount_billion_cny_x10) ? w.amount_billion_cny_x10 / 10 : 0,
+          first_seal_time: w.first_seal_time || null,
+          turnover_pct: w.turnover_pct,
+        },
+        board_name: board.board_name,
+        board_code: board.board_code,
+        streak: w.streak_days || 0,
+        note: w.watch_note || "",
+      }));
+    if (matched.length) return matched;
+  }
   const out = [];
   const used = new Set();
 
@@ -31,6 +57,7 @@ function selectBoardWatchlist(board) {
       ? 1
       : 0;
   const belongsToBoardDrive = (s) => {
+    if (s.theme_evidence === "independent") return false;
     if (!s.primary_theme_code) return true;
     if (s.primary_theme_code === board.board_code) return true;
     return Array.isArray(s.co_themes) && s.co_themes.includes(board.board_name);
@@ -202,65 +229,6 @@ function selectBoardWatchlist(board) {
   }
 
   return out;
-}
-
-// Trading Charter v1.0: 10cm non-limit-up core first-board candidates (factual 5d return, zero hard cutoff)
-function selectBoardLowFirstBoardCandidates(board, usedIds) {
-  if (!board || !Array.isArray(board.top_stocks) || !board.top_stocks.length) return [];
-  const is10cm = (s) => {
-    const id = String(s.security_id || "");
-    return !id.startsWith("30") && !id.startsWith("68") && !id.endsWith(".BJ");
-  };
-  const belongsToBoardDrive = (s) => {
-    if (!s.primary_theme_code) return true;
-    if (s.primary_theme_code === board.board_code) return true;
-    return Array.isArray(s.co_themes) && s.co_themes.includes(board.board_name);
-  };
-  const isHighRec = (s) =>
-    s.is_core ||
-    s.role_tag === "容量中军" ||
-    (isNum(s.news_relevance_score) && s.news_relevance_score >= 0.65) ||
-    (s.amount_billion_cny || 0) >= 10.0;
-
-  return board.top_stocks
-    .filter(
-      (s) =>
-        !String(s.security_name || "").includes("ST") &&
-        is10cm(s) &&
-        !(usedIds && usedIds.has(s.security_id)) &&
-        belongsToBoardDrive(s) &&
-        !s.is_limit_up_approx &&
-        !s.is_one_word &&
-        !s.touched_limit_up_broken &&
-        s.anomaly_status !== "imminent" &&
-        s.anomaly_status !== "triggered" &&
-        isNum(s.daily_ret) &&
-        s.daily_ret >= 0.01 &&
-        s.daily_ret < 0.095 &&
-        (s.amount_billion_cny || 0) >= 3.0 &&
-        isHighRec(s)
-    )
-    .sort((a, b) => {
-      const ca = a.is_core || a.role_tag === "容量中军" ? 1 : 0;
-      const cb = b.is_core || b.role_tag === "容量中军" ? 1 : 0;
-      if (cb !== ca) return cb - ca;
-      if ((b.daily_ret || 0) !== (a.daily_ret || 0)) return (b.daily_ret || 0) - (a.daily_ret || 0);
-      return (b.amount_billion_cny || 0) - (a.amount_billion_cny || 0);
-    })
-    .slice(0, 2)
-    .map((s) => {
-      const r5Txt = isNum(s.ret_5d) ? `5日${fmtPct(s.ret_5d, 1)}` : "5日—";
-      const roleHint = s.role_tag === "容量中军" ? "10cm容量中军" : s.is_core ? "10cm核心标的" : "10cm高流动性标的";
-      return {
-        slot_kind: "core_cap",
-        slot_label: "首板备选",
-        stock: s,
-        board_name: board.board_name,
-        board_code: board.board_code,
-        streak: 0,
-        note: `${roleHint}(${r5Txt})·明早09:30-09:45看龙头表态后主动走强/首板确认`,
-      };
-    });
 }
 
 function renderBoardIgnitionTimeline(board) {
