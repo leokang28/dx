@@ -49,7 +49,42 @@ const state = {
   auditDimTab: "compliance", // compliance | violations | time | style
   auditTradeFilter: "all", // all | violated | severe | compliant
   auditTradeSort: "loss", // loss | date | profit
+
+  // System capabilities & active policy (RFC-0006 & RFC-0007)
+  systemCapabilities: null,
+  systemPolicy: null,
 };
+
+async function loadSystemStatusAndPolicy() {
+  try {
+    const [caps, pol] = await Promise.all([
+      apiJson("/api/v2/system/capabilities").catch(() => null),
+      apiJson("/api/v2/system/policy").catch(() => null),
+    ]);
+    if (pol) state.systemPolicy = pol;
+    if (caps) {
+      state.systemCapabilities = caps;
+      renderSystemCapabilitiesPill(caps);
+    }
+  } catch (_) {
+    // non-fatal topbar status hint
+  }
+}
+
+function renderSystemCapabilitiesPill(caps) {
+  const el = $("#system-cap-pill");
+  if (!el || !caps || !Array.isArray(caps.capabilities)) return;
+  const s = caps.summary || {};
+  const tone = s.degraded > 0 ? "cap-warn" : s.fallback > 0 ? "cap-fb" : "cap-ok";
+  const statusIcon = (st) => (st === "usable" ? "●" : st === "fallback" ? "◐" : st === "degraded" ? "▲" : "○");
+  const tipLines = caps.capabilities.map(
+    (c) => `${statusIcon(c.status)} <b>${esc(c.label)}</b> [${esc(c.status)}]${c.reason ? ` · ${esc(c.reason)}` : ""}${c.freshness ? ` (${esc(c.freshness)})` : ""}`
+  );
+  const tip = esc(`<b>能力矩阵 · Profile ${caps.deploy_profile}</b><br/>` + tipLines.join("<br/>"));
+  el.className = `cap-pill num ${tone}`;
+  el.setAttribute("data-tip", tip);
+  el.textContent = `${caps.deploy_profile} ${s.usable || 0}/${caps.capabilities.length}${s.degraded ? ` · 降${s.degraded}` : ""}`;
+}
 
 // ==================== Helpers ====================
 const $ = (sel) => document.querySelector(sel);

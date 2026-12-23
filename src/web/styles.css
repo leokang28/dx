@@ -2857,3 +2857,32 @@ html, body {
   padding: 1px 7px;
   cursor: help;
 }
+
+/* ================= Wave 1: Topbar Capability Matrix Pill ================= */
+.cap-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  border: 1px solid var(--line-strong);
+  cursor: help;
+}
+
+.cap-pill.cap-ok {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.cap-pill.cap-fb {
+  color: var(--amber);
+  border-color: rgba(229, 169, 60, 0.35);
+  background: rgba(229, 169, 60, 0.08);
+}
+
+.cap-pill.cap-warn {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
