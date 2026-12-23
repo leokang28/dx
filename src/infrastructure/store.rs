@@ -4,6 +4,7 @@
 //! coalescers, and versioned/TTL catalog caches so HTTP handlers never create throwaway
 //! connections or repeat expensive JSONB/RDS work.
 use crate::{
+    api::open_gateway::OpenApiGatewayState,
     application::error::Result,
     domain::{
         ledger_audit::BriefDayContext,
@@ -120,6 +121,7 @@ pub struct PgStore {
     pub(crate) loaded_policy: Arc<LoadedPolicy>,
     pub(crate) capability_matrix_cache: Arc<LruCache<(), CapabilityMatrixResponse>>,
     pub(crate) notification_dispatcher: NotificationDispatcher,
+    pub(crate) open_api_gateway: OpenApiGatewayState,
 }
 
 impl PgStore {
@@ -140,6 +142,7 @@ impl PgStore {
         let news_feed_client = NewsFeedClient::from_binding(&news_binding);
         let knowledge_gateway = KnowledgeGateway::from_binding(&rag_binding);
         let notification_dispatcher = NotificationDispatcher::from_deploy_config(&deploy_config);
+        let open_api_gateway = OpenApiGatewayState::from_config(deploy_config.open_api.clone());
         Self {
             pool,
             scorecard_cache: Arc::new(LruCache::new(16)),
@@ -164,6 +167,7 @@ impl PgStore {
             loaded_policy: Arc::new(loaded_policy),
             capability_matrix_cache: Arc::new(LruCache::new(2)),
             notification_dispatcher,
+            open_api_gateway,
         }
     }
 
@@ -181,6 +185,10 @@ impl PgStore {
 
     pub fn notification_dispatcher(&self) -> &NotificationDispatcher {
         &self.notification_dispatcher
+    }
+
+    pub fn open_api_gateway(&self) -> &OpenApiGatewayState {
+        &self.open_api_gateway
     }
 
     pub fn has_news_db_configured(&self) -> bool {

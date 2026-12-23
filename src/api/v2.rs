@@ -555,6 +555,18 @@ async fn audit_charter_ledger(
     Ok(Json(serde_json::to_value(report).unwrap()))
 }
 
+#[derive(Deserialize)]
+struct OpenApiQuery {
+    tier: Option<String>,
+}
+
+async fn get_openapi_spec(
+    q: Result<Query<OpenApiQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let q = query_ok(q)?;
+    Ok(Json(super::openapi::build_openapi_spec(q.tier.as_deref())))
+}
+
 async fn get_system_capabilities(
     State(store): State<PgStore>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -573,6 +585,7 @@ pub(super) fn routes() -> Router<PgStore> {
         .route("/", get(index_html))
         .route("/assets/styles.css", get(styles_css))
         .route("/assets/app.js", get(app_js))
+        .route("/api/v2/openapi.json", get(get_openapi_spec))
         .route("/api/v2/system/capabilities", get(get_system_capabilities))
         .route("/api/v2/system/policy", get(get_system_policy))
         .route("/api/v2/daily-brief/list", get(list_daily_briefs))

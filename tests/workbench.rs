@@ -692,6 +692,7 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
 
     // Similar news rejects empty query with 400
     let bad_rag = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
@@ -703,4 +704,126 @@ async fn end_to_end_daily_brief_rotation_xray_and_enrichment(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(bad_rag.status(), StatusCode::BAD_REQUEST);
+
+    // Dual-Gate Scoped Open API + Dynamic OpenAPI Tier A (RFC-0011 §2)
+    let oa_json = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/openapi.json?tier=a")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(oa_json["openapi"], "3.1.0");
+    assert_eq!(
+        oa_json["paths"]["/api/v2/daily-brief/compact"]["get"]["x-required-scope"],
+        "read:brief"
+    );
+
+    // Register a scoped `dxmcp_` token (read:brief only, rate limit = 2/min).
+    let (mcp_plain, mcp_stored) = dx::api::open_gateway::generate_api_token(
+        dx::api::open_gateway::TokenKind::Mcp,
+        "test-mcp",
+        vec!["read:brief".into()],
+        Some(2),
+    )
+    .unwrap();
+    store.open_api_gateway().register_inline_token(mcp_stored);
+
+    // Gate 1: dxmcp_ with proxy forwarding header MUST be blocked with 403 BEFORE token check!
+    let proxied_mcp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/daily-brief/compact")
+                .header("authorization", format!("Bearer {mcp_plain}"))
+                .header("x-forwarded-for", "203.0.113.10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(proxied_mcp.status(), StatusCode::FORBIDDEN);
+
+    // Gate 1: public IP under default local_only=true MUST be blocked with 403 BEFORE token check!
+    let mut pub_req = Request::builder()
+        .uri("/api/v2/daily-brief/compact")
+        .header("authorization", "Bearer dx_nonexistent_public_probe")
+        .body(Body::empty())
+        .unwrap();
+    pub_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [203, 0, 113, 55],
+            44321,
+        ))));
+    let pub_resp = app.clone().oneshot(pub_req).await.unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::FORBIDDEN);
+
+    // Gate 2: invalid token on loopback -> 401
+    let bad_tok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/daily-brief/compact")
+                .header("authorization", "Bearer dx_invalid_token_xyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_tok.status(), StatusCode::UNAUTHORIZED);
+
+    // Gate 2: valid token missing `read:rag` calling /api/v2/rag/similar-news -> 403
+    let wrong_scope = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v2/rag/similar-news")
+                .header("authorization", format!("Bearer {mcp_plain}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"query":"昇腾"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_scope.status(), StatusCode::FORBIDDEN);
+
+    // Gate 2: allowed calls succeed with X-RateLimit-* headers, 3rd call hits 429 + Retry-After!
+    for expected_rem in ["1", "0"] {
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v2/daily-brief/compact")
+                    .header("authorization", format!("Bearer {mcp_plain}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(ok_resp.headers().get("x-ratelimit-limit").unwrap(), "2");
+        assert_eq!(
+            ok_resp.headers().get("x-ratelimit-remaining").unwrap(),
+            expected_rem
+        );
+    }
+    let limited = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/daily-brief/compact")
+                .header("authorization", format!("Bearer {mcp_plain}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
 }

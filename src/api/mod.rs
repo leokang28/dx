@@ -1,5 +1,7 @@
 //! HTTP transport for DX post-close review terminal.
 mod error;
+pub mod open_gateway;
+pub mod openapi;
 mod v2;
 use crate::infrastructure::{
     cache::{GZIP_MIN_BYTES, accepts_gzip, gzip_compress_bytes},
@@ -168,6 +170,10 @@ pub fn router(store: PgStore) -> Router {
             )
         })
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            store.clone(),
+            open_gateway::open_api_gate,
+        ))
         .layer(middleware::from_fn(compress_gzip))
         .layer(middleware::from_fn(observe))
         .with_state(store)

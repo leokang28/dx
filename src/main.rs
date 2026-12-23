@@ -151,6 +151,21 @@ enum Command {
         #[arg(long)]
         send: bool,
     },
+    /// 创建带作用域的 Open API (`dx_`) 或本机 MCP (`dxmcp_`) 令牌（仅落盘 SHA-256 哈希，0600 权限）。
+    TokenCreate {
+        #[arg(long)]
+        name: String,
+        /// 创建本机直连专用 MCP 令牌 (`dxmcp_`，严禁授予 `audit:ledger`)。
+        #[arg(long)]
+        mcp: bool,
+        /// 逗号分隔作用域，如 `read:brief,read:market,read:rag`。
+        #[arg(long, default_value = "read:brief,read:market,read:rag")]
+        scopes: String,
+        #[arg(long, default_value = ".local/api_tokens.json")]
+        tokens_file: std::path::PathBuf,
+        #[arg(long)]
+        rate_limit_per_min: Option<u32>,
+    },
 }
 
 #[tokio::main]
@@ -266,6 +281,39 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    if let Command::TokenCreate {
+        name,
+        mcp,
+        scopes,
+        tokens_file,
+        rate_limit_per_min,
+    } = args.command
+    {
+        use dx::api::open_gateway::{TokenKind, generate_api_token, save_token_to_file};
+        let kind = if mcp { TokenKind::Mcp } else { TokenKind::Api };
+        let parsed_scopes: Vec<String> = scopes
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let (plaintext, stored) =
+            generate_api_token(kind, &name, parsed_scopes, rate_limit_per_min)?;
+        save_token_to_file(&tokens_file, stored.clone())?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "id": stored.id,
+                "name": stored.name,
+                "prefix": stored.prefix,
+                "scopes": stored.scopes,
+                "tokens_file": tokens_file,
+                "token_once": plaintext,
+                "notice": "明文令牌仅显示这一次，磁盘仅保存 SHA-256 哈希（0600 权限）。"
+            }))?
+        );
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
@@ -274,7 +322,8 @@ async fn main() -> anyhow::Result<()> {
         Command::AuditPit { .. }
         | Command::PolicyCheck { .. }
         | Command::VerifyDeps { .. }
-        | Command::NotifyTest { .. } => {
+        | Command::NotifyTest { .. }
+        | Command::TokenCreate { .. } => {
             unreachable!()
         }
         Command::ConceptsImport { file } => {
@@ -288,15 +337,19 @@ async fn main() -> anyhow::Result<()> {
             let mut stop = shutdown_channel();
             let store = PgStore::new(pool);
             dx::api::spawn_startup_warmup(store.clone());
-            axum::serve(listener, dx::api::router(store))
-                .with_graceful_shutdown(async move {
-                    while !*stop.borrow() {
-                        if stop.changed().await.is_err() {
-                            break;
-                        }
+            axum::serve(
+                listener,
+                dx::api::router(store)
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                while !*stop.borrow() {
+                    if stop.changed().await.is_err() {
+                        break;
                     }
-                })
-                .await?;
+                }
+            })
+            .await?;
         }
         Command::DailyBriefRun {
             env_file,
