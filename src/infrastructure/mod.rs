@@ -8,6 +8,7 @@ pub mod deploy_config;
 pub mod http_client;
 pub mod knowledge_gateway;
 pub mod ledger_audit;
+pub mod mcp_server;
 pub mod news_enrichment;
 pub mod notify;
 pub mod ports;

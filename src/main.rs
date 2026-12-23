@@ -166,6 +166,17 @@ enum Command {
         #[arg(long)]
         rate_limit_per_min: Option<u32>,
     },
+    /// 启动纯 Rust 本机 stdio MCP (Model Context Protocol, JSON-RPC 2.0) 协议桥（8 个紧凑只读工具）。
+    McpServe {
+        #[arg(
+            long,
+            env = "DX_BASE",
+            default_value = dx::infrastructure::mcp_server::DEFAULT_MCP_BASE_URL
+        )]
+        base_url: String,
+        #[arg(long, env = "DX_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -314,6 +325,10 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    if let Command::McpServe { base_url, token } = args.command {
+        dx::infrastructure::mcp_server::run_mcp_stdio(&base_url, token.as_deref()).await?;
+        return Ok(());
+    }
     let database_url = args.database_url.ok_or_else(|| {
         anyhow::anyhow!("DATABASE_URL or --database-url is required for this command")
     })?;
@@ -323,7 +338,8 @@ async fn main() -> anyhow::Result<()> {
         | Command::PolicyCheck { .. }
         | Command::VerifyDeps { .. }
         | Command::NotifyTest { .. }
-        | Command::TokenCreate { .. } => {
+        | Command::TokenCreate { .. }
+        | Command::McpServe { .. } => {
             unreachable!()
         }
         Command::ConceptsImport { file } => {
