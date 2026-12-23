@@ -19,7 +19,7 @@ use crate::{
         },
         daily_brief::RecognitionProfile,
         error::DomainError,
-        market_catalog::{ConceptMemberInfo, exchange_for_code},
+        market_catalog::{StoredConceptMember, exchange_for_code, filter_active_members},
         news_enrichment::is_recap_or_digest_title,
     },
 };
@@ -220,14 +220,15 @@ impl PgStore {
             for (board_idx, (board_code, board_name, members_val)) in
                 raw_boards.into_iter().enumerate()
             {
-                let members: Vec<ConceptMemberInfo> =
-                    serde_json::from_value(members_val).map_err(|_| {
+                let stored_members: Vec<StoredConceptMember> = serde_json::from_value(members_val)
+                    .map_err(|_| {
                         DomainError::new(
                             "invariant_violation",
                             "cls_concept_board",
                             "invalid CLS members JSON",
                         )
                     })?;
+                let members = filter_active_members(stored_members, None);
                 for (member_idx, m) in members.iter().enumerate() {
                     by_code
                         .entry(m.code.clone())

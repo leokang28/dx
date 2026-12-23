@@ -95,7 +95,7 @@ impl SectorTrack {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConceptMemberInfo {
     pub code: String,
     pub name: String,
@@ -105,6 +105,151 @@ pub struct ConceptMemberInfo {
     pub weight: i32,
     #[serde(default)]
     pub assoc_desc: String,
+}
+
+/// Stored representation of a concept board constituent inside `cls_concept_board.members` JSONB
+/// with optional bi-temporal lifecycle metadata (RFC-0009 §2.2). Backward compatible with legacy
+/// entries that omit lifecycle timestamps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredConceptMember {
+    #[serde(flatten)]
+    pub info: ConceptMemberInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<DateTime<Utc>>,
+}
+
+impl StoredConceptMember {
+    /// Returns true if the member is currently active (`removed_at` is absent).
+    pub fn is_active(&self) -> bool {
+        self.removed_at.is_none()
+    }
+
+    /// Point-in-time membership predicate (RFC-0009 §2.2 rule 5):
+    /// `(first_seen_at IS NULL OR first_seen_at <= as_of) AND (removed_at IS NULL OR removed_at > as_of)`.
+    pub fn is_active_as_of(&self, as_of: DateTime<Utc>) -> bool {
+        let seen_ok = self.first_seen_at.is_none_or(|t| t <= as_of);
+        let not_removed = self.removed_at.is_none_or(|t| t > as_of);
+        seen_ok && not_removed
+    }
+}
+
+/// Maximum number of archived (`removed_at IS NOT NULL`) historical members retained per board
+/// to keep JSONB storage strictly bounded over multi-year operation.
+const MAX_REMOVED_MEMBERS_ARCHIVE: usize = 200;
+
+/// Normalize and merge incoming constituent snapshots with previously stored bi-temporal members.
+/// - Newly seen members receive `first_seen_at = captured_at`, `last_seen_at = captured_at`, `removed_at = None`.
+/// - Retained members preserve their existing `first_seen_at` (including `None` for pre-lifecycle rows),
+///   refresh `last_seen_at = captured_at`, and clear `removed_at` if previously removed.
+/// - Previously active members absent from `incoming` receive `removed_at = captured_at`.
+pub fn merge_concept_members_lifecycle(
+    existing: &[StoredConceptMember],
+    incoming: &[ConceptMemberInfo],
+    captured_at: DateTime<Utc>,
+) -> Vec<StoredConceptMember> {
+    let mut prev_by_code: HashMap<String, &StoredConceptMember> =
+        HashMap::with_capacity(existing.len());
+    for m in existing {
+        prev_by_code.insert(m.info.code.trim().to_ascii_uppercase(), m);
+    }
+
+    // Deduplicate incoming members deterministically by normalized security code.
+    let mut incoming_dedup: BTreeMap<String, ConceptMemberInfo> = BTreeMap::new();
+    for m in incoming {
+        let norm_code = m.code.trim().to_ascii_uppercase();
+        if norm_code.is_empty() {
+            continue;
+        }
+        let mut clean = m.clone();
+        clean.code = norm_code.clone();
+        clean.name = clean.name.trim().to_string();
+        clean.assoc_desc = clean.assoc_desc.trim().to_string();
+        incoming_dedup
+            .entry(norm_code)
+            .and_modify(|cur| {
+                cur.is_core |= clean.is_core;
+                if clean.weight > cur.weight {
+                    cur.weight = clean.weight;
+                }
+                if cur.name.is_empty() && !clean.name.is_empty() {
+                    cur.name = clean.name.clone();
+                }
+                if cur.assoc_desc.is_empty() && !clean.assoc_desc.is_empty() {
+                    cur.assoc_desc = clean.assoc_desc.clone();
+                }
+            })
+            .or_insert(clean);
+    }
+
+    let mut active_out: Vec<StoredConceptMember> = Vec::with_capacity(incoming_dedup.len());
+    for (norm_code, info) in &incoming_dedup {
+        if let Some(prev) = prev_by_code.get(norm_code) {
+            active_out.push(StoredConceptMember {
+                info: info.clone(),
+                first_seen_at: prev.first_seen_at,
+                last_seen_at: Some(captured_at),
+                removed_at: None,
+            });
+        } else {
+            active_out.push(StoredConceptMember {
+                info: info.clone(),
+                first_seen_at: Some(captured_at),
+                last_seen_at: Some(captured_at),
+                removed_at: None,
+            });
+        }
+    }
+    active_out.sort_by(|a, b| {
+        b.info
+            .is_core
+            .cmp(&a.info.is_core)
+            .then_with(|| b.info.weight.cmp(&a.info.weight))
+            .then_with(|| a.info.code.cmp(&b.info.code))
+    });
+
+    let mut removed_out: Vec<StoredConceptMember> = Vec::new();
+    for prev in existing {
+        let norm_code = prev.info.code.trim().to_ascii_uppercase();
+        if incoming_dedup.contains_key(&norm_code) {
+            continue;
+        }
+        let mut archived = prev.clone();
+        archived.info.code = norm_code;
+        if archived.removed_at.is_none() {
+            archived.removed_at = Some(captured_at);
+        }
+        removed_out.push(archived);
+    }
+    // Keep most recently removed entries first, tie-break by code, then bound archive size.
+    removed_out.sort_by(|a, b| {
+        b.removed_at
+            .cmp(&a.removed_at)
+            .then_with(|| a.info.code.cmp(&b.info.code))
+    });
+    removed_out.truncate(MAX_REMOVED_MEMBERS_ARCHIVE);
+
+    active_out.extend(removed_out);
+    active_out
+}
+
+/// Filter stored concept members to active constituents, either currently (`as_of = None`)
+/// or at a specific PIT timestamp (`as_of = Some(ts)`).
+pub fn filter_active_members(
+    stored: Vec<StoredConceptMember>,
+    as_of: Option<DateTime<Utc>>,
+) -> Vec<ConceptMemberInfo> {
+    stored
+        .into_iter()
+        .filter(|m| match as_of {
+            Some(ts) => m.is_active_as_of(ts),
+            None => m.is_active(),
+        })
+        .map(|m| m.info)
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1179,5 +1324,123 @@ mod tests {
         let hits2 = idx.match_text("公司与深度求索无任何业务往来");
         assert_eq!(hits2.len(), 1);
         assert_eq!(idx.boards[hits2[0].0].board_code, "cls82571");
+    }
+
+    #[test]
+    fn concept_member_bi_temporal_lifecycle_merge_and_as_of_filtering() {
+        let t1 = DateTime::parse_from_rfc3339("2026-10-01T13:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t2 = DateTime::parse_from_rfc3339("2026-11-01T13:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t3 = DateTime::parse_from_rfc3339("2026-12-01T13:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let batch1 = vec![
+            ConceptMemberInfo {
+                code: "000001.SZ".into(),
+                name: "平安银行".into(),
+                is_core: true,
+                weight: 90,
+                assoc_desc: "初始成员".into(),
+            },
+            ConceptMemberInfo {
+                code: "000002.SZ".into(),
+                name: "万科A".into(),
+                is_core: false,
+                weight: 50,
+                assoc_desc: "将被移除".into(),
+            },
+        ];
+        let m1 = merge_concept_members_lifecycle(&[], &batch1, t1);
+        assert_eq!(m1.len(), 2);
+        assert!(
+            m1.iter()
+                .all(|m| m.first_seen_at == Some(t1) && m.is_active())
+        );
+
+        // Batch 2: keep 000001.SZ, remove 000002.SZ, add 600519.SH (with duplicate entry to dedup).
+        let batch2 = vec![
+            ConceptMemberInfo {
+                code: "000001.sz".into(),
+                name: "平安银行".into(),
+                is_core: true,
+                weight: 95,
+                assoc_desc: "更新权重".into(),
+            },
+            ConceptMemberInfo {
+                code: "600519.SH".into(),
+                name: "贵州茅台".into(),
+                is_core: false,
+                weight: 60,
+                assoc_desc: "新进成员".into(),
+            },
+            ConceptMemberInfo {
+                code: "600519.SH".into(),
+                name: "贵州茅台".into(),
+                is_core: true,
+                weight: 88,
+                assoc_desc: "重复条目去重取高权".into(),
+            },
+        ];
+        let m2 = merge_concept_members_lifecycle(&m1, &batch2, t2);
+        assert_eq!(m2.len(), 3);
+        let kept = m2.iter().find(|m| m.info.code == "000001.SZ").unwrap();
+        assert_eq!(kept.first_seen_at, Some(t1));
+        assert_eq!(kept.last_seen_at, Some(t2));
+        assert_eq!(kept.removed_at, None);
+
+        let added = m2.iter().find(|m| m.info.code == "600519.SH").unwrap();
+        assert_eq!(added.first_seen_at, Some(t2));
+        assert_eq!(added.removed_at, None);
+        assert!(added.info.is_core);
+        assert_eq!(added.info.weight, 88);
+
+        let removed = m2.iter().find(|m| m.info.code == "000002.SZ").unwrap();
+        assert_eq!(removed.first_seen_at, Some(t1));
+        assert_eq!(removed.removed_at, Some(t2));
+        assert!(!removed.is_active());
+
+        // As-of t1: 000001.SZ and 000002.SZ active; 600519.SH NOT yet present.
+        let as_of_t1: Vec<String> = filter_active_members(m2.clone(), Some(t1))
+            .into_iter()
+            .map(|m| m.code)
+            .collect();
+        assert_eq!(as_of_t1, vec!["000001.SZ", "000002.SZ"]);
+
+        // As-of t2: 000001.SZ and 600519.SH active; 000002.SZ excluded.
+        let as_of_t2: Vec<String> = filter_active_members(m2.clone(), Some(t2))
+            .into_iter()
+            .map(|m| m.code)
+            .collect();
+        assert_eq!(as_of_t2, vec!["000001.SZ", "600519.SH"]);
+
+        // Batch 3: re-add 000002.SZ -> removed_at resets to None, original first_seen_at preserved.
+        let batch3 = vec![ConceptMemberInfo {
+            code: "000002.SZ".into(),
+            name: "万科A".into(),
+            is_core: false,
+            weight: 70,
+            assoc_desc: "回归".into(),
+        }];
+        let m3 = merge_concept_members_lifecycle(&m2, &batch3, t3);
+        let restored = m3.iter().find(|m| m.info.code == "000002.SZ").unwrap();
+        assert_eq!(restored.first_seen_at, Some(t1));
+        assert_eq!(restored.last_seen_at, Some(t3));
+        assert_eq!(restored.removed_at, None);
+    }
+
+    #[test]
+    fn stored_concept_member_deserializes_legacy_json_without_lifecycle_fields() {
+        let legacy = serde_json::json!([
+            {"code": "000158.SZ", "name": "常山北明", "is_core": true, "weight": 100, "assoc_desc": "旧版"}
+        ]);
+        let parsed: Vec<StoredConceptMember> = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].is_active());
+        assert_eq!(parsed[0].first_seen_at, None);
+        assert!(parsed[0].is_active_as_of(Utc::now()));
     }
 }

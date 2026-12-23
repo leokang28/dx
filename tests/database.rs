@@ -123,4 +123,87 @@ async fn cls_concept_board_upsert_is_idempotent(pool: PgPool) {
     .unwrap();
     assert_eq!(cnt, 1);
     assert_eq!(core_cnt, 2);
+
+    // Round 2: remove 600410.SH, add 300496.SZ -> member_count counts only active entries,
+    // removed member keeps removed_at timestamp, retained member preserves original first_seen_at.
+    let later = now + chrono::Duration::days(5);
+    let members_v2 = vec![
+        ConceptMemberInfo {
+            code: "000158.SZ".into(),
+            name: "常山北明".into(),
+            is_core: true,
+            weight: 100,
+            assoc_desc: "华为昇腾生态核心合作伙伴".into(),
+        },
+        ConceptMemberInfo {
+            code: "300496.SZ".into(),
+            name: "中科创达".into(),
+            is_core: true,
+            weight: 85,
+            assoc_desc: "端侧AI协同".into(),
+        },
+    ];
+    store
+        .upsert_cls_concept_board("cls82534", "华为昇腾", true, &members_v2, later)
+        .await
+        .unwrap();
+
+    let (active_cnt, active_core, raw_members): (i32, i32, serde_json::Value) = sqlx::query_as(
+        "SELECT member_count, core_count, members FROM cls_concept_board WHERE board_code = 'cls82534'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_cnt, 2);
+    assert_eq!(active_core, 2);
+    let stored: Vec<dx::domain::market_catalog::StoredConceptMember> =
+        serde_json::from_value(raw_members).unwrap();
+    assert_eq!(stored.len(), 4);
+    let dropped = stored.iter().find(|m| m.info.code == "600410.SH").unwrap();
+    assert_eq!(dropped.removed_at, Some(later));
+    assert_eq!(dropped.first_seen_at, Some(now));
+    let retained = stored.iter().find(|m| m.info.code == "000158.SZ").unwrap();
+    assert_eq!(retained.first_seen_at, Some(now));
+    assert_eq!(retained.last_seen_at, Some(later));
+    assert_eq!(retained.removed_at, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concepts_import_file_validates_and_upserts_idempotently(pool: PgPool) {
+    let store = PgStore::new(pool.clone());
+    let tmp_path =
+        std::env::temp_dir().join(format!("dx-concepts-import-{}.json", uuid::Uuid::new_v4()));
+    let payload = r#"{
+        "contract_version": "dx-concept-contract-v1",
+        "captured_at": "2026-12-23T13:00:00Z",
+        "boards": [
+            {
+                "board_code": "cls90001",
+                "board_name": "测试导入概念",
+                "is_thematic_concept": true,
+                "members": [
+                    {"code": "000001.SZ", "name": "平安银行", "is_core": true, "weight": 95, "assoc_desc": "核心"},
+                    {"code": "000001.sz", "name": "平安银行", "is_core": false, "weight": 80, "assoc_desc": "重复"},
+                    {"code": "600519.SH", "name": "贵州茅台", "is_core": false, "weight": 70, "assoc_desc": "联动"}
+                ]
+            }
+        ]
+    }"#;
+    std::fs::write(&tmp_path, payload).unwrap();
+    let report = store.import_concepts_file(&tmp_path).await.unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    assert_eq!(report.boards_processed, 1);
+    assert_eq!(report.total_active_members, 2);
+    assert_eq!(report.total_core_members, 1);
+    assert_eq!(report.duplicate_members_deduped, 1);
+
+    let (cnt, core_cnt): (i32, i32) = sqlx::query_as(
+        "SELECT member_count, core_count FROM cls_concept_board WHERE board_code = 'cls90001'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cnt, 2);
+    assert_eq!(core_cnt, 1);
 }

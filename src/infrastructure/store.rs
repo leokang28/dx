@@ -6,8 +6,11 @@
 use crate::{
     application::error::Result,
     domain::{
-        ledger_audit::BriefDayContext, market_catalog::ConceptMemberInfo, policy::content_hash,
-        policy_config::LoadedPolicy, scorecard::SignalScorecardResponse,
+        ledger_audit::BriefDayContext,
+        market_catalog::{ConceptMemberInfo, StoredConceptMember, merge_concept_members_lifecycle},
+        policy::content_hash,
+        policy_config::LoadedPolicy,
+        scorecard::SignalScorecardResponse,
     },
     infrastructure::{
         cache::{CachedHttpBody, LruCache, SingleFlight},
@@ -211,7 +214,9 @@ impl PgStore {
         self.brief_response_cache.insert(key, body);
     }
 
-    /// Idempotent upsert for a fine-grained CLS concept board & constituent list.
+    /// Idempotent bi-temporal merge-upsert for a fine-grained CLS concept board & constituent list.
+    /// Preserves `first_seen_at`, updates `last_seen_at`, marks dropped constituents with
+    /// `removed_at = captured_at`, and counts only active members in `member_count`/`core_count`.
     pub async fn upsert_cls_concept_board(
         &self,
         board_code: &str,
@@ -220,14 +225,27 @@ impl PgStore {
         members: &[ConceptMemberInfo],
         captured_at: DateTime<Utc>,
     ) -> Result<()> {
-        let member_count = members.len() as i32;
-        let core_count = members.iter().filter(|m| m.is_core).count() as i32;
-        let members_json = serde_json::to_value(members).unwrap();
+        let existing_json: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT members FROM cls_concept_board WHERE board_code = $1")
+                .bind(board_code)
+                .fetch_optional(&self.pool)
+                .await?;
+        let existing_members: Vec<StoredConceptMember> = existing_json
+            .and_then(|val| serde_json::from_value(val).ok())
+            .unwrap_or_default();
+
+        let merged = merge_concept_members_lifecycle(&existing_members, members, captured_at);
+        let member_count = merged.iter().filter(|m| m.is_active()).count() as i32;
+        let core_count = merged
+            .iter()
+            .filter(|m| m.is_active() && m.info.is_core)
+            .count() as i32;
+        let members_json = serde_json::to_value(&merged).unwrap();
         let hash = content_hash(&serde_json::json!({
             "board_code": board_code,
             "board_name": board_name,
             "is_thematic_concept": is_thematic_concept,
-            "members": members,
+            "members": &merged,
         }))?;
         sqlx::query(
             "INSERT INTO cls_concept_board (

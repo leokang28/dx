@@ -130,6 +130,11 @@ enum Command {
         #[arg(long)]
         deploy_file: Option<std::path::PathBuf>,
     },
+    /// 按标准概念目录契约 (dx-concept-contract-v1, JSON / JSONL) 幂等导入概念成分并维护双时态生命周期。
+    ConceptsImport {
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -181,6 +186,11 @@ async fn main() -> anyhow::Result<()> {
     let pool = database::connect(&database_url).await?;
     match args.command {
         Command::AuditPit { .. } | Command::PolicyCheck { .. } => unreachable!(),
+        Command::ConceptsImport { file } => {
+            let store = PgStore::new(pool);
+            let report = store.import_concepts_file(&file).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::Migrate => database::MIGRATOR.run(&pool).await?,
         Command::Serve { bind } => {
             let listener = tokio::net::TcpListener::bind(bind).await?;

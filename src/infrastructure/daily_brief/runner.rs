@@ -12,7 +12,10 @@ use crate::{
             compute_brief_hash, next_shanghai_trigger,
         },
         error::DomainError,
-        market_catalog::{ConceptBoardDef, ConceptMemberInfo, EnrichedNewsArticle, SectorTrack},
+        market_catalog::{
+            ConceptBoardDef, EnrichedNewsArticle, SectorTrack, StoredConceptMember,
+            filter_active_members,
+        },
         microstructure::StockMicrostructure,
         news_scoring::POLICY_BACKING_LOOKBACK_DAYS,
     },
@@ -81,6 +84,7 @@ impl PgStore {
 
     async fn load_cls_concept_boards(
         &self,
+        as_of: Option<DateTime<Utc>>,
     ) -> Result<(Vec<ConceptBoardDef>, Option<DateTime<Utc>>)> {
         let cls_rows = sqlx::query(
             "SELECT board_code, board_name, members, updated_at
@@ -98,14 +102,25 @@ impl PgStore {
                 Some(prev) => prev.max(upd),
                 None => upd,
             });
-            let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
-                .map_err(|_| {
-                DomainError::new(
-                    "invariant_violation",
-                    "cls_concept_board",
-                    "invalid stored CLS concept members JSON",
-                )
-            })?;
+            let stored_members: Vec<StoredConceptMember> =
+                serde_json::from_value(row.try_get("members")?).map_err(|_| {
+                    DomainError::new(
+                        "invariant_violation",
+                        "cls_concept_board",
+                        "invalid stored CLS concept members JSON",
+                    )
+                })?;
+            let effective_as_of = as_of.and_then(|ts| {
+                let earliest_seen = stored_members.iter().filter_map(|m| m.first_seen_at).min();
+                match earliest_seen {
+                    Some(earliest) if earliest > ts => None,
+                    _ => Some(ts),
+                }
+            });
+            let members = filter_active_members(stored_members, effective_as_of);
+            if members.is_empty() {
+                continue;
+            }
             cls_boards.push(ConceptBoardDef {
                 board_code: row.try_get("board_code")?,
                 board_name: row.try_get("board_name")?,
@@ -424,7 +439,7 @@ impl PgStore {
         };
 
         let (cls_res, sec_res, news_res, enrichments_res) = tokio::join!(
-            self.load_cls_concept_boards(),
+            self.load_cls_concept_boards(Some(as_of)),
             load_securities_and_indices(&mkt_pool, bar_start, bar_end),
             news_fut,
             self.load_news_enrichments_in_window(policy_from, as_of),
@@ -502,7 +517,7 @@ impl PgStore {
             return Err(DomainError::invalid("date_range", "from_date must be <= to_date").into());
         }
         let started = std::time::Instant::now();
-        let (cls_boards, concept_catalog_updated_at) = self.load_cls_concept_boards().await?;
+        let (cls_boards, concept_catalog_updated_at) = self.load_cls_concept_boards(None).await?;
         let mkt_pool =
             connect_readonly_pool(market_options(env_file)?, 4, "SET statement_timeout='90s'")
                 .await?;

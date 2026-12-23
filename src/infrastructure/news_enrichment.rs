@@ -15,7 +15,10 @@ use crate::{
     application::error::Result,
     domain::{
         error::DomainError,
-        market_catalog::{BoardKeywordIndex, ConceptBoardDef, ConceptMemberInfo, SectorTrack},
+        market_catalog::{
+            BoardKeywordIndex, ConceptBoardDef, SectorTrack, StoredConceptMember,
+            filter_active_members,
+        },
         news_enrichment::{
             EnrichedStockLink, EnrichedThemeLink, MatchMethod, NEWS_ENRICHMENT_VERSION,
             NewsEnrichmentRecord, compute_enrichment_hash, should_run_semantic_enrichment,
@@ -75,14 +78,15 @@ impl PgStore {
         for row in rows {
             let board_code: String = row.try_get("board_code")?;
             let board_name: String = row.try_get("board_name")?;
-            let members: Vec<ConceptMemberInfo> = serde_json::from_value(row.try_get("members")?)
-                .map_err(|_| {
-                DomainError::new(
-                    "invariant_violation",
-                    "cls_concept_board",
-                    "invalid concept board members json",
-                )
-            })?;
+            let stored_members: Vec<StoredConceptMember> =
+                serde_json::from_value(row.try_get("members")?).map_err(|_| {
+                    DomainError::new(
+                        "invariant_violation",
+                        "cls_concept_board",
+                        "invalid concept board members json",
+                    )
+                })?;
+            let members = filter_active_members(stored_members, None);
             board_names.insert(board_code.clone(), board_name.clone());
             for m in &members {
                 member_names.insert((board_code.clone(), m.code.clone()), m.name.clone());
