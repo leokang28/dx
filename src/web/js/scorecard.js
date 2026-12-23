@@ -11,7 +11,10 @@ async function loadScorecardTab() {
   $("#sc-rule-table").innerHTML = `<div class="empty-hint">正在严格时点回放近 ${state.scorecardDays} 日信号兑现...</div>`;
   $("#sc-cases-table").innerHTML = `<div class="empty-hint">加载实盘证据样本...</div>`;
   try {
-    const data = await apiJson(`/api/v2/daily-brief/scorecard?days=${state.scorecardDays}`, {
+    const regQ = state.scorecardRegime && state.scorecardRegime !== "all"
+      ? `&regime=${encodeURIComponent(state.scorecardRegime)}`
+      : "";
+    const data = await apiJson(`/api/v2/daily-brief/scorecard?days=${state.scorecardDays}${regQ}`, {
       signal: ctrl.signal,
     });
     if (seq !== scorecardReqSeq) return;
@@ -103,10 +106,17 @@ function renderScorecardRuleList() {
       const nTag = b.small_sample_warning
         ? `<span class="tag tag-muted" style="margin-left:5px;" data-tip="样本数 n<10，请结合右侧逐笔明细谨慎参考">n=${b.sample_count}·小样本</span>`
         : `<span class="c-muted num" style="margin-left:5px;font-size:10.5px;">n=${b.sample_count}</span>`;
+      const g = b.guardian;
+      const gCls = g
+        ? (g.verdict === "healthy" ? "g-healthy" : g.verdict === "retired" ? "g-retired" : g.verdict === "watch" ? "g-watch" : "g-insuff")
+        : "";
+      const gBadge = g
+        ? `<span class="guard-pill ${gCls}" data-tip="${esc(`<b>样本外风格守卫 · ${g.label}</b><br/>近${g.recent_window_sessions}日 n=${g.recent_sample_count} vs 基线 n=${g.baseline_sample_count}<br/>${g.reason}`)}">${esc(g.label)}</span>`
+        : "";
       bodyHtml += `
         <tr class="sc-rule-row ${active} ${dim}" data-sc-key="${esc(b.key)}">
           <td>
-            <div class="sc-rule-name"><b>${esc(b.label)}</b>${nTag}</div>
+            <div class="sc-rule-name"><b>${esc(b.label)}</b>${nTag}${gBadge}</div>
             <div class="c-muted" style="font-size:10.5px;margin-top:1px;">${esc(b.group_hint)}</div>
           </td>
           <td class="tr num">
@@ -365,6 +375,14 @@ $$("#sc-group-tabs .seg").forEach((btn) => {
     $$("#sc-group-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
     $$("#sc-verdict-filter .seg").forEach((b) => b.classList.toggle("active", b.dataset.svf === "all"));
     renderScorecardRuleList();
+  });
+});
+
+$$("#sc-regime-tabs .seg").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.scorecardRegime = btn.dataset.regime || "all";
+    $$("#sc-regime-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    loadScorecardTab();
   });
 });
 

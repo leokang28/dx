@@ -26,6 +26,7 @@ pub struct MacroHistorySample {
     pub prev_limit_up_close_ret: Option<f64>,
     pub prev_limit_up_open_premium: Option<f64>,
     pub broken_board_rate: Option<f64>,
+    pub sentiment_stage: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -72,6 +73,10 @@ pub struct MacroLights {
     pub volume: VolumeLight,
     pub emotion: EmotionLight,
     pub mainline: MainlineLight,
+    /// Consecutive trading days (including today) the current sentiment stage has persisted.
+    /// `1` = newly switched (awaiting next-day confirmation); `>= 2` = confirmed (RFC-0012 §2.3).
+    pub stage_confirmed_days: usize,
+    pub stage_confirmation_label: &'static str,
 }
 
 fn pit_pct_rank(history: &[f64], value: f64) -> Option<f64> {
@@ -326,6 +331,27 @@ pub fn evaluate_macro_lights(
         )
     };
 
+    let cur_stage = sent.map(|s| s.sentiment_stage.as_str());
+    let (stage_confirmed_days, stage_confirmation_label) = match cur_stage {
+        Some(stage) if !stage.is_empty() => {
+            let mut streak = 1usize;
+            for h in history.iter().rev() {
+                if h.sentiment_stage.as_deref() == Some(stage) {
+                    streak += 1;
+                } else {
+                    break;
+                }
+            }
+            let lbl = if streak >= 2 {
+                "已确认"
+            } else {
+                "新切换·待次日确认"
+            };
+            (streak, lbl)
+        }
+        _ => (0, "待察"),
+    };
+
     MacroLights {
         volume: VolumeLight {
             code: vol_code,
@@ -354,6 +380,8 @@ pub fn evaluate_macro_lights(
             qualifying_boards,
             detail: main_detail,
         },
+        stage_confirmed_days,
+        stage_confirmation_label,
     }
 }
 

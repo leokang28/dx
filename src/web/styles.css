@@ -2886,3 +2886,40 @@ html, body {
   border-color: rgba(239, 68, 68, 0.35);
   background: rgba(239, 68, 68, 0.08);
 }
+
+/* ================= Wave 3: Tab 5 OOS Style Guardian Badges ================= */
+.guard-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  cursor: help;
+}
+
+.guard-pill.g-healthy {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.guard-pill.g-watch {
+  color: var(--amber);
+  border-color: rgba(229, 169, 60, 0.45);
+  background: rgba(229, 169, 60, 0.12);
+}
+
+.guard-pill.g-retired {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.guard-pill.g-insuff {
+  color: var(--ink-3);
+  border-color: var(--line);
+  background: transparent;
+}

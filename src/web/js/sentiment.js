@@ -19,9 +19,13 @@ function renderSentimentTab() {
       `<span class="tag ${emoLightClass(ml.emotion)}" data-tip="${esc(ml.emotion.detail)}">情绪·${esc(ml.emotion.label)}</span>` +
       `<span class="tag ${mainLightClass(ml.mainline)}" data-tip="${esc(ml.mainline.detail)}">主线·${esc(ml.mainline.label)}</span>`
     : `<span class="tag ${stageTagClass(s.sentiment_stage)}" data-tip="${esc(s.sentiment_stage_reason)}">${esc(s.sentiment_stage)}</span>`;
+  const confirmTag = ml && ml.stage_confirmed_days > 0
+    ? `<span class="tag ${ml.stage_confirmed_days >= 2 ? "tag-ivory" : "tag-amber"}" data-tip="${esc(`情绪阶段「${s.sentiment_stage}」已连续保持 ${ml.stage_confirmed_days} 个交易日（RFC-0012 2日确认滞后提示）`)}">${ml.stage_confirmed_days >= 2 ? `阶段已确认·${ml.stage_confirmed_days}日` : esc(ml.stage_confirmation_label || "新切换·待次日确认")}</span>`
+    : "";
   $("#sent-stage-wrap").innerHTML = `
     ${sentLightsHtml}
-    <span class="pane-meta" data-tip="${esc(`旧版同期阶段：${s.sentiment_stage} · ${s.sentiment_stage_reason}`)}">${esc(b.report_date)}</span>
+    ${confirmTag}
+    <span class="pane-meta" data-tip="${esc(`同期阶段：${s.sentiment_stage} · ${s.sentiment_stage_reason}`)}">${esc(b.report_date)}</span>
   `;
   const repairPair = isNum(s.prev_broken_repair_rate)
     ? `<div class="stat-pair" data-tip="${esc(`昨日炸板股今日翻红修复率 ${fmtPlainPct(s.prev_broken_repair_rate, 0)} · 均涨 ${fmtPct(s.prev_broken_avg_ret, 1)}${isNum(s.prev_high_broken_rebound_rate) ? ` · 昨断板高标反包修复率 ${fmtPlainPct(s.prev_high_broken_rebound_rate, 0)}` : ""}`)}"><span>昨炸修复</span><strong class="num ${s.prev_broken_repair_rate >= 0.5 ? "c-up" : "c-down"}">${fmtPlainPct(s.prev_broken_repair_rate, 0)}</strong></div>`

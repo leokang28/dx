@@ -12,8 +12,9 @@ use crate::{
         },
         error::DomainError,
         scorecard::{
-            ScorecardBar, ScorecardDaySummary, SignalScorecardResponse, collect_scorecard_bar_keys,
-            compute_signal_scorecard_from_days, extract_scorecard_day_summary,
+            ScorecardBar, ScorecardDaySummary, ScorecardRegimeFilter, SignalScorecardResponse,
+            collect_scorecard_bar_keys, compute_signal_scorecard_from_days_with_regime,
+            extract_scorecard_day_summary,
         },
     },
     infrastructure::{
@@ -28,6 +29,32 @@ use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// Lightweight inline regime classification from `daily_brief.sentiment_summary` scalars
+/// (zero TOAST decompression) for Tab 5 Scorecard regime slicing (RFC-0012 §2.3).
+fn classify_inline_session_regime(
+    sentiment_stage: Option<&str>,
+    broken_board_rate: Option<f64>,
+    prev_lu_close: Option<f64>,
+) -> &'static str {
+    let stage = sentiment_stage.unwrap_or("");
+    if stage.contains("冰点")
+        || stage.contains("退潮")
+        || broken_board_rate.is_some_and(|b| b >= 0.45)
+        || prev_lu_close.is_some_and(|r| r <= -0.025)
+    {
+        "defense"
+    } else if stage.contains("主升")
+        || stage.contains("活跃")
+        || stage.contains("破局")
+        || stage.contains("强修复")
+        || prev_lu_close.is_some_and(|r| r >= 0.025)
+    {
+        "attack"
+    } else {
+        "thermometer"
+    }
+}
 
 /// Fast scalar cache-key probe for `/api/v2/daily-brief/latest` (zero TOAST decompression).
 #[derive(Clone, Debug)]
@@ -644,22 +671,32 @@ impl PgStore {
 
     /// Cached & pre-compressed HTTP payload for `/api/v2/daily-brief/scorecard`.
     pub async fn get_signal_scorecard_cached_body(&self, days: usize) -> Result<CachedHttpBody> {
+        self.get_signal_scorecard_cached_body_with_regime(days, ScorecardRegimeFilter::All)
+            .await
+    }
+
+    pub async fn get_signal_scorecard_cached_body_with_regime(
+        &self,
+        days: usize,
+        regime: ScorecardRegimeFilter,
+    ) -> Result<CachedHttpBody> {
         let cap = days.clamp(5, 1050);
         let latest_ingested: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT max(ingested_at) FROM daily_brief WHERE is_trading_day = true",
         )
         .fetch_one(&self.pool)
         .await?;
-        let cache_key = (cap, latest_ingested);
+        let reg_str = regime.as_str().to_string();
+        let cache_key = (cap, reg_str.clone(), latest_ingested);
         if let Some(hit) = self.scorecard_body_cache.get(&cache_key) {
             return Ok(hit);
         }
-        let flight_key = format!("sc-body:{cap}:{latest_ingested:?}");
+        let flight_key = format!("sc-body:{cap}:{reg_str}:{latest_ingested:?}");
         let _flight = self.singleflight.lock(&flight_key).await;
         if let Some(hit) = self.scorecard_body_cache.get(&cache_key) {
             return Ok(hit);
         }
-        let resp = self.get_signal_scorecard(cap).await?;
+        let resp = self.get_signal_scorecard_with_regime(cap, regime).await?;
         let should_cache = !self.has_market_source_configured()
             || resp.evaluated_sessions < 2
             || resp.price_outcomes_available;
@@ -678,19 +715,29 @@ impl PgStore {
     /// P1-5: Rolling strictly-PIT out-of-sample post-hoc scorecard across recent trading-day briefs.
     /// Reads compact inline `sentiment_summary->'scorecard'` (~5 KB/day, zero TOAST decompression),
     /// fetches exact `(date, code)` outcomes via the shared read-only RDS pool, offloads 973-day
-    /// aggregation to `spawn_blocking`, and caches by `(days, max_ingested_at)`.
+    /// aggregation to `spawn_blocking`, and caches by `(days, regime, max_ingested_at)`.
     pub async fn get_signal_scorecard(&self, days: usize) -> Result<SignalScorecardResponse> {
+        self.get_signal_scorecard_with_regime(days, ScorecardRegimeFilter::All)
+            .await
+    }
+
+    pub async fn get_signal_scorecard_with_regime(
+        &self,
+        days: usize,
+        regime: ScorecardRegimeFilter,
+    ) -> Result<SignalScorecardResponse> {
         let cap = days.clamp(5, 1050);
         let latest_ingested: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT max(ingested_at) FROM daily_brief WHERE is_trading_day = true",
         )
         .fetch_one(&self.pool)
         .await?;
-        let cache_key = (cap, latest_ingested);
+        let reg_str = regime.as_str().to_string();
+        let cache_key = (cap, reg_str.clone(), latest_ingested);
         if let Some(hit) = self.scorecard_cache.get(&cache_key) {
             return Ok(hit);
         }
-        let flight_key = format!("sc:{cap}:{latest_ingested:?}");
+        let flight_key = format!("sc:{cap}:{reg_str}:{latest_ingested:?}");
         let _flight = self.singleflight.lock(&flight_key).await;
         if let Some(hit) = self.scorecard_cache.get(&cache_key) {
             return Ok(hit);
@@ -701,6 +748,9 @@ impl PgStore {
                 SELECT DISTINCT ON (market_session_date)
                        market_session_date,
                        sentiment_summary->'scorecard' AS sc_json,
+                       (sentiment_summary->>'sentiment_stage')::text AS sentiment_stage,
+                       (sentiment_summary->>'broken_board_rate')::float8 AS broken_board_rate,
+                       (sentiment_summary->>'prev_limit_up_close_ret')::float8 AS prev_lu_close,
                        CASE WHEN sentiment_summary ? 'scorecard' THEN NULL ELSE brief_json END AS fallback_brief,
                        content_hash
                 FROM daily_brief
@@ -708,7 +758,8 @@ impl PgStore {
                 ORDER BY market_session_date DESC, ingested_at DESC
                 LIMIT $1
              )
-             SELECT sc_json, fallback_brief, content_hash
+             SELECT market_session_date, sc_json, sentiment_stage, broken_board_rate, prev_lu_close,
+                    fallback_brief, content_hash
              FROM latest
              ORDER BY market_session_date ASC",
         )
@@ -717,7 +768,14 @@ impl PgStore {
         .await?;
 
         let mut days_asc: Vec<ScorecardDaySummary> = Vec::with_capacity(rows.len());
+        let mut day_regimes: HashMap<NaiveDate, String> = HashMap::with_capacity(rows.len());
         for row in rows {
+            let sess_date: NaiveDate = row.try_get("market_session_date")?;
+            let stage: Option<String> = row.try_get("sentiment_stage").ok().flatten();
+            let brk: Option<f64> = row.try_get("broken_board_rate").ok().flatten();
+            let plu: Option<f64> = row.try_get("prev_lu_close").ok().flatten();
+            let derived_regime = classify_inline_session_regime(stage.as_deref(), brk, plu);
+            day_regimes.insert(sess_date, derived_regime.to_string());
             let sc_opt: Option<serde_json::Value> = row.try_get("sc_json")?;
             if let Some(sc_val) = sc_opt
                 && let Ok(summary) = serde_json::from_value::<ScorecardDaySummary>(sc_val)
@@ -857,7 +915,13 @@ impl PgStore {
 
         let days_len = days_asc.len();
         let resp = tokio::task::spawn_blocking(move || {
-            compute_signal_scorecard_from_days(&days_asc, &bars_by_sec, cap)
+            compute_signal_scorecard_from_days_with_regime(
+                &days_asc,
+                &bars_by_sec,
+                cap,
+                regime,
+                Some(&day_regimes),
+            )
         })
         .await
         .map_err(|_| DomainError::new("internal", "scorecard", "scorecard compute task failed"))?;
@@ -992,7 +1056,8 @@ impl PgStore {
                     (sentiment_summary->>'continuous_board_count')::int AS cb,
                     (sentiment_summary->>'prev_limit_up_close_ret')::float8 AS plu_close,
                     (sentiment_summary->>'prev_limit_up_open_premium')::float8 AS plu_open,
-                    (sentiment_summary->>'broken_board_rate')::float8 AS brk
+                    (sentiment_summary->>'broken_board_rate')::float8 AS brk,
+                    (sentiment_summary->>'sentiment_stage')::text AS sentiment_stage
              FROM (
                 SELECT DISTINCT ON (market_session_date)
                        market_session_date, total_amount_billion_cny,
@@ -1043,6 +1108,11 @@ impl PgStore {
                         .ok()
                         .flatten()
                         .filter(|v| v.is_finite()),
+                    sentiment_stage: row
+                        .try_get::<Option<String>, _>("sentiment_stage")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty()),
                 })
             })
             .collect();

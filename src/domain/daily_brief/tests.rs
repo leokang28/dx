@@ -3071,6 +3071,7 @@ fn charter_position_tier_and_low_first_board_selector_enforce_rules() {
                 prev_limit_up_close_ret: Some(-0.012 + (i % 10) as f64 * 0.005), // -1.2%..+3.3%
                 prev_limit_up_open_premium: Some(0.005 + (i % 10) as f64 * 0.004), // +0.5%..+4.1%
                 broken_board_rate: Some(0.28 + (i % 10) as f64 * 0.03), // 28%..55%
+                sentiment_stage: None,
             })
             .collect::<Vec<_>>()
     };
@@ -3099,8 +3100,24 @@ fn charter_position_tier_and_low_first_board_selector_enforce_rules() {
         last.non_st_limit_up_count = Some(48);
         last.prev_limit_up_close_ret = Some(0.005);
         last.broken_board_rate = Some(0.45);
+        last.sentiment_stage = Some("冰点修复".into());
     }
     let mut b_1221 = mk_brief("主升活跃", 4, 13685.0, 23);
+    // 2-day sentiment confirmation hysteresis check (RFC-0012 §2.3):
+    // Day 1 of new stage -> unconfirmed; when prior day shares stage -> confirmed (2 days).
+    let lights_unconfirmed = evaluate_macro_lights(&b_1221, &hist);
+    assert_eq!(lights_unconfirmed.stage_confirmed_days, 1);
+    assert_eq!(
+        lights_unconfirmed.stage_confirmation_label,
+        "新切换·待次日确认"
+    );
+    let mut hist_conf = hist.clone();
+    if let Some(last) = hist_conf.last_mut() {
+        last.sentiment_stage = Some("主升活跃".into());
+    }
+    let lights_confirmed = evaluate_macro_lights(&b_1221, &hist_conf);
+    assert_eq!(lights_confirmed.stage_confirmed_days, 2);
+    assert_eq!(lights_confirmed.stage_confirmation_label, "已确认");
     b_1221.top_hot_concepts = vec![mk_mainline_board("网络安全", 8, 0.045, 500.0)];
     if let Some(s) = b_1221.sentiment.as_mut() {
         s.first_board_count = 95;

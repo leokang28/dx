@@ -110,6 +110,7 @@ struct DailyBriefQuery {
 struct RotationQuery {
     days: Option<usize>,
     end_date: Option<NaiveDate>,
+    regime: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -150,8 +151,9 @@ async fn get_signal_scorecard(
     q: Result<Query<RotationQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let q = query_ok(q)?;
+    let regime = crate::domain::scorecard::ScorecardRegimeFilter::parse(q.regime.as_deref());
     let body = store
-        .get_signal_scorecard_cached_body(q.days.unwrap_or(25))
+        .get_signal_scorecard_cached_body_with_regime(q.days.unwrap_or(25), regime)
         .await?;
     Ok(body.into_response("application/json", accepts_gzip(&headers)))
 }

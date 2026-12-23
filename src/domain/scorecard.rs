@@ -131,6 +131,203 @@ pub struct ScorecardBar {
     pub adj_factor: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianVerdict {
+    Healthy,
+    Watch,
+    Retired,
+    Insufficient,
+}
+
+impl GuardianVerdict {
+    pub fn label_cn(self) -> &'static str {
+        match self {
+            Self::Healthy => "生态有效",
+            Self::Watch => "观察退化",
+            Self::Retired => "暂缓失效",
+            Self::Insufficient => "样本不足",
+        }
+    }
+}
+
+/// Out-of-Sample Style Degradation Guardian comparing recent 40 sessions against prior baseline
+/// (RFC-0012 §2.2). Strictly caps verdict at `Watch` whenever `incomplete_data == true`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BucketGuardianStatus {
+    pub verdict: GuardianVerdict,
+    pub label: String,
+    pub recent_window_sessions: usize,
+    pub recent_sample_count: usize,
+    pub baseline_sample_count: usize,
+    pub recent_win_rate_1d: Option<f64>,
+    pub baseline_win_rate_1d: Option<f64>,
+    pub recent_close_ret_1d_median: Option<f64>,
+    pub baseline_close_ret_1d_median: Option<f64>,
+    pub recent_big_drawdown_rate_1d: Option<f64>,
+    pub incomplete_data: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ScorecardRegimeFilter {
+    #[default]
+    All,
+    Attack,
+    Thermometer,
+    Defense,
+}
+
+impl ScorecardRegimeFilter {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "attack" | "进攻" => Self::Attack,
+            "thermometer" | "probe" | "温度计" => Self::Thermometer,
+            "defense" | "防守" => Self::Defense,
+            _ => Self::All,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Attack => "attack",
+            Self::Thermometer => "thermometer",
+            Self::Defense => "defense",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GuardianSliceStats {
+    pub sample_count: usize,
+    pub win_rate_1d: Option<f64>,
+    pub close_ret_1d_median: Option<f64>,
+    pub big_drawdown_rate_1d: Option<f64>,
+    pub sessions_in_slice: usize,
+}
+
+/// Pure RFC-0012 §2.2 Style Guardian verdict evaluator.
+pub fn evaluate_bucket_guardian(
+    recent: &GuardianSliceStats,
+    baseline: &GuardianSliceStats,
+    incomplete_data: bool,
+) -> BucketGuardianStatus {
+    let build = |verdict: GuardianVerdict, reason: String| BucketGuardianStatus {
+        verdict,
+        label: verdict.label_cn().to_string(),
+        recent_window_sessions: recent.sessions_in_slice,
+        recent_sample_count: recent.sample_count,
+        baseline_sample_count: baseline.sample_count,
+        recent_win_rate_1d: round_opt(recent.win_rate_1d),
+        baseline_win_rate_1d: round_opt(baseline.win_rate_1d),
+        recent_close_ret_1d_median: round_opt(recent.close_ret_1d_median),
+        baseline_close_ret_1d_median: round_opt(baseline.close_ret_1d_median),
+        recent_big_drawdown_rate_1d: round_opt(recent.big_drawdown_rate_1d),
+        incomplete_data,
+        reason,
+    };
+
+    if recent.sample_count < 5 || baseline.sample_count < 10 {
+        return build(
+            GuardianVerdict::Insufficient,
+            format!(
+                "近窗样本 {}/5 或基线样本 {}/10 不足，保持诚实缺失",
+                recent.sample_count, baseline.sample_count
+            ),
+        );
+    }
+
+    let win_drop_rel = match (baseline.win_rate_1d, recent.win_rate_1d) {
+        (Some(w0), Some(w1)) if w0 > 0.05 => (w0 - w1) / w0,
+        _ => 0.0,
+    };
+    let r1 = recent.close_ret_1d_median.unwrap_or(0.0);
+    let r0 = baseline.close_ret_1d_median.unwrap_or(0.0);
+    let d1 = recent.big_drawdown_rate_1d.unwrap_or(0.0);
+    let d0 = baseline.big_drawdown_rate_1d.unwrap_or(0.0);
+
+    let density_drought = if recent.sessions_in_slice > 0 && baseline.sessions_in_slice > 0 {
+        let recent_density = recent.sample_count as f64 / recent.sessions_in_slice as f64;
+        let base_density = baseline.sample_count as f64 / baseline.sessions_in_slice as f64;
+        base_density > 0.0 && recent_density < 0.15 * base_density
+    } else {
+        false
+    };
+
+    let severe_win_drop = win_drop_rel > 0.35 && r1 < 0.0;
+    let severe_drawdown = d1 >= 0.45 && (d1 - d0) >= 0.15;
+    let mild_degrade = win_drop_rel > 0.15 || (r0 - r1) >= 0.015;
+
+    if severe_win_drop || severe_drawdown || density_drought {
+        let mut triggers = Vec::new();
+        if severe_win_drop {
+            triggers.push(format!(
+                "近窗胜率相对回落 {:.0}% 且中位收益转负 ({:+.1}%)",
+                win_drop_rel * 100.0,
+                r1 * 100.0
+            ));
+        }
+        if severe_drawdown {
+            triggers.push(format!(
+                "近窗大亏率升至 {:.0}%（较基线 +{:.0}pp）",
+                d1 * 100.0,
+                (d1 - d0) * 100.0
+            ));
+        }
+        if density_drought {
+            triggers.push("近窗有效样本密度枯竭至基线 15% 以下".into());
+        }
+        // RFC-0012 §2.2 Incomplete-Data Ceiling Invariant: NEVER emit Retired when incomplete_data=true!
+        if incomplete_data {
+            return build(
+                GuardianVerdict::Watch,
+                format!(
+                    "{}（因近窗行情/分钟线不完整，守卫封顶为观察退化）",
+                    triggers.join("；")
+                ),
+            );
+        }
+        return build(GuardianVerdict::Retired, triggers.join("；"));
+    }
+
+    if mild_degrade || incomplete_data {
+        let reason = if mild_degrade {
+            format!(
+                "近窗表现较历史基线走弱（胜率变化 {:+.0}%，中位收益 {:+.1}% vs 基线 {:+.1}%）",
+                -win_drop_rel * 100.0,
+                r1 * 100.0,
+                r0 * 100.0
+            )
+        } else {
+            "近窗存在缺失分钟线或未补齐行情标记，保持观察".into()
+        };
+        return build(GuardianVerdict::Watch, reason);
+    }
+
+    build(
+        GuardianVerdict::Healthy,
+        format!(
+            "近 {} 日样本外表现稳定（胜率 {}，中位收益 {:+.1}%，大亏率 {}）",
+            recent.sessions_in_slice,
+            recent
+                .win_rate_1d
+                .map(|w| format!("{:.0}%", w * 100.0))
+                .unwrap_or_else(|| "—".into()),
+            r1 * 100.0,
+            recent
+                .big_drawdown_rate_1d
+                .map(|d| format!("{:.0}%", d * 100.0))
+                .unwrap_or_else(|| "—".into())
+        ),
+    )
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScorecardBucket {
     pub key: String,
@@ -150,6 +347,8 @@ pub struct ScorecardBucket {
     pub win_count: usize,
     pub flat_count: usize,
     pub fail_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian: Option<BucketGuardianStatus>,
     /// Actual historical samples belonging to this exact rule bucket (newest first, capped at 60).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<RecentSignalCase>,
@@ -176,9 +375,15 @@ pub struct RecentSignalCase {
     pub verdict: String,
 }
 
+fn default_regime_all() -> String {
+    "all".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignalScorecardResponse {
     pub window_days: usize,
+    #[serde(default = "default_regime_all")]
+    pub regime_filter: String,
     pub evaluated_sessions: usize,
     #[serde(default)]
     pub minute_sessions: usize,
@@ -192,6 +397,47 @@ pub struct SignalScorecardResponse {
     pub carrier_buckets: Vec<ScorecardBucket>,
     pub recent_cases: Vec<RecentSignalCase>,
     pub disclosure: String,
+}
+
+#[derive(Default)]
+struct SliceAcc {
+    n_total: usize,
+    close_1d: Vec<f64>,
+    wins_1d: usize,
+    win_obs_1d: usize,
+    drawdowns_1d: usize,
+    drawdown_obs_1d: usize,
+}
+
+impl SliceAcc {
+    fn push(&mut self, close_1d: Option<f64>, win_flag: Option<bool>) {
+        self.n_total += 1;
+        if let Some(v) = close_1d.filter(|x| x.is_finite()) {
+            self.close_1d.push(v);
+            self.drawdown_obs_1d += 1;
+            if v <= -0.05 {
+                self.drawdowns_1d += 1;
+            }
+        }
+        if let Some(w) = win_flag {
+            self.win_obs_1d += 1;
+            if w {
+                self.wins_1d += 1;
+            }
+        }
+    }
+
+    fn to_stats(&self, sessions_in_slice: usize) -> GuardianSliceStats {
+        GuardianSliceStats {
+            sample_count: self.n_total,
+            win_rate_1d: (self.win_obs_1d > 0)
+                .then(|| (self.wins_1d as f64) / (self.win_obs_1d as f64)),
+            close_ret_1d_median: finite_median(&self.close_1d),
+            big_drawdown_rate_1d: (self.drawdown_obs_1d > 0)
+                .then(|| (self.drawdowns_1d as f64) / (self.drawdown_obs_1d as f64)),
+            sessions_in_slice,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -212,6 +458,16 @@ struct BucketAcc {
     verdict_flat: usize,
     verdict_fail: usize,
     cases: Vec<RecentSignalCase>,
+    recent_cutoff: Option<NaiveDate>,
+    recent_slice: SliceAcc,
+    baseline_slice: SliceAcc,
+}
+
+#[derive(Clone, Copy)]
+struct GuardianFinishCtx {
+    recent_sessions: usize,
+    baseline_sessions: usize,
+    incomplete_data: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -224,6 +480,13 @@ struct EvalWindow {
 }
 
 impl BucketAcc {
+    fn with_cutoff(recent_cutoff: Option<NaiveDate>) -> Self {
+        Self {
+            recent_cutoff,
+            ..Self::default()
+        }
+    }
+
     fn push(
         &mut self,
         out: &RealizedOutcome,
@@ -232,6 +495,13 @@ impl BucketAcc {
         case: RecentSignalCase,
     ) {
         self.n_total += 1;
+        if let Some(cut) = self.recent_cutoff {
+            if case.signal_date >= cut {
+                self.recent_slice.push(out.close_1d, win_flag);
+            } else {
+                self.baseline_slice.push(out.close_1d, win_flag);
+            }
+        }
         if let Some(v) = out.open_1d.filter(|x| x.is_finite()) {
             self.open_1d.push(v);
         }
@@ -271,9 +541,20 @@ impl BucketAcc {
         self.cases.push(case);
     }
 
-    fn finish(mut self, key: &str, label: &str, group_hint: &str) -> ScorecardBucket {
+    fn finish(
+        mut self,
+        key: &str,
+        label: &str,
+        group_hint: &str,
+        g_ctx: GuardianFinishCtx,
+    ) -> ScorecardBucket {
         self.cases.reverse();
         self.cases.truncate(60);
+        let guardian = Some(evaluate_bucket_guardian(
+            &self.recent_slice.to_stats(g_ctx.recent_sessions),
+            &self.baseline_slice.to_stats(g_ctx.baseline_sessions),
+            g_ctx.incomplete_data,
+        ));
         ScorecardBucket {
             key: key.to_string(),
             label: label.to_string(),
@@ -295,6 +576,7 @@ impl BucketAcc {
             win_count: self.verdict_win,
             flat_count: self.verdict_flat,
             fail_count: self.verdict_fail,
+            guardian,
             cases: self.cases,
         }
     }
@@ -610,11 +892,29 @@ pub fn compute_signal_scorecard_from_days(
     bars_by_sec: &HashMap<String, HashMap<NaiveDate, ScorecardBar>>,
     window_days: usize,
 ) -> SignalScorecardResponse {
+    compute_signal_scorecard_from_days_with_regime(
+        days_asc,
+        bars_by_sec,
+        window_days,
+        ScorecardRegimeFilter::All,
+        None,
+    )
+}
+
+/// Regime-sliced PIT scorecard computation with embedded OOS Style Guardian status per bucket.
+pub fn compute_signal_scorecard_from_days_with_regime(
+    days_asc: &[ScorecardDaySummary],
+    bars_by_sec: &HashMap<String, HashMap<NaiveDate, ScorecardBar>>,
+    window_days: usize,
+    regime: ScorecardRegimeFilter,
+    day_regimes: Option<&HashMap<NaiveDate, String>>,
+) -> SignalScorecardResponse {
     let price_outcomes_available = !bars_by_sec.is_empty();
     let base_disclosure = "严格时点样本外回放（T日21:00封存信号 → T+1/T+3实际行情兑现）：全量保留失败与回撤样本，样本量<10项已标注小样本警示；仅作策略迭代与纪律检验，不构成投资建议。";
     if days_asc.len() < 2 {
         return SignalScorecardResponse {
             window_days,
+            regime_filter: regime.as_str().to_string(),
             evaluated_sessions: 0,
             minute_sessions: days_asc.iter().filter(|d| d.has_minute_data).count(),
             date_from: days_asc.first().map(|b| b.market_session_date),
@@ -630,43 +930,47 @@ pub fn compute_signal_scorecard_from_days(
         };
     }
 
+    let eval_count = days_asc.len() - 1;
+    let guardian_recent_start = eval_count.saturating_sub(40);
+    let recent_cutoff = Some(days_asc[guardian_recent_start].market_session_date);
+
     // Group 1: Mainline Direction (Top-5 hot concepts)
-    let mut m_clean_startup = BucketAcc::default();
-    let mut m_all = BucketAcc::default();
-    let mut m_startup = BucketAcc::default();
-    let mut m_late = BucketAcc::default();
-    let mut m_clean = BucketAcc::default();
-    let mut m_hdiv = BucketAcc::default();
-    let mut m_trap = BucketAcc::default();
-    let mut m_big = BucketAcc::default();
-    let mut m_small = BucketAcc::default();
+    let mut m_clean_startup = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_all = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_startup = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_late = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_clean = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_hdiv = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_trap = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_big = BucketAcc::with_cutoff(recent_cutoff);
+    let mut m_small = BucketAcc::with_cutoff(recent_cutoff);
 
     // Group 2: Evening Catalysts (Top-5 evening buzz concepts)
-    let mut e_t12 = BucketAcc::default();
-    let mut e_t34 = BucketAcc::default();
-    let mut e_low = BucketAcc::default();
-    let mut e_front = BucketAcc::default();
+    let mut e_t12 = BucketAcc::with_cutoff(recent_cutoff);
+    let mut e_t34 = BucketAcc::with_cutoff(recent_cutoff);
+    let mut e_low = BucketAcc::with_cutoff(recent_cutoff);
+    let mut e_front = BucketAcc::with_cutoff(recent_cutoff);
 
     // Group 3: Actionable Startup Carriers (deduped limit-up stocks inside Top-10 hot concepts)
-    let mut c_startup_2b_core = BucketAcc::default();
-    let mut c_anchor_turn = BucketAcc::default();
-    let mut c_early_turn = BucketAcc::default();
-    let mut c_mid_turn = BucketAcc::default();
-    let mut c_late_raid = BucketAcc::default();
-    let mut c_one_word = BucketAcc::default();
-    let mut c_20cm = BucketAcc::default();
-    let mut c_streak_safe = BucketAcc::default();
-    let mut c_streak_anom = BucketAcc::default();
+    let mut c_startup_2b_core = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_anchor_turn = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_early_turn = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_mid_turn = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_late_raid = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_one_word = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_20cm = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_streak_safe = BucketAcc::with_cutoff(recent_cutoff);
+    let mut c_streak_anom = BucketAcc::with_cutoff(recent_cutoff);
 
     let mut recent_cases: Vec<RecentSignalCase> = Vec::new();
-    let eval_count = days_asc.len() - 1;
-    let minute_sessions = days_asc[..eval_count]
-        .iter()
-        .filter(|d| d.has_minute_data)
-        .count();
     let recent_start = eval_count.saturating_sub(7);
     let mut total_board_signals = 0usize;
     let mut total_carrier_signals = 0usize;
+    let mut matched_sessions = 0usize;
+    let mut matched_minute_sessions = 0usize;
+    let mut recent_sessions_matched = 0usize;
+    let mut recent_minute_matched = 0usize;
+    let mut baseline_sessions_matched = 0usize;
 
     fn top10_codes_of(d: &ScorecardDaySummary) -> HashSet<&str> {
         d.top10_board_codes.iter().map(String::as_str).collect()
@@ -676,6 +980,27 @@ pub fn compute_signal_scorecard_from_days(
         let cur = &days_asc[i];
         let next1 = &days_asc[i + 1];
         let d_t = cur.market_session_date;
+        if regime != ScorecardRegimeFilter::All {
+            let day_reg = day_regimes
+                .and_then(|m| m.get(&d_t))
+                .map(String::as_str)
+                .unwrap_or("thermometer");
+            if day_reg != regime.as_str() {
+                continue;
+            }
+        }
+        matched_sessions += 1;
+        if cur.has_minute_data {
+            matched_minute_sessions += 1;
+        }
+        if i >= guardian_recent_start {
+            recent_sessions_matched += 1;
+            if cur.has_minute_data {
+                recent_minute_matched += 1;
+            }
+        } else {
+            baseline_sessions_matched += 1;
+        }
         let d_1 = next1.market_session_date;
         let win_ctx = EvalWindow {
             d_t,
@@ -1003,18 +1328,31 @@ pub fn compute_signal_scorecard_from_days(
 
     recent_cases.reverse();
     let static_catalog_note = "概念成员归属沿用最新财联社细分概念快照（存在概念词典静态回溯偏差），价格/连板/异动/情绪与收益兑现严格时点无未来函数。";
-    let disclosure = if minute_sessions < eval_count {
+    let disclosure = if matched_minute_sessions < matched_sessions {
         format!(
-            "{base_disclosure} 分钟线首封/尾盘识别覆盖 {minute_sessions}/{eval_count} 个交易日（缺失年份保持未知不补0，且不纳入需分钟验证的精选载体桶）；{static_catalog_note}"
+            "{base_disclosure} 分钟线首封/尾盘识别覆盖 {matched_minute_sessions}/{matched_sessions} 个交易日（缺失年份保持未知不补0，且不纳入需分钟验证的精选载体桶）；{static_catalog_note}"
         )
     } else {
         format!("{base_disclosure} {static_catalog_note}")
     };
 
+    let board_g_ctx = GuardianFinishCtx {
+        recent_sessions: recent_sessions_matched,
+        baseline_sessions: baseline_sessions_matched,
+        incomplete_data: !price_outcomes_available,
+    };
+    let carrier_g_ctx = GuardianFinishCtx {
+        recent_sessions: recent_sessions_matched,
+        baseline_sessions: baseline_sessions_matched,
+        incomplete_data: !price_outcomes_available
+            || (recent_sessions_matched > 0 && recent_minute_matched < recent_sessions_matched),
+    };
+
     SignalScorecardResponse {
         window_days,
-        evaluated_sessions: eval_count,
-        minute_sessions,
+        regime_filter: regime.as_str().to_string(),
+        evaluated_sessions: matched_sessions,
+        minute_sessions: matched_minute_sessions,
         date_from: days_asc.first().map(|b| b.market_session_date),
         date_to: days_asc.last().map(|b| b.market_session_date),
         price_outcomes_available,
@@ -1025,48 +1363,81 @@ pub fn compute_signal_scorecard_from_days(
                 "mainline_clean_startup",
                 "首选方向：启动初期 + 排雷稳健",
                 "前第2日未入前10且承接稳健的新启动核心主线",
+                board_g_ctx,
             ),
-            m_all.finish("mainline_all", "主线 Top5（全量基准）", "全部前5热度板块"),
+            m_all.finish(
+                "mainline_all",
+                "主线 Top5（全量基准）",
+                "全部前5热度板块",
+                board_g_ctx,
+            ),
             m_startup.finish(
                 "mainline_startup",
                 "启动初期（首日/第2日新晋）",
                 "前第2日未入前10的新启动主线",
+                board_g_ctx,
             ),
             m_late.finish(
                 "mainline_late",
                 "高位连榜（连续≥3日）",
                 "已连续2日以上在前10的高位主线",
+                board_g_ctx,
             ),
-            m_clean.finish("mainline_clean", "排雷：承接稳健", "trap=clean"),
+            m_clean.finish(
+                "mainline_clean",
+                "排雷：承接稳健",
+                "trap=clean",
+                board_g_ctx,
+            ),
             m_hdiv.finish(
                 "mainline_hdiv",
                 "排雷：主线健康分歧",
                 "trap=healthy_divergence",
+                board_g_ctx,
             ),
-            m_trap.finish("mainline_trap", "排雷：脉冲证伪警示", "trap=trap_warning"),
-            m_big.finish("mainline_big", "容量：核心主线 (≥150亿)", "大资金容量方向"),
-            m_small.finish("mainline_small", "容量：中小支线 (<150亿)", "小微支线参照"),
+            m_trap.finish(
+                "mainline_trap",
+                "排雷：脉冲证伪警示",
+                "trap=trap_warning",
+                board_g_ctx,
+            ),
+            m_big.finish(
+                "mainline_big",
+                "容量：核心主线 (≥150亿)",
+                "大资金容量方向",
+                board_g_ctx,
+            ),
+            m_small.finish(
+                "mainline_small",
+                "容量：中小支线 (<150亿)",
+                "小微支线参照",
+                board_g_ctx,
+            ),
         ],
         evening_buckets: vec![
             e_front.finish(
                 "eve_front",
                 "晚间催化：叠盘面先动 (3日≥6%)",
                 "盘面已有资金先动+晚间催化共振（2年实证优于纯冷门）",
+                board_g_ctx,
             ),
             e_low.finish(
                 "eve_low",
                 "晚间催化：纯低位冷门 (<6%)",
                 "脱离盘面资金的纯晚间消息（需次日竞价验证，勿盲追）",
+                board_g_ctx,
             ),
             e_t12.finish(
                 "eve_t12",
                 "晚间催化：T1/T2 顶层部委",
                 "权威政策消息（需配合盘面资金与次日竞价确认）",
+                board_g_ctx,
             ),
             e_t34.finish(
                 "eve_t34",
                 "晚间催化：T3/T4 常规消息",
                 "常规产业/公司快讯（参照组）",
+                board_g_ctx,
             ),
         ],
         carrier_buckets: vec![
@@ -1074,46 +1445,55 @@ pub fn compute_signal_scorecard_from_days(
                 "carrier_startup_2b_core",
                 "首选载体：启动稳健主线·2板换手",
                 "启动初期且排雷稳健主线内，异动安全的可买2板换手核心",
+                carrier_g_ctx,
             ),
             c_anchor_turn.finish(
                 "carrier_anchor_turnover",
                 "≥2板一字锚·早盘/连板次强换手",
                 "同板块有≥2板一字高度锚时，早盘(≤10:00)或≥2板安全换手次强（剔除1板一字与盘中后排）",
+                carrier_g_ctx,
             ),
             c_early_turn.finish(
                 "carrier_early_turnover",
                 "早盘硬封换手 (≤10:00)",
                 "早盘半小时内换手封板（剔除一字与尾盘）",
+                carrier_g_ctx,
             ),
             c_mid_turn.finish(
                 "carrier_mid_steady",
                 "盘中稳封 (10:01–14:14)",
                 "盘中正常时段换手封板",
+                carrier_g_ctx,
             ),
             c_late_raid.finish(
                 "carrier_late_raid",
                 "尾盘偷袭 (≥14:15)",
                 "尾盘拉板脉冲（防次日低开兑现）",
+                carrier_g_ctx,
             ),
             c_one_word.finish(
                 "carrier_one_word",
                 "一字顶板（买不到·情绪锚）",
                 "全天缩量顶一字，仅作板块强度参照",
+                board_g_ctx,
             ),
             c_20cm.finish(
                 "carrier_20cm",
                 "20cm/30cm 换手弹性先锋",
                 "创业板/科创板/北交所换手涨停标的",
+                board_g_ctx,
             ),
             c_streak_safe.finish(
                 "carrier_streak_safe",
                 "连板载体：异动安全空间",
                 "2板+且距10日/30日严重异动红线安全",
+                board_g_ctx,
             ),
             c_streak_anom.finish(
                 "carrier_streak_anom",
                 "连板载体：临近/已触异动",
                 "2板+且临近或触发严重异动红线",
+                board_g_ctx,
             ),
         ],
         recent_cases,
@@ -1493,5 +1873,111 @@ mod tests {
             .find(|b| b.key == "carrier_20cm")
             .unwrap();
         assert_eq!(b20.sample_count, 0);
+    }
+
+    #[test]
+    fn style_guardian_evaluates_insufficient_retired_healthy_and_caps_incomplete_at_watch() {
+        // 1. Small sample -> Insufficient
+        let small = GuardianSliceStats {
+            sample_count: 4,
+            win_rate_1d: Some(0.20),
+            close_ret_1d_median: Some(-0.04),
+            big_drawdown_rate_1d: Some(0.50),
+            sessions_in_slice: 40,
+        };
+        let base = GuardianSliceStats {
+            sample_count: 50,
+            win_rate_1d: Some(0.65),
+            close_ret_1d_median: Some(0.03),
+            big_drawdown_rate_1d: Some(0.15),
+            sessions_in_slice: 200,
+        };
+        let g_insuff = evaluate_bucket_guardian(&small, &base, false);
+        assert_eq!(g_insuff.verdict, GuardianVerdict::Insufficient);
+
+        // 2. Severe degradation with complete data -> Retired
+        let degraded = GuardianSliceStats {
+            sample_count: 12,
+            win_rate_1d: Some(0.30),
+            close_ret_1d_median: Some(-0.025),
+            big_drawdown_rate_1d: Some(0.50),
+            sessions_in_slice: 40,
+        };
+        let g_retired = evaluate_bucket_guardian(&degraded, &base, false);
+        assert_eq!(g_retired.verdict, GuardianVerdict::Retired);
+
+        // 3. RFC-0012 §2.2 Incomplete-data ceiling invariant: NEVER Retired when incomplete_data=true!
+        let g_capped = evaluate_bucket_guardian(&degraded, &base, true);
+        assert_eq!(g_capped.verdict, GuardianVerdict::Watch);
+        assert!(g_capped.incomplete_data);
+
+        // 4. Healthy performance -> Healthy
+        let healthy = GuardianSliceStats {
+            sample_count: 14,
+            win_rate_1d: Some(0.68),
+            close_ret_1d_median: Some(0.032),
+            big_drawdown_rate_1d: Some(0.12),
+            sessions_in_slice: 40,
+        };
+        let g_ok = evaluate_bucket_guardian(&healthy, &base, false);
+        assert_eq!(g_ok.verdict, GuardianVerdict::Healthy);
+    }
+
+    #[test]
+    fn regime_slicing_filters_scorecard_sessions_by_macro_tier() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let d3 = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let mk_day = |d: NaiveDate| ScorecardDaySummary {
+            market_session_date: d,
+            equal_weight_mean_ret: Some(0.01),
+            has_minute_data: true,
+            top10_board_codes: vec!["cls1".into()],
+            mainline_top5: vec![ScorecardBoardRef {
+                board_code: "cls1".into(),
+                board_name: "算力".into(),
+                rank: 1,
+                board_amount_billion_cny: 200.0,
+                trap_verdict: Some("clean".into()),
+                trap_label: Some("稳健".into()),
+                top_authority_tier: None,
+                front_run_risk: false,
+                members: vec![],
+            }],
+            evening_top5: vec![],
+            carriers: vec![],
+        };
+        let days = vec![mk_day(d1), mk_day(d2), mk_day(d3)];
+        let mut regimes = HashMap::new();
+        regimes.insert(d1, "attack".into());
+        regimes.insert(d2, "defense".into());
+
+        let sc_all = compute_signal_scorecard_from_days_with_regime(
+            &days,
+            &HashMap::new(),
+            25,
+            ScorecardRegimeFilter::All,
+            Some(&regimes),
+        );
+        assert_eq!(sc_all.evaluated_sessions, 2);
+
+        let sc_attack = compute_signal_scorecard_from_days_with_regime(
+            &days,
+            &HashMap::new(),
+            25,
+            ScorecardRegimeFilter::Attack,
+            Some(&regimes),
+        );
+        assert_eq!(sc_attack.evaluated_sessions, 1);
+        assert_eq!(sc_attack.regime_filter, "attack");
+
+        let sc_thermo = compute_signal_scorecard_from_days_with_regime(
+            &days,
+            &HashMap::new(),
+            25,
+            ScorecardRegimeFilter::Thermometer,
+            Some(&regimes),
+        );
+        assert_eq!(sc_thermo.evaluated_sessions, 0);
     }
 }

@@ -32,7 +32,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(crate) type ScorecardCacheKey = (usize, Option<DateTime<Utc>>);
+pub(crate) type ScorecardCacheKey = (usize, String, Option<DateTime<Utc>>);
 pub(crate) type RotationCacheKey = (usize, Option<NaiveDate>, Option<DateTime<Utc>>);
 pub(crate) type BriefResponseCacheKey = (String, Option<String>, Option<DateTime<Utc>>);
 pub(crate) type XrayCacheKey = (String, usize, Option<DateTime<Utc>>, i64);

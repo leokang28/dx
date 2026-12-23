@@ -34,6 +34,7 @@ const state = {
   // Tab 5: Rolling Signal Post-Hoc Scorecard (P1-5)
   scorecardLoaded: false,
   scorecardDays: 1000,
+  scorecardRegime: "all", // all | attack | thermometer | defense
   scorecardData: null,
   scorecardGroup: "carrier", // carrier | mainline | evening
   selectedScorecardKey: "",
